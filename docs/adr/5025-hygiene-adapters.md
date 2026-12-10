@@ -26,3 +26,7 @@ involvement. The Task API has no per-person or involvement route, and `broker-hy
 
 ## Consequences
 The API should add an HMAC route that returns tier, open PRs and involvement. Until then, T3 dual approval is off.
+
+## Update 2026-12-10 (lead)
+Superseded in part by ADR 5014: `approvers` now asks `POST /internal/approvals/involvement`, so independent T3
+approvals count. With no author context, or on an API failure, the adapter still fails closed as described above.
