@@ -1,0 +1,43 @@
+// Ports for the reconciler. GitHub access goes only through `broker-reconciler` (BROKER_MODE=reconciler), which
+// runs the App-JWT calls itself and returns results, never a JWT (03 §2.3 D item 3). Names follow the REST
+// operations `GET /app/hook/deliveries`, `POST /app/hook/deliveries/{id}/attempts`, `GET /repos/{o}/{r}/issues`.
+import type { NormalizedEvent } from "../webhook-ingest/core.ts";
+
+export interface HookDelivery {
+  id: number;
+  guid: string; // X-GitHub-Delivery; redeliveries keep the guid
+  delivered_at: string;
+  redelivery: boolean;
+  status_code: number; // 0 when GitHub got no response
+  event: string;
+  action: string | null;
+}
+
+export interface ReconcilerBrokerPort {
+  /** GET /app/hook/deliveries?per_page=&cursor= (newest first). */
+  listHookDeliveries(q: { per_page: number; cursor?: string }): Promise<{ deliveries: HookDelivery[]; next_cursor?: string }>;
+  /** POST /app/hook/deliveries/{delivery_id}/attempts */
+  redeliverHookDelivery(id: number): Promise<void>;
+  /** GET /repos/{owner}/{repo}/issues?state=open&labels= (PRs carry `pull_request`). Needs issues:read on the broker. */
+  listIssues(q: { state: "open"; labels: string; per_page: number; page: number }): Promise<{ number: number; pull_request?: unknown }[]>;
+}
+
+export interface ReconcilerCheckpoint {
+  version: 1;
+  /** guid → ISO time we asked GitHub to redeliver it. */
+  redelivered: Record<string, string>;
+  last_run?: string;
+}
+
+export interface ReconcilerDeps {
+  config: { lookbackHours: number; maxRedeliveriesPerRun: number; maxPages: number; maxResyncPerRun: number; pageSize: number };
+  broker: ReconcilerBrokerPort;
+  /** S3 GetObject/PutObject of one JSON checkpoint (undefined when absent). */
+  checkpoint: { getObject(): Promise<string | undefined>; putObject(body: string): Promise<void> };
+  /** True when the Task API answers a signed `/internal/leases/verify` probe (any JSON reply counts). */
+  taskApiReachable(): Promise<boolean>;
+  /** Invoke `hygiene` asynchronously with a synthetic event so it re-verifies the lease and re-posts intake. */
+  invokeHygiene(ev: NormalizedEvent): Promise<void>;
+  now(): Date;
+  log(msg: string, data?: Record<string, unknown>): void;
+}
