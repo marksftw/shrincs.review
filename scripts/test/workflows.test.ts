@@ -158,7 +158,13 @@ describe("workflow files", () => {
     expect(push.branches).toEqual(expect.arrayContaining(["main", "build/**"]));
     const jobs = parsed.get("ci.yml")!.jobs!;
     expect(jobs["ci-merge-group"], "ci-merge-group job").toBeDefined();
-    expect(String(jobs["ci-merge-group"]!.if)).toContain("merge_group");
+    expect(jobs["ci-merge-group"]!.if).toBe("github.event_name == 'merge_group'");
+    // Queued batches get only the fast job; the full suite runs on PRs and on push to main (ADR 5092).
+    expect(jobs.check!.if).toBe("github.event_name != 'merge_group'");
+    expect(jobs.infra!.if, "infra runs on every event").toBeUndefined();
+    // The ruleset checklist names these jobs; keep the set stable.
+    expect(Object.keys(jobs).sort()).toEqual(["check", "ci-merge-group", "infra"]);
+    expect(on, "ci.yml has no manual trigger").not.toHaveProperty("workflow_dispatch");
     const check = (jobs.check?.steps ?? []).map((s) => s.run ?? "").join("\n");
     for (const step of ["bun install --frozen-lockfile --ignore-scripts", "bunx playwright install --with-deps chromium", "bun run lint", "bun run typecheck", "bun run validate", "bun run test", "bun run build", "bun run e2e"]) {
       expect(check, step).toContain(step);
@@ -194,6 +200,26 @@ describe("workflow files", () => {
     // Same commit with a new digest republishes; behind/diverged never does.
     expect(script).toContain('if [ "$prev" = "$GITHUB_SHA" ]');
     expect(script).toContain('if [ "$status" != "ahead" ]');
+    // Ruleset T1-protected-tags-site-current has maintainers as its only bypass (ADR 5091): the job changes release
+    // assets only and never writes a git ref, so it does not depend on a bypass for GITHUB_TOKEN.
+    expect(script).not.toMatch(/git\/refs|git push|gh api -X (PATCH|POST|DELETE)|--method (PATCH|POST|DELETE)/);
+    expect(script).toMatch(/gh release create site-current[\s\S]*\|\| \{[^}]*exit 1; \}/);
+  });
+
+  it("site-deployer expectations match what site.yml produces", async () => {
+    const h = await import("../../infra/lambdas/site-deployer/handler.ts");
+    const a = await import("../../infra/lambdas/site-deployer/attestation.ts");
+    const ingest = await import("../../infra/lambdas/webhook-ingest/main.ts");
+    const script = (parsed.get("site.yml")!.jobs!["site-publish"]!.steps ?? []).map((s) => s.run ?? "").join("\n");
+    for (const asset of [h.POINTER_ASSET, h.SITE_ASSET, h.BUNDLE_ASSET]) expect(script).toContain(asset);
+    expect(h.MAIN_REF).toBe("refs/heads/main");
+    expect(ingest.DEFAULT_SITE_WORKFLOW).toBe(".github/workflows/site.yml");
+    // Assets are uploaded with GITHUB_TOKEN (gh reads GH_TOKEN = github.token), so the uploader is the Actions bot.
+    expect(h.PUBLISH_UPLOADER).toBe("github-actions[bot]");
+    expect(raw.get("site.yml")).toMatch(/GH_TOKEN: \$\{\{ github\.token \}\}/);
+    // Every trigger site.yml has is one the attestation verifier accepts.
+    const on = Object.keys(parsed.get("site.yml")!.on as Record<string, unknown>);
+    for (const t of on) expect(a.ALLOWED_TRIGGERS, t).toContain(t);
   });
 });
 
