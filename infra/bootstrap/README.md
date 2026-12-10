@@ -10,4 +10,8 @@ This is phase 0 (03 §5). It is applied first, by hand, from the admin box in an
 
 Implements 03 §3.3 and §4.1, §5 phase 0 and §2.3 G (Audit logs). Threats: T-28, §7.3.
 
-Not done here: GuardDuty and Access Analyzer (they are in `modules/observability`), the org trail and SCPs (management account, owner action 13), and the hard-ceiling Budgets action (`modules/runner-fleet`).
+- **Threat detection**: GuardDuty (15-minute findings) and an account-level IAM Access Analyzer (owner decision: phase 0).
+
+Provider: `hashicorp/aws` `= 6.75.0`, OpenTofu `>= 1.13.0, < 1.14.0`; `.terraform.lock.hcl` covers linux_amd64 and linux_arm64. Bucket names default to `shrincs-review-tofu-state-<account_id>` and `shrincs-review-cloudtrail-<account_id>`.
+
+Not done here: the org trail and SCPs (management account, owner action 13), and the hard-ceiling Budgets action (`modules/runner-fleet`).

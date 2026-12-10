@@ -1,14 +1,14 @@
 {
-  "status": "placeholder - nothing baked; versions UNVERIFIED",
-  "base": { "distro": "ubuntu-26.04", "arch": ["arm64"], "canonical_owner_id": "099720109477", "ami_id": "UNVERIFIED" },
-  "components": {
-    "caddy": "UNVERIFIED",
-    "bun": "UNVERIFIED (match repo bun.lock toolchain)",
-    "litestream": "UNVERIFIED",
-    "amazon-cloudwatch-agent": "UNVERIFIED",
-    "amazon-ssm-agent": "UNVERIFIED",
-    "squid (egress-proxy variant)": "UNVERIFIED"
+  "status": "placeholder - no baked image; stock Ubuntu AMI plus cloud-init plus a release artifact",
+  "base": { "distro": "ubuntu-24.04", "arch": ["arm64"], "canonical_owner_id": "099720109477", "ami": "data.aws_ami.ubuntu (envs/prod) or var.ubuntu_ami_id" },
+  "api_host_release": {
+    "s3_key": "releases/api-host/<version>.tar.gz",
+    "sha256_variable": "api_release_sha256",
+    "contains": ["install.sh", "systemd units", "litestream config", "bun (linux-arm64)", "bundled API"],
+    "env_file": "/etc/shrincs/api.env",
+    "port": 8080
   },
+  "apt_pins": { "api_host": "modules/web-host var.api_apt_packages", "egress_proxy": "modules/egress-proxy var.apt_packages (squid)" },
   "sqlite": { "journal_mode": "WAL", "busy_timeout_ms": 5000 },
   "backups": { "litestream_interval_s": 60, "snapshot_interval_min": 15, "snapshot_lock": "GOVERNANCE 30d" }
 }

@@ -1,8 +1,6 @@
 # modules/observability
 
-Monitoring and threat detection, all of it alerting to one SNS topic with an owner-confirmed email subscription.
-
-- **Threat detection.** GuardDuty is on, plus an account-level IAM Access Analyzer.
+Monitoring, all of it alerting to one SNS topic with an owner-confirmed email subscription. GuardDuty and IAM Access Analyzer are phase-0 controls in `infra/bootstrap` (owner decision). Runner and orchestrator alarms exist only when those modules are enabled.
 - **Lambda and SQS alarms.**
   - Errors on every function.
   - `webhook-ingest` throttles, and `webhook-ingest` signature failures through a log metric filter (a flood or a leaked URL).
@@ -16,6 +14,6 @@ Monitoring and threat detection, all of it alerting to one SNS topic with an own
 
 Implements: 03 §2.3 G (Monitoring, Threat detection), §2.3 H (cost-exhaustion paths), §7.3 mitigation (6). Threats: T-09, T-10, T-28, T-30, A-10.
 
-The account-level monthly budget (alerts at $200/$500/$1,000) is in `infra/bootstrap`, applied in phase 0. The hard-ceiling Budgets **action** is in `modules/runner-fleet`. 03 §4.2 also lists "budgets" here, and §5 phase 0 puts GuardDuty and Access Analyzer in `bootstrap`; this split follows the §4.2 tree for those two.
+The account-level monthly budget (alerts at $200/$500/$1,000), GuardDuty and Access Analyzer are in `infra/bootstrap`, applied in phase 0. The hard-ceiling Budgets **action** is in `modules/runner-fleet`.
 
-UNVERIFIED: the alarm thresholds the spec doesn't give (SQS age, bytes per day, the signature-failure count, VM age margin), the custom metric names, the log-filter pattern, and the Bedrock Cost Explorer service name.
+The alarm thresholds the spec doesn't give (SQS age, bytes per day, signature-failure count, VM age margin) are design choices; the reaper must publish `Shrincs/Runners` `RunningVMs` and `OldestVmAgeMinutes`, and webhook-ingest must log the outcome `bad-signature`.

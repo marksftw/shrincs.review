@@ -1,84 +1,105 @@
 # infra/
 
-This directory is the OpenTofu infrastructure for shrincs.review (03 §4). It lives in the monorepo (C31) and is covered by a CODEOWNERS rule that requires a maintainer.
+The OpenTofu infrastructure for shrincs.review (03 §4). It lives in the monorepo (C31) and is covered by a CODEOWNERS rule that requires a maintainer.
 
-> **UNVERIFIED.** OpenTofu isn't installed in the environment where this was written, so none of the HCL has been through `tofu fmt`, `tofu validate`, `plan` or tflint/checkov. The static checks in `tests/policy` are the only verification so far. Values the spec doesn't give are marked `# UNVERIFIED` in the code.
+**Status.** `tofu fmt -check -recursive infra`, and `tofu init -backend=false` + `tofu validate` for `bootstrap/` and `envs/prod/`, pass with OpenTofu 1.13.11 and the pinned providers; `infra/tests/policy/tofu.test.ts` runs them in `bun run check` whenever `tofu` is on PATH. Nothing has been planned or applied: plan/apply needs AWS credentials and happens only on the admin box. Values that genuinely need the operator (account ID, amounts, apt package versions, a few IDs) are marked `# UNVERIFIED` in the code.
+
+Providers (exact pins, lock files for linux_amd64 and linux_arm64 committed): `hashicorp/aws 6.75.0` (both roots), `integrations/github 6.13.0` (envs/prod). OpenTofu `>= 1.13.0, < 1.14.0`.
 
 ## What runs where
 
 | Where | What | Code |
 |---|---|---|
 | Admin box (default VPC, existing) | `tofu plan` and `apply` by hand. **No project workloads** (C4) | — |
-| Main VPC `10.42.0.0/16`, public subnets | API host `t4g.medium` (Caddy, Hono and SQLite) and the egress proxy `t4g.nano` | `modules/web-host`, `modules/egress-proxy` |
-| Main VPC, orchestrator subnet (no internet route) | The orchestrator Lambda, which reaches the internet only through the proxy | `modules/orchestrator` |
-| Runner VPC `10.43.0.0/16` (no IGW, NAT or peering; S3 endpoint and DNS Firewall only) | One job VM per job and one checker VM per verdict | `modules/network`, `modules/runner-fleet` |
-| Lambdas outside the VPC | webhook-ingest, hygiene, merge-queue, reconciler, brokers (one per caller), dispatcher, result-collector, reaper, orchestrator-trigger | `modules/github-app-broker`, `modules/runner-fleet`, `modules/orchestrator` |
-| CloudFront + ACM + S3 | `shrincs.review`, `www`, `staging` and `artifacts` | `modules/web-host`, `modules/dns` |
-| Account-wide | State bucket, CloudTrail, budgets, EBS and IMDS defaults | `bootstrap/` |
-| Account-wide | Alarms, SNS, GuardDuty, Access Analyzer | `modules/observability` |
-| GitHub | Rulesets M/B1/B2/T1 and labels, applied by hand with the admin App | `modules/github` |
+| Main VPC `10.42.0.0/16`, public subnet | Egress proxy `t4g.nano` (squid, per-source allow-lists). The only internet path for private hosts; there is no NAT gateway | `modules/egress-proxy` |
+| Main VPC, private API subnet | API host `t4g.medium`, **no public IP, no public ingress**. CloudFront reaches it through a VPC origin over HTTP on port 8080. S3/DynamoDB through gateway endpoints, everything else through the proxy | `modules/web-host` |
+| Main VPC, private orchestrator subnet | Orchestrator Lambda (`enable_orchestrator`), egress only through the proxy | `modules/orchestrator` |
+| Runner VPC `10.43.0.0/16` (no IGW, NAT or peering; S3 endpoint and DNS Firewall only) | One job VM per job and one checker VM per verdict (`enable_runner_fleet`) | `modules/network`, `modules/runner-fleet` |
+| Lambdas outside the VPC | webhook-ingest, hygiene, merge-queue, reconciler, brokers (one per caller), site-deployer; with the fleet: dispatcher, result-collector, reaper, sweeper | `modules/github-app-broker`, `modules/web-host`, `modules/runner-fleet` |
+| CloudFront + ACM + S3 | Site distribution for `site_hostnames` (+ apex and `www` at launch) and the artifacts distribution. Certificates only from ACM; CAA allows only `amazon.com` | `modules/web-host`, `modules/dns` |
+| Account-wide (phase 0) | State bucket, CloudTrail (compliance Object Lock), budget alerts, EBS/IMDS defaults, GuardDuty, IAM Access Analyzer, phase-1 admin-box policy | `bootstrap/` |
+| Account-wide | Alarms, SNS, Bedrock budget, control-plane change alerts | `modules/observability` |
+| GitHub (`enable_github`, by hand) | Rulesets M/B1/B2/T1 and labels, applied with the offline admin App | `modules/github` |
 
-The function source is in `lambdas/`, which is not part of this skeleton. Zip paths are module variables.
+The decisions behind this layout: ADR 5001 (private API host and boot), 5002 (egress proxy allow-lists), 5003 (hostnames and the launch switch), 5004 (Lambda packaging and feature switches), in `/docs/adr`.
 
-## Plan and apply from the admin box (C4, 03 §4.1)
+## Switches and hostnames (`envs/prod/variables.tf`)
 
-1. Open a fresh Identity Center session with MFA: `aws sso login`. The admin box's instance role is read-only after phase 0 (Q-I14). Don't run any coding agent in this shell.
-2. Bootstrap, once:
+| Variable | Default | Effect |
+|---|---|---|
+| `site_hostnames` | `["staging.shrincs.review"]` | Names on the site distribution; the first is canonical (`SITE_ORIGIN`, `TASK_API_BASE`) |
+| `artifacts_hostname` | `artifacts.shrincs.review` | Cookie-less job-log host |
+| `launch` | `false` | `false`: no record at the apex or `www` is created or changed. `true`: apex alias, `www` CNAME (redirected to the apex by a CloudFront Function), apex CAA, DMARC and null MX |
+| `prelaunch` | `true` | `broker-webhost` and `broker-deployer` (`contents:read` on the private repo) exist |
+| `enable_runner_fleet`, `enable_orchestrator`, `enable_github` | `false` | The first deploy omits these modules |
+
+See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.
+
+## First test deploy from the admin box (staging only)
+
+1. Open a fresh Identity Center session with MFA (`aws sso login`). The admin box's instance role is read-only after phase 0 (Q-I14). Don't run any coding agent in this shell.
+2. **Bootstrap**, once:
    ```
    cd infra/bootstrap
    tofu init
    tofu plan -var alert_email=<owner address> -out bootstrap.plan
    tofu apply bootstrap.plan
    ```
-   Then uncomment the backend in `bootstrap/versions.tf` and run `tofu init -migrate-state`.
-3. Build the Lambda zips and bake the AMIs (`images/`).
-4. Production:
+   Then uncomment the backend in `bootstrap/versions.tf` and run `tofu init -migrate-state`. Confirm the GuardDuty detector and the analyzer exist.
+3. **Build the Lambda zips** into repo-root `dist/lambda/<name>.zip` (`webhook-ingest`, `hygiene`, `broker`, `merge-queue`, `reconciler`, `site-deployer`; plus `dispatcher`, `result-collector`, `reaper`, `sweeper`, `orchestrator` when those switches are on). `lambda_dist_dir` overrides the path. A `check` block warns at plan time when a zip is missing.
+4. **Create the artifacts bucket and upload the API host release.** The bucket is created by the first apply, so run a targeted apply first:
    ```
    cd infra/envs/prod
+   cp staging.tfvars.example staging.tfvars   # fill alert_email, api_release_version, api_release_sha256, ...
    tofu init
-   tofu plan -var alert_email=... -var web_ami_id=... -var proxy_ami_id=... -var runner_ami_id=... -out prod.plan
+   tofu apply -var-file=staging.tfvars -target=module.web_host.aws_s3_bucket.artifacts
+   aws s3 cp api-host-<version>.tar.gz s3://shrincs-review-artifacts-<account>/releases/api-host/<version>.tar.gz
    ```
-   Paste the plan output into the infra PR for review. Apply it only after the PR is approved.
-5. To apply the GitHub rulesets and labels, set `enable_github=true` with `bot_app_id` and `orchestrator_app_id`, and supply `GITHUB_APP_*` credentials for the offline admin App in the environment for that one session.
+5. **Plan and apply**:
+   ```
+   tofu plan -var-file=staging.tfvars -out prod.plan
+   ```
+   Check in the plan that no `aws_route53_record` touches `shrincs.review.` or `www.shrincs.review.` (only `staging`, `artifacts` and ACM validation names). Paste the plan into the infra PR; apply it only after approval: `tofu apply prod.plan`.
+6. **VPC-origin security group.** AWS creates `CloudFront-VPCOrigins-Service-SG` in the main VPC with the VPC origin. Look it up (`aws ec2 describe-security-groups --filters Name=group-name,Values=CloudFront-VPCOrigins-Service-SG`), set `vpc_origin_service_sg_id` in `staging.tfvars`, plan and apply again.
+7. **Fill the secret containers** from the admin box (`tofu output secret_containers`), never through state: `aws secretsmanager put-secret-value --secret-id <arn> --secret-string file:///dev/shm/<file>`. At minimum `internal-hmac`, `api-host/*`, `github-webhook-secret`. Then restart the API service over SSM.
+8. **Verify** (phase 1 exit): `https://staging.shrincs.review/healthz` over CloudFront with a valid ACM certificate; SSM Session Manager works on both hosts; the API host role is denied `ec2:*`/`sqs:*`/`kms:*`; from the API host, `curl -x $HTTPS_PROXY https://github.com` works and `https://example.com` gets 403; restore of a Litestream backup and a snapshot is tested.
 
-Secrets are created as **empty containers**. Fill them from the admin box with `aws secretsmanager put-secret-value`, so their values never enter state.
+**Upgrades.** A new API release: upload the tarball, then run `sudo /usr/local/sbin/shrincs-install-release <version> <sha256>` through SSM Run Command (and update the two variables). A change that alters `/etc/shrincs/api.env` (for example new hostnames at launch): `tofu apply -var-file=... -replace=module.web_host.aws_instance.api`; the new host restores its database from the backups.
 
-The repository slug is configuration: `content_repo` and `platform_repo` in `envs/prod/variables.tf`, both defaulting to `shrincs-review/shrincs.review` (ADR 0001).
+**Launch (phase 3).** Use `launch.tfvars.example` (`launch = true`, apex first in `site_hostnames`), plan, review that the only apex changes are the A/AAAA alias, CAA, MX, `_dmarc` and the `www` CNAME, apply, then replace the API host as above. Rollback: set `launch = false`, apply, then UPSERT the three Squarespace records from `docs/runbooks/cutover.md`.
+
+**GitHub rulesets.** Set `enable_github = true` with `bot_app_id`, `orchestrator_app_id`, `github_admin_app_id`, `github_admin_installation_id` and `github_admin_app_pem_file=/dev/shm/<key>` for that one session.
+
+Secrets are created as **empty containers**; their values never enter state. The repository slug is configuration (`content_repo`, `platform_repo`, default `shrincsnet/shrincs.review`; ADR 0001).
 
 ## Owner actions the code does NOT do (03 §5.1)
 
 1. Approve installing OpenTofu on the admin box, and approve each `apply`.
-2. Set the monthly budget amount and confirm the SNS and Budgets email subscriptions.
+2. Set the monthly budget amount and the hard ceiling; confirm the SNS and Budgets email subscriptions.
 3. Provision a dedicated member account in `o-tgrpltm4zn` (preferred), or apply the org CloudTrail and SCPs from `884773773973`. Delete the unused personal reference forks.
-4. Create the GitHub org `shrincs-review` in AnchorWatch's GitHub Enterprise. Require 2FA, set the base permission to Read, and create the `maintainers` team.
-5. Register `shrincs-review-login` and `shrincs-review-bot` (user authorization off; webhook URL from `aws lambda get-function-url-config`; webhook secret generated on the admin box). Generate the bot key and install the bot.
+4. Create the GitHub org `shrincsnet` in AnchorWatch's GitHub Enterprise. Require 2FA, set the base permission to Read, and create the `maintainers` team.
+5. Register `shrincs-review-login` (no permissions, device flow on, callback `https://<canonical>/auth/github/callback`) and `shrincs-review-bot` (user authorization off; webhook URL from `aws lambda get-function-url-config`; webhook secret generated on the admin box). Put the IDs in the tfvars; generate the bot key and install the bot.
 6. Register `shrincs-review-orchestrator` (no webhook, no `workflows` permission), generate its key, and install it.
 7. Apply the org settings and rulesets (manual checklist in `modules/github/README.md`, or `enable_github`).
 8. Hand the App keys to `/dev/shm` on the admin box for the KMS import (`docs/runbooks/key-rotation.md`), then confirm the downloaded files are deleted.
-9. Transfer `Rob1Ham/shrincs.review` to `shrincs-review/shrincs.review`.
+9. Transfer the repository to `shrincsnet/shrincs.review`.
 10. At Squarespace: turn on registrar lock and hardware 2FA, confirm auto-renew, keep the registration, and cancel the website plan after cutover.
-11. Create the OpenAI and Anthropic project keys and enable the Bedrock models, with a $1,000/month combined hard cap.
-12. Choose the email address for CAA `iodef` and for alarms.
+11. Enable the Bedrock model access for Claude Opus 5.5 (inference profile `us.anthropic.claude-opus-5-5`) and confirm the routed foundation-model ARNs; keep the $1,000/month combined LLM cap.
+12. Choose the email address for alarms and CAA `iodef`.
 13. Create the organization trail and the SCP guardrails from the management account.
 14. Set up an Identity Center user with MFA for apply sessions, then attach `shrincs-review-ec2-phase1` and detach `shrincs-review-ec2-admin-use1`.
 15. Remove the personal `gh` token from the admin box.
 16. Create the offline minisign protocol signing key.
 17. Use hardware 2FA on the owner's GitHub and registrar accounts, and give the owner's agents a fine-grained token limited to the repo.
 18. Turn on transfer lock for `shrincsnet.com`.
+19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd` in noble-updates), the Bedrock foundation-model ARNs and the GitHub Actions integration ID.
 
 Also done by hand: close 80/443 on `launch-wizard-1`, encrypt the admin box root volume, set the admin box IMDS hop limit to 1, and delete `dev.shrincs.review`.
 
 ## Layout
 
-`bootstrap/`, `envs/prod/`, `modules/*` (each has a README naming the spec sections, REQs and threat IDs it implements), `images/` (bake placeholders), `tests/isolation/` (in-VM checks), `tests/policy/` (vitest static checks, `npx vitest run infra/tests`), `docs/runbooks/`, and `docs/adr/` (which points to `/docs/adr`). The threat model is in [THREAT-MODEL.md](THREAT-MODEL.md).
+`bootstrap/`, `envs/prod/` (root module, `*.tfvars.example`), `modules/*` (each has a README naming the spec sections, REQs and threat IDs it implements), `images/` (bake placeholders and the API host release contract), `tests/isolation/` (in-VM checks), `tests/policy/` (vitest static checks plus `tofu fmt`/`validate`; caches under the gitignored `.tofu-cache/`), `docs/runbooks/`, and `docs/adr/` (which points to `/docs/adr`). The threat model is in [THREAT-MODEL.md](THREAT-MODEL.md).
 
-## Spec inconsistencies noted while building
+## Spec conflicts and how they are settled
 
-- Web host size: `t4g.small` in the §2.2 diagram, `t4g.medium` in §2.3 A and REQ-1321. **medium** is used.
-- Web host ingress: 80/443 in §3.2, but 443 only from the CloudFront prefix list in §2.3 A. **CloudFront-only** is used. How Caddy then gets an ACME certificate for the origin hostname is unresolved.
-- The orchestrator is a Lambda in §2.3 C but a VM in §2.2 and §3.1–§3.2. **Lambda** is used, with an optional VM.
-- Job VMs: "IAM None" and "no PassRole" in §3.2, but the §2.3 B `shrincs-runner-io` profile needs both a role and PassRole. **The profile** is used.
-- The reaper is to invoke `broker-collector`, and the dispatcher is to create check runs, both of which conflict with one-caller, fixed-scope brokers. Scopes were kept as written; see the runner-fleet README.
-- CAA `accounturi`: listed as a mitigation in T-27, but §2.3 F says omit it by default. It is optional here.
-- GuardDuty and Access Analyzer: in `bootstrap` per the §5 phase 0 text, in `observability` per §4.2. **observability** is used.
-- §4.2 has no CloudFront module, although phase 1 names one. CloudFront is in `web-host`.
+ADR 0009 lists the conflicts inside 03; the owner settled them in session 2: `t4g.medium`; private API host behind a CloudFront VPC origin (no ACME, ACM only); the orchestrator is a Lambda; job VMs use `shrincs-runner-io` with a PassRole scoped to that role; the reaper calls result-collector; the dispatcher broker stays `contents:read` and the dispatcher may read the internal HMAC secret; GuardDuty and Access Analyzer in `bootstrap`; CloudFront in `web-host`; `broker-backup` disabled; a dedicated `site-deployer`.

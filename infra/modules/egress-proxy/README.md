@@ -1,13 +1,16 @@
 # modules/egress-proxy
 
-This is the orchestrator's only route to the internet. It is a `t4g.nano` (`standard` credits, 8 GiB encrypted, IMDSv2 with hop 1, SSM-only role) running squid as a CONNECT-only forward proxy. It accepts port 3128 only from the orchestrator SG, and it allows only the exact hosts in [`allowlist.txt`](allowlist.txt):
+The only internet path for the private hosts. There is no NAT gateway (03 §2.1 principle 5; ADR 5002).
 
-`api.github.com`, `api.openai.com`, `api.anthropic.com`, `bedrock-runtime.us-east-1.amazonaws.com`, `secretsmanager.us-east-1.amazonaws.com`, `lambda.us-east-1.amazonaws.com`, `logs.us-east-1.amazonaws.com`, `shrincs.review` and `staging.shrincs.review`.
+A `t4g.nano` (`standard` credits, 8 GiB encrypted gp3, IMDSv2 hop 1, SSM-only role, no key pair) in public subnet 0 with a public IP and the fixed private address `cidrhost(subnet, 10)`. Stock Ubuntu 24.04 arm64; cloud-init installs a pinned `squid` and writes `squid.conf` from `squid.conf.tftpl`. Port 3128 is open only to the client subnets; squid applies a **per-source** allow-list:
 
-`github.com`, `raw.githubusercontent.com` and `gist.github.com` are deliberately absent, so the orchestrator can't fetch arbitrary repos or pages. A change to the list is an infra PR, which needs CODEOWNERS approval.
+| Source | CONNECT (443) | Plain HTTP (GET/HEAD, 80) |
+|---|---|---|
+| Orchestrator subnet | exactly the 03 §2.3 C list in [`allowlist-orchestrator.txt`](allowlist-orchestrator.txt) | none |
+| API host subnet | [`allowlist-api.txt`](allowlist-api.txt): `api.github.com`, `github.com` (OAuth device/web flow, GraphQL), `secretsmanager`, `ssm`, `ssmmessages`, `ec2messages`, `logs` in us-east-1; plus `lambda.us-east-1.amazonaws.com` while `prelaunch = true` (broker-webhost) | `ports.ubuntu.com` (apt) |
 
-Implements: 03 §2.1 principle 5 (no NAT, no Network Firewall), §2.3 C (Network), §3.2 (egress proxy row). Threats: T-19, T-20, A-01, A-10.
+`raw.githubusercontent.com` and `gist.github.com` are allowed for nobody, and `github.com` only for the API host. Names are exact (`dstdomain -n`, no leading dot). S3 and DynamoDB never go through the proxy (gateway endpoints; clients set `NO_PROXY`). A change to a list is an infra PR with CODEOWNERS approval; the instance is rebuilt when its user data changes (it is stateless).
 
-Phase 1 exit test: the proxy blocks `github.com` and any host not on the list, and allows `api.github.com` plus the LLM and AWS endpoints. The isolation of the proxy host itself is verified by hand; see `infra/tests/isolation/README.md`.
+Implements: 03 §2.1 principle 5, §2.3 C (Network), §3.2 (egress proxy row). Threats: T-19, T-20, A-01, A-10.
 
-The proxy matches on the CONNECT host and does not inspect TLS. Whether it should also check SNI (03 §3.2 says "SNI/CONNECT") is left open (UNVERIFIED).
+Phase 1 exit test: from each client subnet, allowed names connect and everything else (including `github.com` from the orchestrator) gets `403`. The proxy matches on the CONNECT host and does not inspect TLS.
