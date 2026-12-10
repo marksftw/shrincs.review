@@ -1,6 +1,6 @@
 // webhook-ingest core (03 §2.3 D "Webhook flow"; 01 §6.1 internal HMAC credential; REQ-741, REQ-762).
 // Pure, dependency-free logic. The Lambda handler (handler.ts) injects storage, queues and the HTTP forwarder.
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { DELIVERY_ID_RE } from "../../../checker/src/internal-hmac.ts";
 
 export const MAX_BODY_BYTES = 1024 * 1024; // reject bodies over 1 MiB before any other work
@@ -48,18 +48,44 @@ export interface NormalizedEvent {
   discussion?: { number: number; category: string | null; author_id: number | null };
 }
 
+/**
+ * Delivery state keyed on sha256(body) (ADR 5026). GitHub's signature covers only the body, so the GUID cannot be the
+ * dedup key (a captured body could be replayed with a fresh GUID); redeliveries are byte-identical, so a body whose
+ * fan-out did not complete must still be processed, re-running only the routes that have not completed.
+ */
+export interface DedupStore {
+  /** True once every route of this body completed. */
+  isDone(bodyHash: string): Promise<boolean>;
+  /** Exclusive processing lock with a TTL (a timed-out invocation's lock expires). */
+  acquire(bodyHash: string): Promise<boolean>;
+  release(bodyHash: string): Promise<void>;
+  routeDone(bodyHash: string, route: Route): Promise<boolean>;
+  markRoute(bodyHash: string, route: Route): Promise<void>;
+  finish(bodyHash: string): Promise<void>;
+}
+
 export interface IngestDeps {
   webhookSecret: string;
-  /** Conditional put (`If-None-Match: *`). Resolves false when the key already exists. */
+  /**
+   * Conditional put (`If-None-Match: *`). Resolves false when the key already exists. With `dedup` set this is only
+   * the write-once raw-payload audit copy (`audit/<delivery>`); without it, it is also the (legacy) dedup marker.
+   */
   putIfAbsent(key: string, body: string): Promise<boolean>;
   send(route: Route, event: NormalizedEvent): Promise<void>;
+  /** Body-hash dedup with per-route completion (used by main.ts). */
+  dedup?: DedupStore;
+  /**
+   * Numeric `sender.id`s of the bot and orchestrator App bot users (BOT_SENDER_IDS, 03 §2.3 D step 2). When set, the
+   * label-loop filter matches on these IDs only; when unset it falls back to the bot logins.
+   */
+  botSenderIds?: ReadonlySet<number>;
   /** When set, also route to merge-queue / site-deployer / orchestrator (sideRoutesFor). */
   sideRoutes?: SideRouteConfig;
 }
 
 export interface IngestResult {
   status: number;
-  outcome: "accepted" | "duplicate" | "ignored-bot-label" | "ignored-event" | "bad-signature" | "too-large" | "bad-request";
+  outcome: "accepted" | "duplicate" | "in-progress" | "ignored-bot-label" | "ignored-event" | "bad-signature" | "too-large" | "bad-request";
   routes?: Route[];
 }
 
@@ -222,14 +248,48 @@ export async function ingest(req: IngestRequest, deps: IngestDeps): Promise<Inge
   }
   const action = str(payload.action);
   // Drop self-triggered label loops early (03 §2.3 D step 2).
-  if ((action === "labeled" || action === "unlabeled") && BOT_SENDERS.has(str(payload.sender?.login) ?? "")) {
+  if ((action === "labeled" || action === "unlabeled") && isBotSender(payload, deps.botSenderIds)) {
     return { status: 202, outcome: "ignored-bot-label" };
   }
   const routes: Route[] = routesFor(eventName, action, payload);
   if (deps.sideRoutes) routes.push(...sideRoutesFor(eventName, action, payload, deps.sideRoutes));
+  if (deps.dedup) return ingestDeduped(req.body, delivery, eventName, payload, routes, deps, deps.dedup);
   if (!(await deps.putIfAbsent(`audit/${delivery}`, req.body))) return { status: 200, outcome: "duplicate" };
   if (routes.length === 0) return { status: 202, outcome: "ignored-event" };
   const ev = normalize(eventName, delivery, payload);
   for (const r of routes) await deps.send(r, ev);
   return { status: 202, outcome: "accepted", routes };
+}
+
+export function bodyHash(body: string): string {
+  return createHash("sha256").update(body, "utf8").digest("hex");
+}
+
+/** Bot label-loop filter: numeric sender IDs when configured, else the bot logins. */
+export function isBotSender(p: Json, ids: ReadonlySet<number> | undefined): boolean {
+  if (ids && ids.size > 0) {
+    const id = num(p.sender?.id);
+    return id !== null && ids.has(id);
+  }
+  return BOT_SENDERS.has(str(p.sender?.login) ?? "");
+}
+
+async function ingestDeduped(body: string, delivery: string, eventName: string, payload: Json, routes: Route[], deps: IngestDeps, dd: DedupStore): Promise<IngestResult> {
+  const h = bodyHash(body);
+  if (await dd.isDone(h)) return { status: 200, outcome: "duplicate" };
+  // Non-2xx so GitHub records a failed delivery and the reconciler redelivers once the holder finished or expired.
+  if (!(await dd.acquire(h))) return { status: 409, outcome: "in-progress" };
+  try {
+    await deps.putIfAbsent(`audit/${delivery}`, body); // write-once; false = this body/GUID is already archived
+    const ev = normalize(eventName, delivery, payload);
+    for (const r of routes) {
+      if (await dd.routeDone(h, r)) continue;
+      await deps.send(r, ev);
+      await dd.markRoute(h, r);
+    }
+    await dd.finish(h);
+  } finally {
+    await dd.release(h).catch(() => {});
+  }
+  return routes.length === 0 ? { status: 202, outcome: "ignored-event" } : { status: 202, outcome: "accepted", routes };
 }
