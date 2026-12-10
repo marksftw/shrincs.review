@@ -1,6 +1,6 @@
 # 3002 — How IMP- nodes link to their PIN
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §11.3, §11.4 ("implementation must link to a PIN-"), REQ-1101; policy/link-types.yaml
 

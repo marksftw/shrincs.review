@@ -1,6 +1,6 @@
 # 0003 — Static site rendered from repo content plus an API snapshot
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §12, REQ-604, REQ-1211, REQ-1303, REQ-1314, REQ-702; 03 §2.3 A (static site on S3/CloudFront, dynamic routes to API host)
 

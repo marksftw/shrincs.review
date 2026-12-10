@@ -1,6 +1,6 @@
 # 1003 — Link-type groups, families and required links
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §11.3, §11.4, REQ-1101–1103; policy/link-types.yaml
 

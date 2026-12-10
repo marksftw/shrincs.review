@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import { bundle, emptyRepo, findingData, policy } from "../../../checker/test/fixtures.ts";
+import { Sweeper, diffLabels, makeHandler, protectedLabel } from "../sweeper/handler.ts";
+import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../sweeper/main.ts";
+import type { SweepCheckRun, SweepDiscussion, SweepPull, SweeperDeps } from "../sweeper/ports.ts";
+import { Clock } from "./dispatcher-fakes.ts";
+
+const sha = (n: number) => String(n).padStart(40, "0");
+const DAY = 86_400_000;
+
+interface World {
+  discussions: SweepDiscussion[];
+  pulls: (SweepPull & { mergeable?: boolean | null; checks?: SweepCheckRun[]; closed?: string })[];
+}
+
+function gate(n: number, conclusion: string, startedDaysAgo: number, now: number): SweepCheckRun {
+  return { id: n, head_sha: sha(n), status: "completed", conclusion, started_at: new Date(now - startedDaysAgo * DAY).toISOString(), app: { slug: "shrincs-review-bot" } };
+}
+
+function setup(w: World, over: Partial<SweeperDeps["config"]> = {}) {
+  const clock = new Clock();
+  let state: string | undefined;
+  const calls = { events: [] as Record<string, unknown>[], loads: 0 };
+  const repo = emptyRepo({ findings: [bundle(findingData("FND-000001", { claimed_severity: "high" }))] });
+  const open = () => w.pulls.filter((p) => !p.closed);
+  const deps: SweeperDeps = {
+    config: { gateCheckName: "shrincs-gate", gateAppSlug: "shrincs-review-bot", findingsCategory: "findings", staleWarnDays: 3, staleCloseDays: 7, conflictCloseDays: 3, pageSize: 2, maxApiCalls: 500, ...over },
+    github: {
+      listPulls: async ({ page, per_page }) => open().slice((page - 1) * per_page, page * per_page).map((p) => structuredClone({ number: p.number, draft: p.draft, head: p.head, labels: p.labels })),
+      getPull: async (n) => {
+        const p = w.pulls.find((x) => x.number === n)!;
+        return { mergeable: p.mergeable === undefined ? true : p.mergeable, mergeable_state: p.mergeable === false ? "dirty" : "clean" };
+      },
+      listCheckRunsForRef: async (ref) => w.pulls.flatMap((p) => p.checks ?? []).filter((c) => c.head_sha === ref),
+      addLabels: async (n, ls) => void w.pulls.find((x) => x.number === n)!.labels.push(...ls.map((name) => ({ name }))),
+      removeLabel: async (n, l) => {
+        const p = w.pulls.find((x) => x.number === n)!;
+        p.labels = p.labels.filter((x) => x.name !== l);
+      },
+      closePull: async (n, reason) => void (w.pulls.find((x) => x.number === n)!.closed = reason),
+      listDiscussions: async ({ first, after }) => {
+        const start = after ? Number(after) : 0;
+        const nodes = w.discussions.slice(start, start + first).map((x) => structuredClone(x));
+        return { nodes, endCursor: String(start + first), hasNextPage: start + first < w.discussions.length };
+      },
+      addLabelsToLabelable: async (id, ls) => void w.discussions.find((x) => x.id === id)!.labels.push(...ls),
+      removeLabelsFromLabelable: async (id, ls) => {
+        const d = w.discussions.find((x) => x.id === id)!;
+        d.labels = d.labels.filter((l) => !ls.includes(l));
+      },
+    },
+    loadMain: async () => {
+      calls.loads++;
+      return { sha: sha(999), repo, policy };
+    },
+    state: { getObject: async () => state, putObject: async (b) => void (state = b) },
+    postEvent: async (e) => void calls.events.push(e),
+    timeLeftMs: () => 600_000,
+    now: clock.now,
+    log: () => {},
+  };
+  return { deps, calls, clock, w, state: () => (state ? JSON.parse(state) : undefined) };
+}
+
+const pull = (n: number, ref: string, labels: string[] = [], extra: Partial<World["pulls"][number]> = {}) => ({ number: n, draft: false, head: { sha: sha(n), ref }, labels: labels.map((name) => ({ name })), ...extra });
+
+describe("sweeper label rules", () => {
+  it("never touches triage: or gate: labels", () => {
+    expect(protectedLabel("triage:needs-info")).toBe(true);
+    const d = diffLabels(["triage:area-x", "gate:ok-to-run", "state:accepted"], ["state:in-review", "triage:bogus"], () => true);
+    expect(d).toEqual({ add: ["state:in-review"], remove: ["state:accepted"] });
+  });
+});
+
+describe("sweeper", () => {
+  it("corrects Discussion state:/sev: drift from derived state at main and leaves triage: alone", async () => {
+    const { deps, w } = setup({
+      discussions: [
+        { id: "D1", number: 11, title: "FND-000001 sec: claim", labels: ["state:accepted", "sev:verified-critical", "triage:needs-expert"] },
+        { id: "D2", number: 12, title: "QST-000001 a question", labels: ["state:accepted"] },
+      ],
+      pulls: [],
+    });
+    const r = await new Sweeper(deps).run();
+    expect(r.done).toBe(true);
+    expect(w.discussions[0]!.labels.sort()).toEqual(["sev:claimed-high", "state:in-review", "triage:needs-expert"].sort());
+    expect(w.discussions[1]!.labels).toEqual(["state:accepted"]); // not a finding: untouched
+  });
+
+  it("sets kind: from the branch and keeps other namespaces", async () => {
+    const { deps, w } = setup({ discussions: [], pulls: [pull(1, "t/TASK-000001/3/FND-000001", ["kind:review", "hygiene:content-flag", "triage:off-topic"]), pull(2, "t/TASK-000002/4", ["kind:proof"])] });
+    await new Sweeper(deps).run();
+    expect(w.pulls[0]!.labels.map((l) => l.name).sort()).toEqual(["hygiene:content-flag", "kind:finding", "triage:off-topic"]);
+    expect(w.pulls[1]!.labels.map((l) => l.name)).toEqual(["kind:proof"]); // deliverable kind is not derivable here
+  });
+
+  it("warns after 3 days of failing checks and closes after 7 (§7.5), releasing the lease", async () => {
+    const now = Date.parse("2026-12-10T12:00:00Z");
+    const { deps, w, calls } = setup({
+      discussions: [],
+      pulls: [
+        pull(1, "t/TASK-000001/3/FND-000001", [], { checks: [gate(1, "failure", 4, now)] }),
+        pull(2, "t/TASK-000001/5/FND-000002", [], { checks: [gate(2, "failure", 8, now)] }),
+        pull(3, "r/REV-000001", ["hygiene:stale-warning"], { checks: [gate(3, "success", 9, now)] }),
+      ],
+    });
+    const r = await new Sweeper(deps).run();
+    expect(r.warned).toEqual([1]);
+    expect(r.closed).toEqual([{ pr: 2, reason: "stale" }]);
+    expect(w.pulls[1]!.closed).toBe("stale");
+    expect(calls.events).toEqual([{ type: "pr.closed", pr: 2, reason: "stale", lease: "LSE-000005", lease_release: "time-exhausted" }]);
+    expect(w.pulls[2]!.labels.map((l) => l.name)).toEqual(["kind:review"]); // passing again: warning removed
+  });
+
+  it("flags merge conflicts and closes them after 3 days, remembering since-when across days", async () => {
+    const { deps, w, clock, state } = setup({ discussions: [], pulls: [pull(1, "p/new-task", [], { mergeable: false })] });
+    await new Sweeper(deps).run();
+    expect(w.pulls[0]!.labels.map((l) => l.name).sort()).toEqual(["hygiene:conflict", "kind:proposal"]);
+    expect(state().conflict_since["1"]).toBe("2026-12-10T12:00:00.000Z");
+    clock.advance(DAY);
+    await new Sweeper(deps).run();
+    expect(w.pulls[0]!.closed).toBeUndefined();
+    clock.advance(2 * DAY);
+    const r = await new Sweeper(deps).run();
+    expect(r.closed).toEqual([{ pr: 1, reason: "conflict-unresolved" }]);
+  });
+
+  it("is idempotent within a day and resumes from its checkpoint when out of budget", async () => {
+    const pulls = Array.from({ length: 5 }, (_, i) => pull(i + 1, `r/REV-00000${i + 1}`));
+    const { deps, w, calls, state } = setup({ discussions: [], pulls }, { maxApiCalls: 6 });
+    const a = await new Sweeper(deps).run();
+    expect(a.done).toBe(false);
+    expect(state().phase).toBe("prs");
+    let runs = 1;
+    while (!(await new Sweeper(deps).run()).done) if (++runs > 10) throw new Error("no progress");
+    expect(w.pulls.every((p) => p.labels.some((l) => l.name === "kind:review"))).toBe(true);
+    expect(calls.loads).toBe(1); // derived state was loaded once: the discussion phase finished in run 1
+    const again = await new Sweeper(deps).run();
+    expect(again).toMatchObject({ done: true, calls: 0 });
+  });
+
+  it("stops before the Lambda deadline", async () => {
+    const { deps } = setup({ discussions: [], pulls: [pull(1, "r/REV-000001")] });
+    deps.timeLeftMs = () => 5_000;
+    const r = await makeHandler(deps)();
+    expect(r).toMatchObject({ done: false, calls: 0 });
+  });
+
+  it("main parses configuration and is not wired yet", async () => {
+    expect(configFromEnv(Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"])))).toMatchObject({ staleWarnDays: 3, staleCloseDays: 7, checkpointKey: "sweeper/state.json" });
+    await expect(mainHandler({})).rejects.toThrow(/not wired/);
+  });
+});

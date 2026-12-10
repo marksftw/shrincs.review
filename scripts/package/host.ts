@@ -1,0 +1,173 @@
+// API host release artifact: dist/api-host/api-host-<version>.tar.gz (+ .sha256, manifest.json).
+// Layout inside the tarball (top directory api-host-<version>/):
+//   bin/bun, bin/litestream            pinned binaries (infra/host/pins.json)
+//   app/server.js                      `bun build --target bun api/src/server.ts`
+//   app/hostctl.js                     `bun build --target bun infra/host/src/hostctl.ts` (secrets, snapshot, export)
+//   content/                           every git-tracked file of the repo at packaging time (CONTENT_ROOT; ADR 5010)
+//   host/                              install.sh, systemd units, litestream template, README, pins, api.env.sample
+//   release.json, SHA256SUMS
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { readTar, createTarGz, type TarEntry } from "./tar.ts";
+import { bunBuild, run, sha256Hex, sha512B64 } from "./util.ts";
+
+export interface HostPins {
+  bun: { version: string; tarball: string; integrity: string; tarball_sha256?: string; binary_path: string; binary_sha256: string };
+  litestream: { version: string; asset: string; url: string; sha256: string; binary_name: string };
+}
+
+export const HEX64 = /^[0-9a-f]{64}$/;
+
+export function loadPins(path: string): HostPins {
+  return JSON.parse(readFileSync(path, "utf8")) as HostPins;
+}
+
+/** Verify the npm tarball against the pinned SRI integrity and return the verified bun binary. */
+export function bunFromNpmTarball(tgz: Uint8Array, pins: HostPins["bun"]): Buffer {
+  const [algo, want] = pins.integrity.split("-", 2) as [string, string];
+  if (algo !== "sha512" || !want) throw new Error(`unsupported integrity format in pins: ${pins.integrity}`);
+  const got = sha512B64(tgz);
+  if (got !== want) throw new Error(`REFUSING: bun npm tarball integrity mismatch (want sha512-${want}, got sha512-${got})`);
+  if (pins.tarball_sha256 && sha256Hex(tgz) !== pins.tarball_sha256) throw new Error("REFUSING: bun npm tarball sha256 mismatch");
+  const entry = readTar(tgz).find((f) => f.name === pins.binary_path && f.type === "0");
+  if (!entry) throw new Error(`bun tarball has no ${pins.binary_path}`);
+  if (!HEX64.test(pins.binary_sha256) || sha256Hex(entry.data) !== pins.binary_sha256) throw new Error(`REFUSING: bun binary sha256 mismatch (got ${sha256Hex(entry.data)})`);
+  return entry.data;
+}
+
+/** Verify the Litestream download (tar.gz or raw binary) against the pin and return the binary. */
+export function litestreamFrom(file: Uint8Array, pins: HostPins["litestream"]): Buffer {
+  if (!HEX64.test(pins.sha256)) {
+    throw new Error(`REFUSING: litestream sha256 pin is "${pins.sha256}". Confirm the digest of ${pins.asset} against the upstream release checksums and set it in infra/host/pins.json.`);
+  }
+  const got = sha256Hex(file);
+  if (got !== pins.sha256) throw new Error(`REFUSING: litestream sha256 mismatch (pinned ${pins.sha256}, got ${got})`);
+  const buf = Buffer.from(file);
+  if (buf[0] === 0x7f && buf.subarray(1, 4).toString("latin1") === "ELF") return buf;
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    const entry = readTar(buf).find((f) => f.type === "0" && basename(f.name) === pins.binary_name);
+    if (!entry) throw new Error(`litestream archive has no ${pins.binary_name}`);
+    return entry.data;
+  }
+  throw new Error("litestream input must be the release .tar.gz or the bare ELF binary");
+}
+
+async function download(url: string, cacheDir: string): Promise<Buffer> {
+  const cached = join(cacheDir, basename(new URL(url).pathname));
+  if (existsSync(cached)) return readFileSync(cached);
+  const res = await fetch(url, { redirect: "follow" });
+  if (!res.ok) throw new Error(`download ${url}: HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(cached, buf);
+  return buf;
+}
+
+function walkFiles(dir: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const n of readdirSync(dir).sort()) {
+    const abs = join(dir, n);
+    if (statSync(abs).isDirectory()) out.push(...walkFiles(abs, `${prefix}${n}/`));
+    else out.push(`${prefix}${n}`);
+  }
+  return out;
+}
+
+export interface HostBuildOptions {
+  repoRoot: string;
+  outDir: string;
+  version: string;
+  pins: HostPins;
+  /** Local copy of the bun npm tarball (otherwise downloaded from pins.bun.tarball). */
+  bunTgz?: string;
+  /** Local Litestream release asset (otherwise downloaded only if downloadLitestream). */
+  litestream?: string;
+  downloadLitestream?: boolean;
+  cacheDir?: string;
+  log?: (s: string) => void;
+}
+
+export interface HostManifest {
+  schema: "shrincs-api-host-manifest/1";
+  version: string;
+  git_commit: string;
+  artifact: string;
+  sha256: string;
+  bytes: number;
+  bun_version: string;
+  litestream_version: string;
+  files: number;
+}
+
+export async function packageHost(o: HostBuildOptions): Promise<HostManifest> {
+  const log = o.log ?? ((s: string) => console.log(s));
+  const cacheDir = o.cacheDir ?? join(o.repoRoot, "dist", "cache");
+  const top = `api-host-${o.version}`;
+  const entries: TarEntry[] = [];
+  const add = (path: string, data: Uint8Array, mode = 0o644) => entries.push({ name: `${top}/${path}`, data, mode });
+
+  // Binaries first: a refused pin should fail before the (slower) builds.
+  const tgz = o.bunTgz ? readFileSync(o.bunTgz) : await download(o.pins.bun.tarball, cacheDir);
+  add("bin/bun", bunFromNpmTarball(tgz, o.pins.bun), 0o755);
+  let lsFile: Buffer;
+  if (o.litestream) lsFile = readFileSync(o.litestream);
+  else if (o.downloadLitestream) lsFile = await download(o.pins.litestream.url, cacheDir);
+  else throw new Error("REFUSING: no Litestream binary. Pass --litestream <path to the release asset> or --download-litestream.");
+  add("bin/litestream", litestreamFrom(lsFile, o.pins.litestream), 0o755);
+
+  const work = mkdtempSync(join(tmpdir(), "shrincs-host-"));
+  try {
+    bunBuild("api/src/server.ts", join(work, "server.js"), o.repoRoot, { target: "bun" });
+    bunBuild("infra/host/src/hostctl.ts", join(work, "hostctl.js"), o.repoRoot, { target: "bun" });
+    add("app/server.js", readFileSync(join(work, "server.js")));
+    add("app/hostctl.js", readFileSync(join(work, "hostctl.js")));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+
+  // Runtime content: the API reads config/, policy/, governance/, tasks/, protocol/ and record files (ADR 5010).
+  const tracked = run("git", ["ls-files", "-z"], o.repoRoot).split("\0").filter(Boolean).sort();
+  for (const rel of tracked) {
+    const abs = join(o.repoRoot, rel);
+    if (!existsSync(abs) || !statSync(abs).isFile()) continue; // deleted in the work tree, or a submodule
+    add(`content/${rel}`, readFileSync(abs), statSync(abs).mode & 0o111 ? 0o755 : 0o644);
+  }
+
+  const hostDir = join(o.repoRoot, "infra", "host");
+  for (const rel of walkFiles(hostDir)) {
+    if (rel.startsWith("src/")) continue; // bundled into app/hostctl.js
+    add(`host/${rel}`, readFileSync(join(hostDir, rel)), rel.endsWith(".sh") ? 0o755 : 0o644);
+  }
+
+  const commit = run("git", ["rev-parse", "HEAD"], o.repoRoot).trim();
+  const release = { schema: "shrincs-api-host-release/1", version: o.version, git_commit: commit, bun: o.pins.bun.version, litestream: o.pins.litestream.version };
+  add("release.json", Buffer.from(`${JSON.stringify(release, null, 2)}\n`));
+  const sums = [...entries]
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .map((e) => `${sha256Hex(e.data ?? new Uint8Array())}  ${e.name.slice(top.length + 1)}`)
+    .join("\n");
+  add("SHA256SUMS", Buffer.from(`${sums}\n`));
+
+  // Directory entries so extraction yields sane modes.
+  const dirs = new Set<string>();
+  for (const e of entries) {
+    const parts = e.name.split("/");
+    for (let i = 1; i < parts.length; i++) dirs.add(`${parts.slice(0, i).join("/")}/`);
+  }
+  for (const d of dirs) entries.push({ name: d, mode: 0o755 });
+
+  const tar = createTarGz(entries);
+  mkdirSync(o.outDir, { recursive: true });
+  const artifact = `${top}.tar.gz`;
+  writeFileSync(join(o.outDir, artifact), tar);
+  const sha = sha256Hex(tar);
+  writeFileSync(join(o.outDir, `${artifact}.sha256`), `${sha}  ${artifact}\n`);
+  const manifest: HostManifest = {
+    schema: "shrincs-api-host-manifest/1", version: o.version, git_commit: commit, artifact, sha256: sha, bytes: tar.length,
+    bun_version: o.pins.bun.version, litestream_version: o.pins.litestream.version, files: entries.length - dirs.size,
+  };
+  writeFileSync(join(o.outDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  log(`api-host ${artifact}  sha256=${sha}  bytes=${tar.length}`);
+  return manifest;
+}

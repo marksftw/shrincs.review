@@ -1,0 +1,266 @@
+// Workflow policy (03 §2.3 D/E, T-22, T-24, T-25; 01 REQ-1310) and GitHub App manifests (03 §2.3 D, REQ-761).
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const ROOT = resolve(import.meta.dirname, "..", "..");
+const WF_DIR = join(ROOT, ".github", "workflows");
+const APPS_DIR = join(ROOT, ".github", "apps");
+
+/** The reviewed pin table. A bump is a CODEOWNERS-reviewed edit here and in the workflow. */
+const PINS: Record<string, { sha: string; version: string }> = {
+  "actions/checkout": { sha: "3d3c42e5aac5ba805825da76410c181273ba90b1", version: "v7.0.1" },
+  "actions/setup-node": { sha: "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", version: "v7.2.0" },
+  "actions/upload-artifact": { sha: "cf430e030ddbb5b0abf93d22962f4752f3646cd9", version: "v7.0.2" },
+  "actions/download-artifact": { sha: "9000827ccba6bdab643e8b6fd33ac0654aef8333", version: "v8.0.2" },
+  "actions/attest-build-provenance": { sha: "4d101475d8b20a2381f78447822ac1eab6504dd8", version: "v4.2.2" },
+  "oven-sh/setup-bun": { sha: "0c5077e51419868618aeaa5fe8019c62421857d6", version: "v2.2.0" },
+  "opentofu/setup-opentofu": { sha: "a1320f892987e89d278cc92dc5adc984fb93aca4", version: "v2.0.2" },
+};
+
+/** The only job allowed more than `contents: read`, and exactly what it may hold. */
+const ELEVATED: Record<string, Record<string, string>> = {
+  "site.yml#site-publish": { contents: "write", "id-token": "write", attestations: "write" },
+};
+
+type Step = { uses?: string; run?: string; with?: Record<string, unknown>; [k: string]: unknown };
+type Job = { permissions?: unknown; "timeout-minutes"?: unknown; steps?: Step[]; concurrency?: unknown; uses?: string; [k: string]: unknown };
+type Workflow = { on?: unknown; permissions?: unknown; jobs?: Record<string, Job>; [k: string]: unknown };
+
+const files = existsSync(WF_DIR) ? readdirSync(WF_DIR).filter((f) => /\.ya?ml$/.test(f)).sort() : [];
+const raw = new Map(files.map((f) => [f, readFileSync(join(WF_DIR, f), "utf8")]));
+const parsed = new Map(files.map((f) => [f, parse(raw.get(f)!) as Workflow]));
+
+/** Check one `uses:` reference; returns an error string or undefined. */
+function checkUses(ref: string): string | undefined {
+  if (ref.startsWith("./")) return undefined;
+  const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(\/[A-Za-z0-9_./-]+)?@([0-9a-f]{40})$/.exec(ref);
+  if (!m) return `not a local path or owner/repo@<40-hex>: ${ref}`;
+  const pin = PINS[m[1]!];
+  if (!pin) return `action not on the reviewed list: ${m[1]}`;
+  if (pin.sha !== m[3]) return `${m[1]} pinned to ${m[3]}, reviewed commit is ${pin.sha}`;
+  return undefined;
+}
+
+/** Permission map of a job or workflow; `undefined` when absent. Strings like `read-all` are returned as-is. */
+function perms(p: unknown): Record<string, string> | string | undefined {
+  if (p === undefined || p === null) return undefined;
+  if (typeof p === "string") return p;
+  return p as Record<string, string>;
+}
+
+function allJobs(): [string, string, Job][] {
+  const out: [string, string, Job][] = [];
+  for (const [f, wf] of parsed) for (const [id, job] of Object.entries(wf.jobs ?? {})) out.push([f, id, job]);
+  return out;
+}
+
+describe("workflow files", () => {
+  it("exist and parse", () => {
+    expect(files).toEqual(expect.arrayContaining(["ci.yml", "site.yml"]));
+    for (const [f, wf] of parsed) expect(wf && typeof wf === "object" && wf.jobs, f).toBeTruthy();
+  });
+
+  it("pin every action to a reviewed full commit SHA (T-24)", () => {
+    for (const [f, , job] of allJobs()) {
+      const refs = [job.uses, ...(job.steps ?? []).map((s) => s.uses)].filter((u): u is string => typeof u === "string");
+      for (const r of refs) expect(checkUses(r), `${f}: ${r}`).toBeUndefined();
+    }
+    // Also catch `uses:` the parser could miss (e.g. inside strings).
+    for (const [f, text] of raw) {
+      for (const m of text.matchAll(/^\s*-?\s*uses:\s*["']?([^\s"'#]+)/gm)) expect(checkUses(m[1]!), `${f}: ${m[1]}`).toBeUndefined();
+    }
+  });
+
+  it("comment the version next to each pin", () => {
+    for (const [f, text] of raw) {
+      for (const m of text.matchAll(/uses:\s*([^\s@]+)@([0-9a-f]{40})(.*)$/gm)) {
+        const pin = PINS[m[1]!];
+        if (pin) expect(m[3], `${f}: ${m[1]}`).toContain(`# ${pin.version}`);
+      }
+    }
+  });
+
+  it("check the pin table itself", () => {
+    expect(checkUses("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")).toBeUndefined();
+    expect(checkUses("./.github/actions/local")).toBeUndefined();
+    expect(checkUses("actions/checkout@v4")).toBeDefined();
+    expect(checkUses("actions/checkout@0000000000000000000000000000000000000000")).toBeDefined();
+    expect(checkUses("evil/action@3d3c42e5aac5ba805825da76410c181273ba90b1")).toBeDefined();
+    expect(checkUses("docker://alpine")).toBeDefined();
+  });
+
+  it("never use pull_request_target or workflow_run triggers that run untrusted code (REQ-1310)", () => {
+    for (const [f, text] of raw) expect(text, f).not.toMatch(/pull_request_target/);
+  });
+
+  it("reference no secrets and no cloud credentials", () => {
+    for (const [f, text] of raw) {
+      expect(text, f).not.toMatch(/\bsecrets\./);
+      expect(text, f).not.toMatch(/secrets:\s*inherit/);
+      expect(text, f).not.toMatch(/aws-actions\//);
+      expect(text, f).not.toMatch(/\bAWS_/);
+      expect(text, f).not.toMatch(/role-to-assume|azure\/login|google-github-actions/);
+    }
+  });
+
+  it("never interpolate github.event.* into run: scripts", () => {
+    for (const [f, , job] of allJobs()) {
+      for (const s of job.steps ?? []) if (typeof s.run === "string") expect(s.run, f).not.toMatch(/\$\{\{[^}]*github\.event/);
+    }
+    for (const [f, text] of raw) expect(text, f).not.toMatch(/\$\{\{[^}]*github\.(head_ref|event\.(pull_request|issue|comment|review|head_commit|discussion))/);
+  });
+
+  it("set timeout-minutes on every job", () => {
+    for (const [f, id, job] of allJobs()) {
+      expect(typeof job["timeout-minutes"], `${f}#${id}`).toBe("number");
+      expect(job["timeout-minutes"] as number, `${f}#${id}`).toBeLessThanOrEqual(60);
+    }
+  });
+
+  it("default to contents: read and grant more only where listed", () => {
+    for (const [f, wf] of parsed) {
+      const top = perms(wf.permissions);
+      expect(top === undefined || (typeof top === "object" && (Object.keys(top).length === 0 || JSON.stringify(top) === '{"contents":"read"}')), `${f} top-level`).toBe(true);
+      expect(top, `${f}: top-level permissions must be set`).toBeDefined();
+    }
+    for (const [f, id, job] of allJobs()) {
+      const key = `${f}#${id}`;
+      const p = perms(job.permissions);
+      expect(typeof p, `${key}: per-job permissions must be an explicit map`).toBe("object");
+      const allowed = ELEVATED[key] ?? { contents: "read" };
+      for (const [scope, level] of Object.entries(p as Record<string, string>)) {
+        if (level === "none") continue;
+        expect(allowed[scope], `${key}: ${scope}: ${level} is not allowed`).toBeDefined();
+        if (allowed[scope] === "read") expect(level, `${key}: ${scope}`).toBe("read");
+      }
+    }
+    // id-token: write appears only in the attestation job.
+    for (const [f, id, job] of allJobs()) {
+      const p = perms(job.permissions) as Record<string, string>;
+      if (p["id-token"] === "write") expect(`${f}#${id}`).toBe("site.yml#site-publish");
+    }
+  });
+
+  it("checkout never persists credentials", () => {
+    for (const [f, id, job] of allJobs()) {
+      for (const s of job.steps ?? []) {
+        if (s.uses?.startsWith("actions/checkout@")) expect(s.with?.["persist-credentials"], `${f}#${id}`).toBe(false);
+      }
+    }
+  });
+
+  it("ci.yml runs on pull_request, merge_group and push to main and build/**", () => {
+    const on = parsed.get("ci.yml")!.on as Record<string, unknown>;
+    expect(Object.keys(on)).toEqual(expect.arrayContaining(["pull_request", "merge_group", "push"]));
+    const push = on.push as { branches?: string[] };
+    expect(push.branches).toEqual(expect.arrayContaining(["main", "build/**"]));
+    const jobs = parsed.get("ci.yml")!.jobs!;
+    expect(jobs["ci-merge-group"], "ci-merge-group job").toBeDefined();
+    expect(String(jobs["ci-merge-group"]!.if)).toContain("merge_group");
+    const check = (jobs.check?.steps ?? []).map((s) => s.run ?? "").join("\n");
+    for (const step of ["bun install --frozen-lockfile --ignore-scripts", "bunx playwright install --with-deps chromium", "bun run lint", "bun run typecheck", "bun run validate", "bun run test", "bun run build", "bun run e2e"]) {
+      expect(check, step).toContain(step);
+    }
+    const infra = JSON.stringify(jobs.infra);
+    for (const s of ["tofu fmt -check", "infra/bootstrap", "infra/envs/prod", "-backend=false", "validate", '"1.13.11"']) expect(infra, s).toContain(s);
+  });
+
+  it("site.yml: read-only build, separate publish job that runs no repo code (T-25)", () => {
+    const wf = parsed.get("site.yml")!;
+    const on = wf.on as Record<string, { branches?: string[] }>;
+    expect(Object.keys(on)).toEqual(["push"]);
+    expect(on.push!.branches).toEqual(["main"]);
+    const build = wf.jobs!.build!;
+    expect(build.permissions).toEqual({ contents: "read" });
+    const pub = wf.jobs!["site-publish"]!;
+    expect(pub.needs).toBe("build");
+    expect(pub.concurrency).toEqual({ group: "site-publish", "cancel-in-progress": false });
+    const steps = pub.steps ?? [];
+    for (const s of steps) {
+      expect(s.uses?.startsWith("actions/checkout@") ?? false, "publish must not check out repo code").toBe(false);
+      expect(s.uses?.startsWith("./") ?? false).toBe(false);
+      expect(s.run ?? "", "publish must not run repo tooling").not.toMatch(/\b(bun|npm|npx|bunx|node|yarn|pnpm|make|bash \S+\.sh)\b/);
+    }
+    expect(steps.map((s) => s.uses?.split("@")[0])).toEqual(expect.arrayContaining(["actions/download-artifact", "actions/attest-build-provenance"]));
+    const att = steps.find((s) => s.uses?.startsWith("actions/attest-build-provenance@"))!;
+    expect(att.with?.["subject-path"]).toBe("site.tgz");
+    const script = steps.map((s) => s.run ?? "").join("\n");
+    for (const asset of ["site.tgz", "site.tgz.sigstore.json", "site-current.json", "site-current"]) expect(script).toContain(asset);
+    for (const field of ['"sha"', '"run_id"', '"digest"']) expect(script).toContain(field);
+  });
+});
+
+// ------------------------------------------------------------------ GitHub App manifests
+
+interface Manifest {
+  name: string;
+  url: string;
+  hook_attributes?: { url: string; active?: boolean };
+  redirect_url?: string;
+  callback_urls?: string[];
+  public: boolean;
+  default_permissions: Record<string, string>;
+  default_events: string[];
+  request_oauth_on_install: boolean;
+  setup_on_update: boolean;
+}
+
+const manifest = (name: string) => JSON.parse(readFileSync(join(APPS_DIR, `${name}.json`), "utf8")) as Manifest;
+const FORBIDDEN = ["administration", "organization_administration", "workflows", "secrets", "environments", "organization_secrets", "actions_variables", "organization_self_hosted_runners"];
+
+/** 03 §2.3 D, App 1 table. */
+const BOT_PERMISSIONS = { metadata: "read", contents: "write", checks: "write", pull_requests: "write", issues: "write", discussions: "write", actions: "read", members: "read" };
+/** 03 §2.3 D event list, minus installation/installation_repositories, which GitHub delivers to every App with a webhook. */
+const BOT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment", "issues", "issue_comment", "discussion", "discussion_comment", "check_suite", "check_run", "workflow_run", "merge_group", "push"];
+const ORCH_PERMISSIONS = { metadata: "read", contents: "write", pull_requests: "write", issues: "write", discussions: "write" };
+
+const noWebhook = (m: Manifest) => m.hook_attributes === undefined || m.hook_attributes.active === false;
+
+describe("GitHub App manifests (03 §2.3 D)", () => {
+  const names = ["shrincs-review-login", "shrincs-review-bot", "shrincs-review-orchestrator"];
+
+  it("exist with the manifest fields and the right names", () => {
+    for (const n of names) {
+      const m = manifest(n);
+      expect(m.name).toBe(n);
+      expect(m.url).toMatch(/^https:\/\//);
+      expect(typeof m.public).toBe("boolean");
+      expect(m.request_oauth_on_install).toBe(false);
+      expect(m.setup_on_update).toBe(false);
+      expect(Array.isArray(m.default_events)).toBe(true);
+    }
+    expect(readdirSync(APPS_DIR).filter((f) => f.endsWith(".json")).sort()).toEqual(names.map((n) => `${n}.json`).sort());
+  });
+
+  it("no App has administration, workflows, secrets or environments", () => {
+    for (const n of names) for (const p of FORBIDDEN) expect(manifest(n).default_permissions[p], `${n}: ${p}`).toBeUndefined();
+  });
+
+  it("App 0 login: no permissions, no events, no webhook, callback /auth/github/callback", () => {
+    const m = manifest("shrincs-review-login");
+    expect(m.default_permissions).toEqual({});
+    expect(m.default_events).toEqual([]);
+    expect(noWebhook(m)).toBe(true);
+    expect(m.callback_urls).toEqual(["https://SITE_HOST/auth/github/callback"]);
+  });
+
+  it("App 1 bot: exactly the permission table and event list, webhook on, no user authorization", () => {
+    const m = manifest("shrincs-review-bot");
+    expect(m.default_permissions).toEqual(BOT_PERMISSIONS);
+    expect([...m.default_events].sort()).toEqual([...BOT_EVENTS].sort());
+    expect(m.hook_attributes).toEqual({ url: "WEBHOOK_URL_FROM_TOFU_OUTPUT", active: true });
+    expect(m.callback_urls ?? []).toEqual([]);
+    expect(m.public).toBe(false);
+  });
+
+  it("App 2 orchestrator: its permission list, no workflows, no webhook, no events", () => {
+    const m = manifest("shrincs-review-orchestrator");
+    expect(m.default_permissions).toEqual(ORCH_PERMISSIONS);
+    expect(m.default_events).toEqual([]);
+    expect(noWebhook(m)).toBe(true);
+    expect(m.callback_urls ?? []).toEqual([]);
+    expect(m.public).toBe(false);
+  });
+});

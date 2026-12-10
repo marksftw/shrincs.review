@@ -1,6 +1,6 @@
 # 0006 — Owner's numeric GitHub ID in the maintainer roster
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10), with the owner decision below
 Date: 2026-12-10
 Spec references: C20, REQ-201, REQ-206, C34 (`Rob1Ham/shrincs.review` is the pre-transfer repo)
 
@@ -19,3 +19,6 @@ confirms or corrects it by PR.
 
 ## Consequences
 If wrong, maintainer-only checks would key on the wrong account until corrected; nothing is deployed in this session.
+
+## Owner decision 2026-12-10
+`Rob1Ham`, numeric ID 6456095, is confirmed as the sole maintainer. The `unverified` flag is dropped from `governance/maintainers.yaml`. CODEOWNERS names `@Rob1Ham` until a maintainers team exists (ADR 0010).

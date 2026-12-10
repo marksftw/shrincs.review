@@ -1,6 +1,6 @@
 # 0007 — HMAC format for `/internal/*` calls
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10), with the owner decision below
 Date: 2026-12-10
 Spec references: 01 §6.1 (headers `X-Shrincs-Timestamp`, `X-Shrincs-Delivery`, `X-Shrincs-Signature-256`); 03 §2.3 A ("HMAC over timestamp + delivery-id + body, 5-minute replay window")
 
@@ -19,3 +19,6 @@ internal-route middleware.
 
 ## Consequences
 All internal callers (`webhook-ingest`, `hygiene`, `dispatcher`) share one signing helper.
+
+## Owner decision 2026-12-10
+This ADR's delivery-ID rule `^[A-Za-z0-9-]{1,100}$` (no dots) holds everywhere. The single implementation is `checker/src/internal-hmac.ts`; the API middleware (`api/src/ops.ts` `verifyHmac`) and every internal caller use it, and `infra/lambdas/test/internal-hmac-crosscheck.test.ts` checks both sides against each other.

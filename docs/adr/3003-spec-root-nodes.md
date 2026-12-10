@@ -1,6 +1,6 @@
 # 3003 — Spec root nodes and companion documents
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §11.4 (spec-section `part-of` its spec pin's root node), REQ-1102; 02 §4, §6.5, §7.1
 

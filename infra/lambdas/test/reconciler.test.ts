@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import type { NormalizedEvent } from "../webhook-ingest/core.ts";
+import { failedDeliveries, parseCheckpoint, reconcile } from "../reconciler/handler.ts";
+import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../reconciler/main.ts";
+import type { HookDelivery, ReconcilerDeps } from "../reconciler/ports.ts";
+import { Clock } from "./dispatcher-fakes.ts";
+
+const d = (id: number, guid: string, status: number, at: string): HookDelivery => ({ id, guid, delivered_at: at, redelivery: false, status_code: status, event: "pull_request", action: "opened" });
+
+function setup(deliveries: HookDelivery[], over: { reachable?: boolean; issues?: { number: number; pull_request?: unknown }[]; pageSize?: number } = {}) {
+  const clock = new Clock();
+  let stored: string | undefined;
+  const calls = { redelivered: [] as number[], hygiene: [] as NormalizedEvent[], pages: 0 };
+  const pageSize = over.pageSize ?? 100;
+  const deps: ReconcilerDeps = {
+    config: { lookbackHours: 24, maxRedeliveriesPerRun: 50, maxPages: 10, maxResyncPerRun: 20, pageSize },
+    broker: {
+      listHookDeliveries: async ({ cursor }) => {
+        calls.pages++;
+        const start = cursor ? Number(cursor) : 0;
+        const page = deliveries.slice(start, start + pageSize);
+        return { deliveries: page, ...(start + pageSize < deliveries.length ? { next_cursor: String(start + pageSize) } : {}) };
+      },
+      redeliverHookDelivery: async (id) => void calls.redelivered.push(id),
+      listIssues: async ({ page }) => (page === 1 ? over.issues ?? [] : []),
+    },
+    checkpoint: { getObject: async () => stored, putObject: async (b) => void (stored = b) },
+    taskApiReachable: async () => over.reachable ?? false,
+    invokeHygiene: async (ev) => void calls.hygiene.push(ev),
+    now: clock.now,
+    log: () => {},
+  };
+  return { deps, calls, clock, stored: () => stored };
+}
+
+describe("reconciler", () => {
+  it("finds guids with no 2xx attempt inside the window", () => {
+    const since = Date.parse("2026-12-10T00:00:00Z");
+    const ds = [
+      d(5, "g1", 500, "2026-12-10T10:00:00Z"), d(4, "g1", 0, "2026-12-10T09:00:00Z"),
+      d(3, "g2", 500, "2026-12-10T08:00:00Z"), d(2, "g2", 202, "2026-12-10T08:30:00Z"),
+      d(1, "g3", 401, "2026-12-09T10:00:00Z"),
+    ];
+    expect(failedDeliveries(ds, since)).toEqual([{ guid: "g1", id: 5 }]);
+  });
+
+  it("redelivers each failed delivery once across runs (checkpoint)", async () => {
+    const { deps, calls, stored } = setup([d(2, "g1", 502, "2026-12-10T11:00:00Z"), d(1, "g2", 200, "2026-12-10T10:00:00Z")]);
+    expect((await reconcile(deps)).redelivered).toEqual(["g1"]);
+    expect(calls.redelivered).toEqual([2]);
+    expect(JSON.parse(stored()!).redelivered.g1).toBe("2026-12-10T12:00:00.000Z");
+    expect((await reconcile(deps)).redelivered).toEqual([]);
+    expect(calls.redelivered).toEqual([2]);
+  });
+
+  it("pages until the window ends and bounds redeliveries per run", async () => {
+    const ds = Array.from({ length: 30 }, (_, i) => d(100 - i, `g${i}`, 500, new Date(Date.parse("2026-12-10T11:59:00Z") - i * 3_600_000).toISOString()));
+    const { deps, calls } = setup(ds, { pageSize: 10 });
+    deps.config.maxRedeliveriesPerRun = 5;
+    const r = await reconcile(deps);
+    expect(calls.pages).toBe(3); // the third page reaches past 24 h
+    expect(r.redelivered).toHaveLength(5);
+    expect(r.redelivered[0]).toBe("g23"); // oldest failure inside the window first
+    expect(r.truncated).toBe(true);
+  });
+
+  it("saves the checkpoint even when a redelivery call fails", async () => {
+    const { deps, stored } = setup([d(3, "a", 500, "2026-12-10T10:00:00Z"), d(2, "b", 500, "2026-12-10T11:00:00Z")]);
+    let n = 0;
+    deps.broker.redeliverHookDelivery = async () => { if (++n === 2) throw new Error("502"); };
+    await expect(reconcile(deps)).rejects.toThrow("502");
+    expect(Object.keys(JSON.parse(stored()!).redelivered)).toEqual(["a"]);
+  });
+
+  it("re-runs hygiene on lease-unverified PRs only when the Task API is back (REQ-564)", async () => {
+    const issues = [{ number: 5, pull_request: {} }, { number: 6 }];
+    const down = setup([], { reachable: false, issues });
+    expect((await reconcile(down.deps)).resynced).toEqual([]);
+    const up = setup([], { reachable: true, issues });
+    const r = await reconcile(up.deps);
+    expect(r.resynced).toEqual([5]);
+    expect(up.calls.hygiene[0]).toMatchObject({ kind: "pull_request.edited", pr: { number: 5, state: "open" } });
+    expect(up.calls.hygiene[0]!.delivery).toMatch(/^[A-Za-z0-9-]{1,100}$/);
+  });
+
+  it("replaces a corrupt checkpoint and prunes old entries", async () => {
+    expect(parseCheckpoint("{nope")).toEqual({ version: 1, redelivered: {} });
+    const { deps, stored } = setup([]);
+    deps.checkpoint.getObject = async () => JSON.stringify({ version: 1, redelivered: { old: "2026-12-01T00:00:00Z", recent: "2026-12-10T01:00:00Z" } });
+    await reconcile(deps);
+    expect(Object.keys(JSON.parse(stored()!).redelivered)).toEqual(["recent"]);
+  });
+
+  it("main parses configuration and is not wired yet", async () => {
+    expect(configFromEnv(Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"])))).toMatchObject({ lookbackHours: 24, checkpointKey: "reconciler/checkpoint.json" });
+    await expect(mainHandler({})).rejects.toThrow(/not wired/);
+  });
+});

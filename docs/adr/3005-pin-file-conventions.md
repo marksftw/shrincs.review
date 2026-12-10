@@ -1,6 +1,6 @@
 # 3005 — Pin file conventions for values docs/02 does not give
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 02 §2.1, §2.2, §7.1, Q-R1; 01 REQ-1104; checker/src/model.ts `PinFrontMatter`
 

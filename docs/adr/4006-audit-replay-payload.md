@@ -1,6 +1,6 @@
 # 4006 — Audit entries carry a replay payload for REQ-614 rebuilds
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: REQ-611, REQ-612, REQ-614; 03 §2.3 A (Data export); checker/src/snapshot.ts (`SnapshotAuditEntry`)
 

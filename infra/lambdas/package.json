@@ -1,0 +1,21 @@
+{
+  "name": "@shrincs/lambdas",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./lib/*": "./lib/*.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudfront": "3.1188.0",
+    "@aws-sdk/client-dynamodb": "3.1188.0",
+    "@aws-sdk/client-ec2": "3.1188.0",
+    "@aws-sdk/client-kms": "3.1188.0",
+    "@aws-sdk/client-lambda": "3.1188.0",
+    "@aws-sdk/client-s3": "3.1188.0",
+    "@aws-sdk/client-secrets-manager": "3.1188.0",
+    "@aws-sdk/client-sqs": "3.1188.0",
+    "@shrincs/checker": "workspace:*"
+  }
+}

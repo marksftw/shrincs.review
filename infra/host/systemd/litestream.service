@@ -1,0 +1,46 @@
+# Litestream: continuous replication of the Task API SQLite database, 60-second sync to
+# s3://<BACKUP_BUCKET>/backups/web-wal/ (03 §2.3 G). Config rendered by install.sh into /etc/shrincs/litestream.yml.
+# S3 is reached through the VPC gateway endpoint (NO_PROXY); credentials come from the instance role (IMDSv2).
+[Unit]
+Description=Litestream replication for the shrincs.review Task API database
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=shrincs
+Group=shrincs
+EnvironmentFile=/etc/shrincs/api.env
+ExecStart=/opt/shrincs/current/bin/litestream replicate -config /etc/shrincs/litestream.yml
+Restart=always
+RestartSec=5
+MemoryMax=512M
+TasksMax=256
+UMask=0077
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/shrincs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

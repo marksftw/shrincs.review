@@ -1,10 +1,10 @@
 {
   "$comment": "Repository coordinates are configuration (C31, REQ-1322). Override with the CONTENT_REPO / PLATFORM_REPO / SITE_ORIGIN environment variables. See docs/adr/0001-repository-slug-as-configuration.md.",
-  "contentRepo": "shrincs-review/shrincs.review",
-  "platformRepo": "shrincs-review/shrincs.review",
+  "contentRepo": "shrincsnet/shrincs.review",
+  "platformRepo": "shrincsnet/shrincs.review",
   "siteOrigin": "https://shrincs.review",
   "artifactsOrigin": "https://artifacts.shrincs.review",
   "apiBase": "https://shrincs.review/api/v1",
-  "protocolVersion": "0.1.0",
+  "protocolVersion": "0.2.0",
   "sponsor": "AnchorWatch"
 }

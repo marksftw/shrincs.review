@@ -1,6 +1,6 @@
 # 1002 — Outcome rule interpretations
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10), with the owner decision below
 Date: 2026-12-10
 Spec references: 01 §4.2, §5.10, §5.11, REQ-311, REQ-341, REQ-411–413, REQ-512, REQ-593, REQ-595, REQ-1108; policy/quorum.yaml
 
@@ -13,7 +13,7 @@ Spec references: 01 §4.2, §5.10, §5.11, REQ-311, REQ-341, REQ-411–413, REQ-
 3. **Conflict** (step 3) = support and refutation both present; support and duplicate votes both present; refutation and duplicate votes both present while refutations are below quorum; or votes for two different canonical findings once no initial-cohort lease is active.
 4. **Contested vs escalated.** Conflict yields `escalated-review` by default (escalation is immediate); `contested` only when the API reports that escalation slots are not yet open. Step 4 runs once the API reports the escalation slots closed; otherwise the state stays `escalated-review`.
 5. **Refutation of high/critical** in step 2 needs either the unanimous 3×T2+ rule or Q(claimed) refutations including a human badge holder (the §4.2 diagram's "3 T2/T3 unanimous or w/ badge").
-6. **Step 4 refutation**: "including the badge holder if one participated and opposed acceptance" adds no extra condition; ratios compare against the literal policy values (so 2/3 = 0.667 < 0.67 fails).
+6. **Step 4 refutation**: "including the badge holder if one participated and opposed acceptance" adds no extra condition; ratios are rounded to two decimals before comparing with the policy values (ADR 0008), so 2/3 meets 0.67 (corrected by the owner decision below).
 7. **Severity.** A supporting review without a `severity_assessment` supports `informational` only. Verified severity may exceed the claim if quorum exists at the higher level (the text says "highest such s").
 8. **Decisions.** `contested-adjudication` or `appeal` with outcome `accepted/refuted/duplicate/rescoped` in the current round sets the state; `redaction` is terminal at any time; `credit` has no state effect.
 9. **Withdrawal** applies unless the rule, evaluated over reviews created on or before the withdrawal date, had already decided the finding, or a terminal decision predates it. `withdrawn_after_refutation` is set when a counted refuting review predates the withdrawal (REQ-412 penalty).
@@ -24,3 +24,6 @@ Spec references: 01 §4.2, §5.10, §5.11, REQ-311, REQ-341, REQ-411–413, REQ-
 
 ## Consequences
 The rule version is `policy/quorum.yaml` `version`; changing any of the above means a new version and recomputation (REQ-312).
+
+## Owner decision 2026-12-10
+Item 6 is corrected: ratios are rounded to two decimals before comparing (ADR 0008), so 2/3 meets 0.67. The code already did this; a 4-of-6 refutation test now covers it.

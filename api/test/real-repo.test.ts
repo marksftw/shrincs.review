@@ -17,7 +17,11 @@ describe("task API on the real repo", () => {
     const status = (await (await env.req("GET", "/api/v1/status")).json()) as { protocol: { version: string; sha256: string } };
     const sha = createHash("sha256").update(readFileSync(join(REAL_ROOT, "protocol", "protocol.txt"))).digest("hex");
     expect(status.protocol.sha256).toBe(sha);
-    expect(status.protocol.version).toBe("0.1.0");
+    expect(status.protocol.version).toBe("0.2.0");
+    // Released older versions stay reachable byte-for-byte (REQ-504).
+    const old = (await (await env.req("GET", "/api/v1/protocol/0.1.0")).json()) as { version: string; sha256: string };
+    expect(old.version).toBe("0.1.0");
+    expect(old.sha256).toBe(createHash("sha256").update(readFileSync(join(REAL_ROOT, "protocol", "versions", "protocol-v0.1.0.txt"))).digest("hex"));
   });
 
   it("a T1 newcomer gets a general-track seed task with an enveloped work packet", async () => {

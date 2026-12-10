@@ -1,6 +1,6 @@
 # 4001 — Task API error bodies and HTTP status codes
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §6.3, REQ-602; 03 §2.3 A (body limits)
 

@@ -1,6 +1,6 @@
 # 0002 — SQLite driver: `node:sqlite`
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: C37, 03 §2.3 A ("Hono + SQLite (WAL, BEGIN IMMEDIATE, busy_timeout = 5000)")
 

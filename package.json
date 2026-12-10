@@ -6,7 +6,8 @@
   "workspaces": [
     "checker",
     "api",
-    "site"
+    "site",
+    "infra/lambdas"
   ],
   "scripts": {
     "lint": "oxlint -c oxlintrc.json checker/src api/src site/src scripts tests infra/lambdas",
@@ -15,7 +16,9 @@
     "build": "bun run --cwd site build",
     "e2e": "playwright test",
     "validate": "bun checker/src/cli.ts validate",
-    "check": "bash scripts/check-all.sh"
+    "check": "bash scripts/check-all.sh",
+    "package": "bun scripts/package/cli.ts",
+    "smoke": "bun scripts/smoke/cli.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

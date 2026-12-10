@@ -1,0 +1,21 @@
+{
+  "$comment": "Binaries shipped in the API host release tarball. The packager (scripts/package/host.ts) refuses to build when a downloaded or supplied file does not match these values. See infra/host/README.md and docs/adr/5011-host-binary-pins.md.",
+  "bun": {
+    "version": "1.4.5",
+    "npm_package": "@oven/bun-linux-aarch64",
+    "tarball": "https://registry.npmjs.org/@oven/bun-linux-aarch64/-/bun-linux-aarch64-1.4.5.tgz",
+    "integrity": "sha512-4BXmsSKnjOrlGWqZV4x/oWa7AVoR+B6lCXddMzOAXBIm3t50eslg9wb66gmtW1AamEQ1l1CDvmmruysEhqOWMg==",
+    "tarball_sha256": "c3cd56594c9d5d025df87f77c68ad4699a49b52551f0f3232be6f727533fe08c",
+    "binary_path": "package/bin/bun",
+    "binary_sha256": "04778f1f42399a69d086853e9c7af4acf574b2f21a43d0dc673853d8b84a2923",
+    "verified": "2026-12-10: integrity read from the npm registry metadata, tarball downloaded with `npm pack` and both hashes recomputed locally"
+  },
+  "litestream": {
+    "version": "0.3.13",
+    "asset": "litestream-v0.3.13-linux-arm64.tar.gz",
+    "url": "https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-arm64.tar.gz",
+    "sha256": "UNVERIFIED",
+    "binary_name": "litestream",
+    "verified": "UNVERIFIED: the version, asset name and URL are from memory and the sha256 is not filled in. On the admin machine: download the asset and the release's checksums file from the official GitHub release page, confirm the asset is listed there, compare with `sha256sum`, then put the hex digest in `sha256` and record the date and source here. Until then the packager refuses to build the host artifact."
+  }
+}

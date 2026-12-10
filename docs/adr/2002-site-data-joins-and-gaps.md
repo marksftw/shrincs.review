@@ -1,6 +1,6 @@
 # 2002 — How the site joins repo records and snapshot data where the contracts are silent
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §3.7.1, §5.11 step 1, §9.5, §12 (finding page, person page, leaderboards, orchestrator), REQ-722, REQ-905, REQ-912, REQ-1202
 

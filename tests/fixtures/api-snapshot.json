@@ -29,7 +29,7 @@
       "version": "0.1.0",
       "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "minisign_pubkey": "RWfixtureFixtureFixtureFixtureFixtureFixtureFixture",
-      "url": "https://github.com/shrincs-review/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt"
+      "url": "https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt"
     },
     "limits": {
       "T1_leases": 2,
@@ -688,7 +688,7 @@
     {
       "id": "FND-000090",
       "pr": 42,
-      "pr_url": "https://github.com/shrincs-review/shrincs.review/pull/42",
+      "pr_url": "https://github.com/shrincsnet/shrincs.review/pull/42",
       "title": "Intake fixture: unscreened critical claim",
       "claim": "Fixture intake claim that has not been screened.",
       "finding_type": "sec",
@@ -701,7 +701,7 @@
     {
       "id": "FND-000091",
       "pr": 43,
-      "pr_url": "https://github.com/shrincs-review/shrincs.review/pull/43",
+      "pr_url": "https://github.com/shrincsnet/shrincs.review/pull/43",
       "title": "Intake fixture: rejected after checks",
       "claim": "Fixture intake claim that failed a check.",
       "finding_type": "docs",
@@ -739,7 +739,7 @@
         }
       ],
       "prs": [
-        "https://github.com/shrincs-review/shrincs.review/pull/50"
+        "https://github.com/shrincsnet/shrincs.review/pull/50"
       ],
       "spend_usd": 1.25
     },

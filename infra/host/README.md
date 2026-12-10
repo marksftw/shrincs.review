@@ -1,0 +1,91 @@
+# infra/host — API host release
+
+Everything that goes into the API host release tarball apart from the bundled code. The tarball is built on the
+admin machine by `bun run package` (scripts/package/) and installed on the API host by `host/install.sh`, which the
+cloud-init of `modules/web-host` runs. Decisions: ADR 5010 (content and layout), 5011 (binary pins), 5012 (no AWS
+SDK on the host), 5013 (API host runtime contract).
+
+## Build (admin machine, Bun 1.4.5)
+
+    bun run package                                     # Lambda zips + host tarball, version = short git SHA
+    bun run package -- --lambdas-only                   # dist/lambda/<name>.zip + manifest.json only
+    bun run package -- --host-only --litestream ~/dl/litestream-v0.3.13-linux-arm64.tar.gz
+    bun run package -- --host-only --download-litestream --version 2026-12-10a
+
+Outputs:
+
+| Path | Meaning |
+|---|---|
+| `dist/lambda/<name>.zip` | one per `infra/lambdas/<name>/main.ts`; single `index.mjs`, handler `index.handler`, Node 22 ESM |
+| `dist/lambda/manifest.json` | name, zip, sha256, `base64_sha256` (OpenTofu `source_code_hash`), `REQUIRED_ENV` |
+| `dist/api-host/api-host-<version>.tar.gz` | the release (reproducible: sorted entries, mtime 0, uid/gid 0) |
+| `dist/api-host/api-host-<version>.tar.gz.sha256` | `sha256sum -c` format |
+| `dist/api-host/manifest.json` | version, git commit, sha256, bytes, bun and Litestream versions |
+
+The packager **refuses** to build when the Bun npm tarball fails the pinned SRI integrity or binary sha256, or when
+the Litestream asset does not match `pins.json`. The Litestream pin is **UNVERIFIED** (see `pins.json`): confirm the
+asset's sha256 against the upstream release checksums file and fill it in before the first host build.
+
+Release layout (`api-host-<version>/`): `bin/bun`, `bin/litestream`, `app/server.js` (`bun build --target bun
+api/src/server.ts`), `app/hostctl.js` (`infra/host/src/hostctl.ts`), `content/` (every git-tracked repo file: the
+API reads `config/`, `policy/`, `governance/`, `tasks/`, `protocol/` and record files at runtime), `host/` (this
+directory without `src/`), `release.json`, `SHA256SUMS`.
+
+## Install (on the host, as root)
+
+    tar -xzf api-host-<version>.tar.gz -C /tmp
+    /tmp/api-host-<version>/host/install.sh            # add --no-start to stage without (re)starting
+
+`install.sh` is idempotent. It verifies `SHA256SUMS`, validates `/etc/shrincs/api.env`, creates the system user
+`shrincs` and `/var/lib/shrincs` (0750; SQLite in WAL mode, `export/`, `tmp/`), copies the release to
+`/opt/shrincs/releases/<version>`, renders `/etc/shrincs/litestream.yml`, installs and enables the units, switches
+`/opt/shrincs/current` atomically, restarts, waits for `http://127.0.0.1:$API_PORT/healthz`, and keeps the three
+newest previous releases. Roll back by re-running an older release's `install.sh`.
+
+| Unit | What |
+|---|---|
+| `shrincs-api.service` | `bun app/server.js` on `0.0.0.0:$API_PORT`. `ExecStartPre` = `hostctl fetch-secrets` writes `/run/shrincs/api-secrets.env` (tmpfs, 0600, removed on stop). Hardened: `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, `ReadWritePaths=/var/lib/shrincs` only, empty capability set, `MemoryMax=2G`, `Restart=always` |
+| `litestream.service` | `litestream replicate`, 60 s sync to `s3://$BACKUP_BUCKET/backups/web-wal/` |
+| `shrincs-snapshot.timer/.service` | every 15 min: `VACUUM INTO` + `integrity_check` + zstd → `s3://$BACKUP_BUCKET/backups/web-snapshots/YYYY/MM/DD/api-<ts>.sqlite.zst` with a 30-day Governance Object Lock, `If-None-Match: *` |
+| `shrincs-export.timer/.service` | every 15 min (offset 7 min): the API's `exportData()` → `s3://$SITE_BUCKET/data/api/<kind>-<sha256>.json` (immutable), then `data/api-manifest.json` last |
+
+Uploads from the host: `app/hostctl.js` is a small Bun program with a hand-written SigV4 signer (tested against the
+AWS published vectors) and `fetch`; credentials come from the instance role over IMDSv2. No AWS CLI or SDK is
+needed on the host. S3 goes direct through the gateway endpoint; Secrets Manager goes through `HTTPS_PROXY`.
+
+## `/etc/shrincs/api.env` contract (cloud-init must write exactly this)
+
+Plain `KEY=VALUE` lines, no quotes, no secret values (install.sh refuses the four secret names). Example:
+[`api.env.sample`](api.env.sample).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `API_PORT` | yes | TCP port the API listens on, on `0.0.0.0` (1024–65535; default 8080). The CloudFront VPC origin targets it over HTTP |
+| `SITE_ORIGIN` | yes | Public origin, e.g. `https://staging.shrincs.review` (launch: `https://shrincs.review`). Used for OAuth callback and links |
+| `API_BASE` | no | Public API base (default `$SITE_ORIGIN/api/v1` in the export; the API falls back to `config/project.json`) — set it |
+| `CONTENT_REPO` | yes | `shrincsnet/shrincs.review` (ADR 0001; configuration) |
+| `PLATFORM_REPO` | yes | `shrincsnet/shrincs.review` |
+| `AWS_REGION` | yes | e.g. `us-east-1` |
+| `HTTPS_PROXY` | yes | Egress proxy, `http://<proxy private IP>:<port>` |
+| `NO_PROXY` | yes | Must contain `169.254.169.254` and `.s3.<region>.amazonaws.com` (+ `s3.<region>.amazonaws.com`, `localhost`, `127.0.0.1`) |
+| `BACKUP_BUCKET` | yes | Backups bucket name (Litestream WAL + snapshots) |
+| `SITE_BUCKET` | yes | Site bucket name (data export under `data/`) |
+| `SECRET_ARNS` | yes | `NAME=arn,NAME=arn,...`; must cover `GITHUB_CLIENT_SECRET`, `INTERNAL_HMAC_KEY`, `ADDRESS_HASH_KEY`, `BOT_REQUEST_KEY`; may add `GITHUB_APP_READ_TOKEN`. Each secret's `SecretString` is the bare value (charset `[A-Za-z0-9+/=._~:@-]`) |
+| `DB_PATH` | yes | `/var/lib/shrincs/api.sqlite` (must be `/var/lib/shrincs/<name>.sqlite`) |
+| `GITHUB_CLIENT_ID` | yes | `shrincs-review-login` client ID (not secret) |
+| `CONTENT_ROOT` | no | Default `/opt/shrincs/current/content` (the content snapshot in the release) |
+| `PROTOCOL_VERSION`, `MINISIGN_PUBKEY`, `JOB_QUOTA_PER_DAY` (5), `SNAPSHOT_LOCK_DAYS` (30) | no | Overrides |
+
+## IAM and network the host role needs (for the HCL owner)
+
+- `secretsmanager:GetSecretValue` on exactly the ARNs in `SECRET_ARNS` (+ `kms:Decrypt` via Secrets Manager if a CMK is used), reached through the proxy: allow-list `secretsmanager.<region>.amazonaws.com`.
+- S3 `PutObject` (+ `PutObjectRetention`) on `backups/web-snapshots/*`; Litestream also needs `GetObject`, `DeleteObject` on `backups/web-wal/*` and `ListBucket` with prefix `backups/web-wal/`.
+- S3 `PutObject` on `data/api/*` **and** `data/api-manifest.json` in the site bucket (the manifest sits next to `data/content-manifest.json`, 03 §2.3 A).
+- Ingress: `API_PORT`/tcp from the CloudFront VPC origin only. Egress: the proxy port, the S3 prefix list, IMDS.
+- cloud-init: fetch the tarball and `.sha256` (e.g. from the backups/releases bucket via the gateway endpoint), `sha256sum -c`, write `api.env`, run `install.sh`.
+
+## Operations
+
+- Restore test (phase 1 exit): `litestream restore -config /etc/shrincs/litestream.yml -o /tmp/r.sqlite /var/lib/shrincs/api.sqlite`; snapshot: download one object, `zstd -d`, `sqlite3 r.sqlite 'PRAGMA integrity_check'`.
+- Logs: `journalctl -u shrincs-api -u litestream -u shrincs-snapshot -u shrincs-export`.
+- Content refresh: the content in a release is fixed at packaging time; a new merge to `main` needs a new release (see ADR 5010 for the planned sync).

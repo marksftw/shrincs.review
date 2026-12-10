@@ -1,6 +1,6 @@
 # 4005 — Dispatcher details: random choice, review debt, attention, slots, receipts
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10), with the owner decision below
 Date: 2026-12-10
 Spec references: REQ-216, REQ-303, REQ-532, REQ-543, REQ-546, REQ-551, REQ-591–593, REQ-733, 01 §3.4.2 (receipt_time), policy/dispatch.yaml
 
@@ -28,8 +28,11 @@ slots work, and how `sha256(claim || evidence)` is framed.
 - Receipt hash: `sha256(canonical_json({claim, targets, evidence}))`; any change resets `receipt_time`.
 - Review leases pre-allocate the `REV-` ID (01 §3.7.1 "issued by the task API at assignment"); finding-producing
   leases pre-allocate one `FND-`.
-- Isolated-runner job quota (01 §6.2 `/internal/quotas/consume`, REQ-585): 10 jobs per identity per UTC day
-  (`JOB_QUOTA_PER_DAY`), T1+ only, or any job whose `{pr, head_sha}` a maintainer approved.
+- Isolated-runner job quota (01 §6.2 `/internal/quotas/consume`, REQ-585): 5 jobs per identity per UTC day
+  (`JOB_QUOTA_PER_DAY`; corrected from 10 by the owner decision below), T1+ only, or any job whose `{pr, head_sha}` a maintainer approved.
 
 ## Consequences
 All of these are local to `api/src/leases.ts` / `ops.ts` and can move into `policy/dispatch.yaml` later.
+
+## Owner decision 2026-12-10
+The isolated-runner job quota is **5** jobs per identity per UTC day, the value in 03 §2.3 B and Q-I4 (not 10). `JOB_QUOTA_PER_DAY` defaults to 5 in `api/src/server.ts` and `api/src/context.ts`; the platform test checks that the 6th job is refused.

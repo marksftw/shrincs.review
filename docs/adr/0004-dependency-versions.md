@@ -1,6 +1,6 @@
 # 0004 — Dependency major versions
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: C37; 03 §2.3 A ("Bun + TypeScript 6, Astro 5 + Tailwind CSS v4, Hono + SQLite, oxlint + vitest + playwright")
 

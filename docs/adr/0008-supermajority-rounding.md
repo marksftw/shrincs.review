@@ -1,6 +1,6 @@
 # 0008 — Supermajority ratios compared at two decimals
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10), with the owner decision below
 Date: 2026-12-10
 Spec references: 01 §5.11 step 4 (`R / total_counted ≥ 0.67`, `D / total ≥ 0.67`, `S / total ≥ 0.75`)
 
@@ -19,3 +19,6 @@ Option 3 (`meetsRatio` in `checker/src/derive.ts`). The policy file keeps the sp
 ## Consequences
 2/3 meets 0.67; 3/5 (0.60) does not; 3/4 meets 0.75. The rule version stays `quorum-1` because no released
 outcome has been computed yet.
+
+## Owner decision 2026-12-10
+This ADR holds: the observed ratio is rounded to two decimals, so 2/3 meets 0.67. ADR 1002 item 6 is corrected to match.

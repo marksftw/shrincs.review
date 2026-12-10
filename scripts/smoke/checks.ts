@@ -1,0 +1,220 @@
+// HTTP smoke checks against a deployed site + Task API (CloudFront in front of S3 and the API host), and the
+// HTTP-observable parts of the 03 §5 phase 1 / phase 2 exit criteria. Pure over an injectable `fetch`.
+
+/** 03 §2.3 A, exact. */
+export const EXPECTED_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+/** 01 §6.3 error categories. */
+export const ERROR_CATEGORIES = ["unauthenticated", "not-eligible", "no-work", "slot-taken", "task-not-open", "limit-reached", "attention-required", "paused", "invalid-input", "idempotency-conflict", "rate-limited", "unavailable"];
+export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/swarm/protocol.txt"];
+
+export interface CheckResult {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface SmokeOptions {
+  base: string;
+  artifacts?: string;
+  logPath?: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+type Get = (path: string, init?: RequestInit & { origin?: string }) => Promise<{ res: Response; body: string } | { error: string }>;
+
+function getter(o: SmokeOptions): Get {
+  const f = o.fetch ?? fetch;
+  return async (path, init = {}) => {
+    const url = new URL(path, init.origin ?? o.base).toString();
+    try {
+      const res = await f(url, { redirect: "follow", signal: AbortSignal.timeout(o.timeoutMs ?? 15_000), headers: { "user-agent": "shrincs-smoke/1" }, ...init });
+      return { res, body: await res.text() };
+    } catch (e) {
+      const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+      return { error: `${(e as Error).message}${cause ? ` (${cause.code ?? cause.message})` : ""}` };
+    }
+  };
+}
+
+export function hstsOk(v: string | null): boolean {
+  const m = /max-age=(\d+)/i.exec(v ?? "");
+  return !!m && Number(m[1]) > 0;
+}
+
+/** Validate an 01 §6.3 / ADR 4001 error body: {error, reason?, retry_after?}. */
+export function errorShapeProblem(body: string): string | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(body);
+  } catch {
+    return "body is not JSON";
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return "body is not an object";
+  const o = v as Record<string, unknown>;
+  if (typeof o.error !== "string" || !ERROR_CATEGORIES.includes(o.error)) return `error is not an 01 §6.3 category: ${JSON.stringify(o.error)}`;
+  if (o.reason !== undefined && typeof o.reason !== "string") return "reason is not a string";
+  if (o.retry_after !== undefined && typeof o.retry_after !== "number") return "retry_after is not a number";
+  const extra = Object.keys(o).filter((k) => !["error", "reason", "retry_after"].includes(k));
+  return extra.length ? `unexpected keys ${extra.join(", ")}` : null;
+}
+
+const pass = (name: string, detail: string): CheckResult => ({ name, ok: true, detail });
+const fail = (name: string, detail: string): CheckResult => ({ name, ok: false, detail });
+
+export async function staticChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
+  const out: CheckResult[] = [];
+  const https = new URL(o.base).protocol === "https:";
+  for (const path of ["/", ...KEY_PAGES]) {
+    const r = await get(path);
+    if ("error" in r) {
+      out.push(fail(`GET ${path}`, r.error));
+      continue;
+    }
+    const { res } = r;
+    out.push(res.status === 200 ? pass(`GET ${path}`, `200${https && path === "/" ? " over verified TLS" : ""}`) : fail(`GET ${path}`, `status ${res.status}`));
+    const csp = res.headers.get("content-security-policy");
+    out.push(csp === EXPECTED_CSP ? pass(`CSP ${path}`, "exact 03 §2.3 A policy") : fail(`CSP ${path}`, `got ${JSON.stringify(csp)}`));
+    const nosniff = res.headers.get("x-content-type-options");
+    out.push(nosniff?.toLowerCase() === "nosniff" ? pass(`nosniff ${path}`, "present") : fail(`nosniff ${path}`, `got ${JSON.stringify(nosniff)}`));
+    const hsts = res.headers.get("strict-transport-security");
+    out.push(hstsOk(hsts) ? pass(`HSTS ${path}`, hsts as string) : fail(`HSTS ${path}`, `got ${JSON.stringify(hsts)}`));
+    const cookie = res.headers.get("set-cookie");
+    out.push(cookie ? fail(`no cookies ${path}`, "static page sets a cookie") : pass(`no cookies ${path}`, "none"));
+  }
+  return out;
+}
+
+export async function apiChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
+  const out: CheckResult[] = [];
+  const h = await get("/healthz");
+  out.push("error" in h ? fail("GET /healthz", h.error) : h.res.status === 200 ? pass("GET /healthz", "200") : fail("GET /healthz", `status ${h.res.status}`));
+
+  const q = await get("/api/v1/queue");
+  if ("error" in q) out.push(fail("GET /api/v1/queue", q.error));
+  else {
+    let json = true;
+    try {
+      JSON.parse(q.body);
+    } catch {
+      json = false;
+    }
+    const ct = q.res.headers.get("content-type") ?? "";
+    out.push(q.res.status === 200 && json && ct.includes("json") ? pass("GET /api/v1/queue", "200 JSON") : fail("GET /api/v1/queue", `status ${q.res.status}, content-type ${ct}, json=${json}`));
+  }
+
+  const ev = await get("/internal/events", { method: "POST", body: "{}", headers: { "content-type": "application/json", "user-agent": "shrincs-smoke/1" } });
+  if ("error" in ev) out.push(fail("POST /internal/events unsigned", ev.error));
+  else {
+    const shape = errorShapeProblem(ev.body);
+    out.push(ev.res.status === 401 && !shape ? pass("POST /internal/events unsigned", "401 with error shape") : fail("POST /internal/events unsigned", `status ${ev.res.status}${shape ? `; ${shape}` : ""}`));
+  }
+
+  const unknown = `/api/v1/smoke-unknown-route-${Date.now().toString(36)}`;
+  const u = await get(unknown);
+  if ("error" in u) out.push(fail("unknown API route", u.error));
+  else {
+    const shape = errorShapeProblem(u.body);
+    out.push(u.res.status >= 400 && u.res.status < 500 && !shape ? pass("unknown API route", `${u.res.status} ${u.body.trim()}`) : fail("unknown API route", `status ${u.res.status}${shape ? `; ${shape}` : ""}`));
+  }
+  return out;
+}
+
+export async function artifactChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
+  if (!o.artifacts || !o.logPath) return [];
+  const r = await get(o.logPath, { origin: o.artifacts });
+  const name = `artifacts ${o.logPath}`;
+  if ("error" in r) return [fail(name, r.error)];
+  const csp = r.res.headers.get("content-security-policy") ?? "";
+  return [
+    r.res.status === 200 ? pass(`${name} status`, "200") : fail(`${name} status`, `status ${r.res.status}`),
+    csp.split(";").map((s) => s.trim()).includes("sandbox") ? pass(`${name} CSP`, csp) : fail(`${name} CSP`, `got ${JSON.stringify(csp)} (want sandbox)`),
+    r.res.headers.get("x-content-type-options")?.toLowerCase() === "nosniff" ? pass(`${name} nosniff`, "present") : fail(`${name} nosniff`, "missing"),
+    r.res.headers.get("set-cookie") ? fail(`${name} no cookies`, "sets a cookie") : pass(`${name} no cookies`, "none"),
+  ];
+}
+
+export async function smoke(o: SmokeOptions): Promise<CheckResult[]> {
+  const get = getter(o);
+  return [...(await staticChecks(o, get)), ...(await apiChecks(o, get)), ...(await artifactChecks(o, get))];
+}
+
+// ---- phase exit (03 §5) -------------------------------------------------------------------------------
+
+export interface ManualItem {
+  criterion: string;
+  evidence: string;
+}
+
+export const PHASE_MANUAL: Record<1 | 2, ManualItem[]> = {
+  1: [
+    { criterion: "Staging certificate is from ACM", evidence: "openssl s_client -connect staging.shrincs.review:443 -servername staging.shrincs.review </dev/null | openssl x509 -noout -issuer -dates   # issuer must be Amazon" },
+    { criterion: "CAA allows only amazon.com", evidence: "dig +short CAA shrincs.review" },
+    { criterion: "API host has no public IP and no port 22; reached only via the CloudFront VPC origin", evidence: "aws ec2 describe-instances --filters Name=tag:shrincs:role,Values=web --query 'Reservations[].Instances[].[InstanceId,PublicIpAddress,SecurityGroups]'  &&  aws ec2 describe-security-group-rules --filters Name=group-id,Values=<web sg>" },
+    { criterion: "SSM works", evidence: "aws ssm start-session --target <api host instance id>   # then: systemctl status shrincs-api litestream shrincs-snapshot.timer shrincs-export.timer" },
+    { criterion: "Host role denied ec2:*, sqs:*, kms:*", evidence: "aws iam simulate-principal-policy --policy-source-arn <web role arn> --action-names ec2:RunInstances ec2:DescribeInstances sqs:SendMessage kms:Decrypt kms:CreateGrant --query 'EvaluationResults[].[EvalActionName,EvalDecision]'   # all implicitDeny/explicitDeny" },
+    { criterion: "Litestream restore tested", evidence: "(on host via SSM) sudo -u shrincs /opt/shrincs/current/bin/litestream restore -config /etc/shrincs/litestream.yml -o /tmp/restore.sqlite /var/lib/shrincs/api.sqlite && sqlite3 /tmp/restore.sqlite 'PRAGMA integrity_check; SELECT COUNT(*) FROM audit;'" },
+    { criterion: "15-min VACUUM INTO snapshot restore tested (and Object Lock present)", evidence: "aws s3 ls s3://<backup bucket>/backups/web-snapshots/ --recursive | tail -3; aws s3api get-object-retention --bucket <backup bucket> --key <key>; aws s3 cp s3://<backup bucket>/<key> - | zstd -d > /tmp/snap.sqlite && sqlite3 /tmp/snap.sqlite 'PRAGMA integrity_check'" },
+    { criterion: "Proxy blocks github.com and non-allow-listed hosts", evidence: "(on host) curl -sS -o /dev/null -w '%{http_code}\\n' -x \"$HTTPS_PROXY\" https://github.com/ ; curl ... https://example.com/   # both must fail (403/connect error)" },
+    { criterion: "Proxy allows api.github.com and LLM/AWS endpoints", evidence: "(on host) curl -sS -o /dev/null -w '%{http_code}\\n' -x \"$HTTPS_PROXY\" https://api.github.com/ ; curl ... https://bedrock-runtime.us-east-1.amazonaws.com/ ; curl ... https://secretsmanager.us-east-1.amazonaws.com/" },
+    { criterion: "Data export lands every 15 minutes", evidence: "curl -s https://staging.shrincs.review/data/api-manifest.json | jq '.generated_at, .chain_ok'" },
+  ],
+  2: [
+    { criterion: "Device flow + refresh tokens work", evidence: "POST /api/v1/auth/device/start, approve at the verification URI, POST /api/v1/auth/device/poll, then POST /api/v1/auth/refresh with the refresh_token; capture the JSON (redact tokens)" },
+    { criterion: "Rulesets, Merge Queue enabled on shrincsnet/shrincs.review", evidence: "gh api repos/shrincsnet/shrincs.review/rulesets --jq '.[].name'; gh api repos/shrincsnet/shrincs.review/rulesets/<id> --jq '.rules[].type'" },
+    { criterion: "site-current Artifact Attestations verify", evidence: "gh attestation verify <site artifact> --repo shrincsnet/shrincs.review --signer-workflow shrincsnet/shrincs.review/.github/workflows/<site-publish>.yml" },
+    { criterion: "T0 / no-lease PRs create no intake page", evidence: "open a test PR from a T0 account; after 5 min: curl -s -o /dev/null -w '%{http_code}' https://staging.shrincs.review/findings/<FND-id>   # 404" },
+    { criterion: "Valid T1+ leased PR renders at /findings/<FND-id> within 5 min", evidence: "time from PR open to 200 on https://staging.shrincs.review/findings/<FND-id> (noindex meta present, [UNVERIFIED CLAIM] title)" },
+    { criterion: "Single-commit squash merge keeps Agent:, Task:, Signed-off-by: trailers", evidence: "git log -1 --format=%B origin/main | git interpret-trailers --parse" },
+  ],
+};
+
+export async function phaseChecks(phase: 1 | 2, o: SmokeOptions & { allowHttp?: boolean; deviceFlow?: boolean }): Promise<CheckResult[]> {
+  const get = getter(o);
+  const out: CheckResult[] = [];
+  const https = new URL(o.base).protocol === "https:";
+  out.push(https ? pass("base is https", o.base) : o.allowHttp ? pass("base is https", "skipped (--allow-http, test only)") : fail("base is https", `${o.base} is not https`));
+  if (phase === 1) {
+    out.push(...(await staticChecks(o, get)));
+    const h = await get("/healthz");
+    out.push("error" in h ? fail("GET /healthz", h.error) : h.res.status === 200 ? pass("GET /healthz", "200 via CloudFront") : fail("GET /healthz", `status ${h.res.status}`));
+    out.push(...(await artifactChecks(o, get)));
+    return out;
+  }
+  out.push(...(await apiChecks(o, get)));
+  const st = await get("/api/v1/status");
+  if ("error" in st) out.push(fail("GET /api/v1/status", st.error));
+  else {
+    let ok = false;
+    try {
+      const v = JSON.parse(st.body) as { protocol?: { version?: string; sha256?: string } };
+      ok = st.res.status === 200 && typeof v.protocol?.version === "string" && /^[0-9a-f]{64}$/.test(v.protocol?.sha256 ?? "");
+    } catch {
+      ok = false;
+    }
+    out.push(ok ? pass("GET /api/v1/status", "protocol version + sha256") : fail("GET /api/v1/status", `status ${st.res.status}`));
+  }
+  const pr = await get("/api/v1/protocol/latest");
+  out.push("error" in pr ? fail("GET /api/v1/protocol/latest", pr.error) : pr.res.status === 200 ? pass("GET /api/v1/protocol/latest", "200") : fail("GET /api/v1/protocol/latest", `status ${pr.res.status}`));
+  const fnd = await get("/findings/FND-999999");
+  if ("error" in fnd) out.push(fail("unknown intake page", fnd.error));
+  else {
+    const noindex = /noindex/i.test(fnd.res.headers.get("x-robots-tag") ?? "") || /<meta name="robots" content="noindex/i.test(fnd.body);
+    out.push(fnd.res.status === 404 && noindex ? pass("unknown intake page", "404 noindex") : fail("unknown intake page", `status ${fnd.res.status}, noindex=${noindex}`));
+  }
+  if (o.deviceFlow) {
+    const d = await get("/api/v1/auth/device/start", { method: "POST", body: "{}", headers: { "content-type": "application/json", "user-agent": "shrincs-smoke/1" } });
+    if ("error" in d) out.push(fail("device flow start", d.error));
+    else {
+      let ok = false;
+      try {
+        const v = JSON.parse(d.body) as { user_code?: string; verification_uri?: string };
+        ok = d.res.status === 200 && !!v.user_code && !!v.verification_uri;
+      } catch {
+        ok = false;
+      }
+      out.push(ok ? pass("device flow start", "user_code + verification_uri") : fail("device flow start", `status ${d.res.status}`));
+    }
+  }
+  return out;
+}

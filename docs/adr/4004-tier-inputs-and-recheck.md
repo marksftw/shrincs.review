@@ -1,6 +1,6 @@
 # 4004 — Tier inputs, contribution window and Recheck tier
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §2.3, REQ-211, REQ-213, REQ-522; 03 §2.3 A (Sign-in); policy/tiers.yaml
 

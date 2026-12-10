@@ -1,6 +1,6 @@
 # 3001 — Seed pack: points basis, point unit and priority bands
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §3.1.1 (`points_basis`, `priority`), §9.1, §9.2, REQ-904, REQ-1215, REQ-545; policy/points.yaml
 

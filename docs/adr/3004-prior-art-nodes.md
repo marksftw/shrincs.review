@@ -1,6 +1,6 @@
 # 3004 — Upstream prior-art items as CON- nodes
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: REQ-1215 ("upstream prior-art graph nodes"), REQ-1218, 01 §11.4, 02 §1, §5.1, §6.4 step 5
 

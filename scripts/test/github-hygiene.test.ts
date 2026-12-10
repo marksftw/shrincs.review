@@ -29,6 +29,8 @@ describe("CODEOWNERS (REQ-701)", () => {
     for (const p of REQ_701) {
       expect(co.get(p), p).toBeDefined();
       expect(co.get(p)!.length, p).toBeGreaterThan(0);
+      // ADR 0010: the sole maintainer by name until the shrincsnet maintainers team exists.
+      for (const o of co.get(p)!) expect(["@Rob1Ham", "@shrincsnet/maintainers"], p).toContain(o);
     }
   });
   it("leaves tasks/, leads/ and content paths to shrincs-gate and the merge queue", () => {

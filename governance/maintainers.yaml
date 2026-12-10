@@ -6,6 +6,4 @@ maintainers:
     since: "2026-12-10"
     reason: "Project owner; the sole initial maintainer (C20)."
     granted_by: "owner (C20, initial roster)"
-    # The numeric ID is derived from the owner's GitHub no-reply commit address, not from the GitHub API.
-    # Confirm it with `gh api users/Rob1Ham --jq .id` and drop this flag.
-    unverified: true
+    # Confirmed by the owner on 2026-12-10 (ADR 0006).
