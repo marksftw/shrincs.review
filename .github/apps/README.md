@@ -25,7 +25,7 @@ has no manifest here: its key stays offline and it is created by hand only if th
 |---|---|
 | `SITE_HOST` | `staging.shrincs.review` for the first test deploy. At launch, add `https://shrincs.review/auth/github/callback` (and `www` if it serves sign-in) to the login App's callback URLs in its settings page; a manifest only seeds the first values |
 | bot `hook_attributes` | Shipped as `{"url": "https://example.invalid/", "active": false}`: the `webhook-ingest` function URL does not exist until the first apply. Set the real URL and activate the webhook later (runbook step 5.4). The URL comes from `aws lambda get-function-url-config --function-name shrincs-review-webhook-ingest --query FunctionUrl --output text`; it is not a tofu output and never goes into the repo |
-| `redirect_url` | Where GitHub sends the one-time `code` after you create the App. `http://127.0.0.1:8765/app-created` needs no server: the browser shows a connection error and you copy `code=` from the address bar. Do **not** point it at a public host, because the code can be exchanged for the App's private key and secrets. (UNVERIFIED that GitHub accepts a loopback `http` redirect here; if it doesn't, use any `https` URL you control that logs nothing.) |
+| `redirect_url` | Where GitHub sends the one-time `code` after you create the App. `http://127.0.0.1:8765/app-created` needs no server: the browser shows a connection error and you copy `code=` from the address bar. Do **not** point it at a public host, because the code can be exchanged for the App's private key and secrets. (Verified on 2026-12-10: GitHub accepted the loopback `http` redirect during the staging registration.) |
 
 ## Registering an App (repeat per file)
 

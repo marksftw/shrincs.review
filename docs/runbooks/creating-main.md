@@ -79,7 +79,19 @@ Before you start:
 6. [ ] (Optional) Set the deployer's rollback floor to this commit: `min_site_sha = "<SHA>"` in the tfvars. This is
    plan-visible as an in-place change of `module.web_host.aws_lambda_function.deployer` (environment). Apply it
    as a targeted change in the usual infra PR.
-7. [ ] Within 5 minutes of step 3 the site-deployer picks up the release:
+6a. [ ] **Pin the Sigstore trust roots (first PR on `main`).** The checkpoint ships
+   `infra/lambdas/site-deployer/trusted-roots.json` with `{"roots": []}` (the build box can't reach GitHub), and
+   the deployed site-deployer zip has the same empty file, so it rejects every release until this step is done.
+   Check: `jq '.roots|length' infra/lambdas/site-deployer/trusted-roots.json` prints `0`.
+   On the admin box, on a branch: run `deploy-first-test.md` §3.2 (`gh attestation trusted-root` → `jq -s`), commit
+   with the three trailers, open the PR. It needs `shrincs-gate` and goes through the merge queue, so it doubles as
+   the first maintainer merge. **OWNER** reviews and merges (CODEOWNERS on `infra/**`). Then, from a clean checkout
+   of the merged commit: `bun run package` (§3.4), and
+   `tofu plan -var-file=staging.tfvars -out roots.plan` in `infra/envs/prod`. Expect **only** in-place updates of
+   the Lambda functions whose zip hash changed (at least `module.web_host.aws_lambda_function.deployer`,
+   `source_code_hash`). **OWNER** approves, `tofu apply roots.plan`. The merge also starts a new `site` run, which
+   the pinned deployer now accepts.
+7. [ ] Within 5 minutes of the `site` run after step 6a, the site-deployer picks up the release:
 
    ```sh
    aws logs tail /aws/lambda/shrincs-review-site-deployer --since 30m | grep -E "site-deployer\.(deployed|rejected)"
