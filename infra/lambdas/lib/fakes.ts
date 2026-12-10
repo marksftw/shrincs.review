@@ -2,21 +2,34 @@
 // a deployed handler (main.ts files do not import this module).
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
-  FunctionError, type Cdn, type Compute, type Condition, type FetchLike, type FunctionInvoker, type InstanceInfo, type Item, type ObjectStore,
-  type Queue, type QueueMessage, type RunInstancesInput, type SecretStore, type Signer, type Table,
+  FunctionError, type Cdn, type Compute, type Condition, type FetchLike, type FunctionInvoker, type InstanceInfo, type Item,
+  type Queue, type QueueMessage, type RunInstancesInput, type SecretStore, type Signer, type Table, type VersionedObjectStore,
 } from "./ports.ts";
 
-export class MemoryObjectStore implements ObjectStore {
-  readonly objects = new Map<string, { body: Buffer; contentType?: string }>();
+export class MemoryObjectStore implements VersionedObjectStore {
+  readonly objects = new Map<string, { body: Buffer; contentType?: string; cacheControl?: string; etag?: string }>();
+  private n = 0;
   private k = (b: string, k: string) => `${b}/${k}`;
   async get(bucket: string, key: string) {
     return this.objects.get(this.k(bucket, key))?.body;
   }
-  async put(bucket: string, key: string, body: string | Buffer, opts: { contentType?: string } = {}) {
-    this.objects.set(this.k(bucket, key), { body: Buffer.from(body), contentType: opts.contentType });
+  async put(bucket: string, key: string, body: string | Buffer, opts: { contentType?: string; cacheControl?: string } = {}) {
+    this.objects.set(this.k(bucket, key), { body: Buffer.from(body), contentType: opts.contentType, cacheControl: opts.cacheControl, etag: `"e${++this.n}"` });
   }
   async putIfAbsent(bucket: string, key: string, body: string | Buffer, opts: { contentType?: string } = {}) {
     if (this.objects.has(this.k(bucket, key))) return false;
+    await this.put(bucket, key, body, opts);
+    return true;
+  }
+  async getVersioned(bucket: string, key: string) {
+    const o = this.objects.get(this.k(bucket, key));
+    if (!o) return undefined;
+    o.etag ??= `"e${++this.n}"`;
+    return { body: o.body, etag: o.etag };
+  }
+  async putIfMatch(bucket: string, key: string, body: string | Buffer, etag: string, opts: { contentType?: string; cacheControl?: string } = {}) {
+    const o = this.objects.get(this.k(bucket, key));
+    if (!o || o.etag !== etag) return false;
     await this.put(bucket, key, body, opts);
     return true;
   }
