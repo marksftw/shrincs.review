@@ -1,0 +1,24 @@
+# All values in centipoints (1 pt = 100 cp). 01 §9.2.
+version: points-1
+finding_accepted: { informational: 100, low: 300, medium: 1000, high: 3000, critical: 6000 }
+finding_refuted: { informational: -200, low: -300, medium: -600, high: -1500, critical: -3000 }
+duplicate_spam_penalty: -200
+duplicate_free_count_30d: 2
+corroboration_window_hours: 24
+review_matched_accept: { informational: 100, low: 100, medium: 200, high: 400, critical: 400 }
+review_matched_duplicate: 100
+base_refute_rate: { informational: 100, low: 150, medium: 200, high: 500, critical: 1000 }
+failed_refutation_accepted: 200
+null_result_accepted: 100
+deliverable_range: [300, 4000]
+explainer_module: 800
+graph_node: 50
+graph_link: 20
+graph_daily_cap: 1000
+answer_accepted: 200
+answer_accepted_badge: 400
+answer_daily_cap: 400
+question_promoted: 100
+lead_produced_finding: 300
+pair_cap_per_30d: 3
+probation_points_threshold: -1000

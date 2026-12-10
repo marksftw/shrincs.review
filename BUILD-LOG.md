@@ -1,0 +1,29 @@
+# BUILD-LOG — durable memory for the session
+
+Read this first after a restart, then PLAN.md, `git status`, `git worktree list`, `git tag -l 'ckpt-*'`.
+
+## Rules recap (from kickoff)
+- Integrate on `build/2026-12-10`; advance only when `scripts/checkpoint-verify.sh <commit>` passes in a fresh clone; tag `ckpt-N`.
+- Commits: `git commit -s` + trailers `Agent: claude-code/claude-opus-5-5` and `Task: none`. Never rewrite the branch or tags. No `.github/workflows/` on the build branch (drafts on local branch `local/workflow-drafts`).
+- Ambiguities → ADR in `docs/adr/NNNN-*.md`, `Status: PROPOSED`.
+- Link-and-pin only for SHRINCS upstream material; mark unverifiable values `unverified`.
+
+## Status
+
+| Time (UTC) | Event |
+|---|---|
+| 08:55 | Session start. Spec read in full (01, 02, 03). |
+| 09:03 | WP0 skeleton done: workspace, policy/*.yaml, checker contracts (model, loader, snapshot, derive signatures, envelope, render), check scripts. Suite green. ADRs 0001–0005. |
+
+## In progress
+- (see table below once agents start)
+
+## Decisions (see docs/adr)
+- 0001 repo slug is configuration (`config/project.json` + env).
+- 0002 `node:sqlite` for API (Bun + Node/vitest).
+- 0003 static site from repo + API snapshot.
+- 0004 dependency majors per spec (TS 6, Astro 5, Tailwind 4).
+- 0005 policy as YAML.
+
+## Problems hit
+- `astro` not on PATH inside nested `cd site &&` script → use `bun run --cwd site <script>`.

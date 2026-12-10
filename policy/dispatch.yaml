@@ -1,0 +1,15 @@
+# Next-task ordering (REQ-543). Applied in order; ties broken at random among the top candidates (REQ-592).
+version: dispatch-1
+order:
+  - high-critical-review-slots
+  - other-review-slots
+  - fewest-active-leases-per-slot
+  - priority
+  - model-family-diversity
+random_top_candidates: 3
+review_debt:
+  free_findings: 3
+  reviews_per_finding: 2
+  applies_to_tiers: [T1, T2]
+newcomer_first_track: general
+seed_autospawn_when_general_slots_below: 20

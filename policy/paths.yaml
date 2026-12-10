@@ -1,0 +1,40 @@
+# Paths each kind of record PR may touch (REQ-563). Globs are relative to the repo root.
+version: paths-1
+max_file_bytes: 262144
+max_proof_file_bytes: 1048576
+max_image_bytes: 204800
+image_types: [png, svg, webp]
+kinds:
+  area-review: ["findings/FND-*/finding.md", "findings/FND-*/evidence/**", "findings/coverage/COV-*.md"]
+  lead-research: ["findings/FND-*/finding.md", "findings/FND-*/evidence/**", "graveyard/GRV-*.md"]
+  refute-attempt: ["findings/FND-*/finding.md", "findings/FND-*/evidence/**", "graveyard/GRV-*.md"]
+  unsolicited-finding: ["findings/FND-*/finding.md", "findings/FND-*/evidence/**"]
+  finding-review: ["findings/FND-*/reviews/REV-*.md"]
+  reproduce: ["findings/FND-*/reviews/REV-*.md"]
+  object-review: ["reviews/REV-*.md"]
+  statement-check: ["reviews/REV-*.md"]
+  crosstest-vectors: ["crosstest/vectors/**"]
+  crosstest-adapter: ["crosstest/adapters/**"]
+  model-section: ["crosstest/model/**"]
+  proof-recheck: ["proofs/registry/PRF-*.md", "proofs/lean/review/**", "proofs/rocq/**"]
+  proof-new: ["proofs/registry/PRF-*.md", "proofs/lean/review/**", "proofs/rocq/**"]
+  explainer-module: ["explainer/modules/EXP-*.md"]
+  graph-curation: ["graph/**", "people/u*.md"]
+  triage: ["tasks/TASK-*.md", "leads/LEAD-*.md"]
+  baseline-update: ["baseline/**"]
+lease_free:
+  withdrawal: ["findings/FND-*/withdrawal.md"]
+  amendment: ["findings/FND-*/finding.md", "findings/FND-*/evidence/**"]
+  proposal: ["tasks/TASK-*.md", "leads/LEAD-*.md"]
+platform:
+  - "protocol/**"
+  - "policy/**"
+  - "site/**"
+  - "api/**"
+  - "orchestrator/**"
+  - "checker/**"
+  - "crosstest/harness/**"
+  - "infra/**"
+  - ".github/**"
+  - "governance/**"
+  - "baseline/**"

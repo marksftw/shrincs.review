@@ -1,0 +1,147 @@
+// The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
+// Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { AgentDeclaration, FindingState, Severity, Tier, TaskState } from "./model.ts";
+
+export interface SnapshotLease {
+  id: string; // LSE-000001
+  task: string;
+  slot: number;
+  holder: number;
+  holder_login: string;
+  kind: string;
+  agent_declared: AgentDeclaration;
+  issued_at: string;
+  last_heartbeat_at: string;
+  expires_at: string;
+  hard_deadline: string;
+  extensions_used: number;
+  points_locked: number | null;
+  state: "active" | "released" | "expired" | "fulfilled" | "revoked";
+  release_reason?: string | null;
+  reserved_ids: string[];
+  submissions: string[];
+  notes: { type: string; at: string; content: string }[]; // content is raw text; consumers must render as data
+}
+
+export interface SnapshotTaskLive {
+  id: string;
+  state: TaskState;
+  slots: number;
+  active: number;
+  fulfilled: number;
+  holders: { id: number; login: string; lease: string }[];
+  flagged?: boolean; // REQ-555
+}
+
+export interface SnapshotAuditEntry {
+  seq: number;
+  at: string;
+  actor: string; // "u123" or component name
+  op: string;
+  object: string;
+  prior_state: string | null;
+  new_state: string | null;
+  reason: string | null;
+  request_id: string;
+  prev_hash: string;
+  hash: string;
+}
+
+export interface SnapshotLedgerEntry {
+  seq: number;
+  person: number;
+  centipoints: number;
+  event: string;
+  subject: string;
+  policy_version: string;
+  at: string;
+  agent?: AgentDeclaration | null;
+  reverses?: number | null;
+}
+
+export interface SnapshotPerson {
+  id: number;
+  login: string;
+  tier: Tier;
+  tier_inputs: Record<string, number | string | boolean>;
+  badge: boolean;
+  maintainer: boolean;
+  employers: string[];
+  funders: string[];
+  probation: boolean;
+}
+
+export interface SnapshotIntake {
+  id: string; // FND-id
+  pr: number;
+  pr_url: string;
+  title: string;
+  claim: string;
+  finding_type: string;
+  claimed_severity: Severity;
+  author: number;
+  author_login: string;
+  received_at: string;
+  state: Extract<FindingState, "intake" | "intake-rejected" | "withdrawn" | "redacted">;
+}
+
+export interface SnapshotStatus {
+  generated_at: string;
+  components: { name: string; state: "ok" | "degraded" | "down" | "paused" }[];
+  mode: "normal" | "paused" | "degraded-no-leases";
+  pauses: { scope: string; reason: string; since: string }[];
+  protocol: { version: string; sha256: string; minisign_pubkey: string | null; url: string };
+  limits: Record<string, unknown>;
+  budget: { github_api: Record<string, number>; llm_month_usd: number; llm_cap_usd: number; job_hours_today: number; job_hours_cap: number };
+  repo: { size_mb: number | null; commits_per_day: number | null; open_prs: number | null };
+  incidents: { at: string; summary: string }[];
+  audit_root?: { date: string; hash: string }[];
+}
+
+export interface SnapshotOrchestratorRun {
+  id: string;
+  at: string;
+  inputs: Record<string, number>;
+  actions: { type: string; object: string; inverse: string }[];
+  dropped: { type: string; reason: string }[];
+  prs: string[];
+  spend_usd: number;
+}
+
+export interface ApiSnapshot {
+  schema: "shrincs-api-snapshot/1";
+  generated_at: string;
+  status: SnapshotStatus;
+  tasks: SnapshotTaskLive[];
+  leases: SnapshotLease[];
+  audit: SnapshotAuditEntry[];
+  ledger: SnapshotLedgerEntry[];
+  people: SnapshotPerson[];
+  intake: SnapshotIntake[];
+  orchestrator_runs: SnapshotOrchestratorRun[];
+}
+
+export function emptySnapshot(now = new Date().toISOString()): ApiSnapshot {
+  return {
+    schema: "shrincs-api-snapshot/1",
+    generated_at: now,
+    status: {
+      generated_at: now,
+      components: [],
+      mode: "normal",
+      pauses: [],
+      protocol: { version: "unknown", sha256: "", minisign_pubkey: null, url: "" },
+      limits: {},
+      budget: { github_api: {}, llm_month_usd: 0, llm_cap_usd: 1000, job_hours_today: 0, job_hours_cap: 40 },
+      repo: { size_mb: null, commits_per_day: null, open_prs: null },
+      incidents: [],
+    },
+    tasks: [],
+    leases: [],
+    audit: [],
+    ledger: [],
+    people: [],
+    intake: [],
+    orchestrator_runs: [],
+  };
+}

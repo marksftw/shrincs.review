@@ -1,0 +1,89 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse as parseYaml } from "yaml";
+
+// Loosely typed policy accessors. Each file carries a `version` (REQ-312, REQ-5101).
+export interface Policy {
+  quorum: QuorumPolicy;
+  severity: Record<string, unknown> & { version: string; levels: string[]; definitions: Record<string, string> };
+  points: Record<string, unknown> & { version: string };
+  tiers: Record<string, unknown> & { version: string; tiers: Record<string, { leases: number; open_prs: number; submissions_per_day: number | null }> };
+  leases: LeasePolicy;
+  rates: Record<string, unknown> & { version: string };
+  dispatch: Record<string, unknown> & { version: string };
+  paths: Record<string, unknown> & { version: string; kinds: Record<string, string[]>; platform: string[] };
+  labels: Record<string, unknown> & { version: string };
+  linkTypes: { version: string; types: Record<string, LinkTypeRule> };
+  contentLint: { version: string; allowed_hosts: string[]; max_encoded_blob_chars: number; imperative_patterns: string[]; upstream_orgs: string[] };
+  quotes: Record<string, unknown> & { version: string };
+}
+
+export interface QuorumPolicy {
+  version: string;
+  quorum: Record<string, number>;
+  badge_required_at: string[];
+  unanimous_t2_refutation: { applies_to: string[]; count: number; min_tier: string };
+  duplicate: { default: number; high_critical: number; high_critical_requires: string[] };
+  escalation: { extra_slots: number; slot_min_tier: string; max_per_round: number };
+  supermajority: { accept_ratio: number; accept_extra_over_quorum: number; refute_ratio: number; duplicate_min: number; duplicate_ratio: number };
+  rescope_narrower_ratio: number;
+  spare_review_slots: number;
+  review_slot_jitter_minutes: [number, number];
+  echo_review_extra_reviews: number;
+  curated_node: { accept_supporting: number; reject_refuting: number };
+  deliverables: Record<string, unknown>;
+  appeal_window_days: number;
+}
+
+export interface LeasePolicy {
+  version: string;
+  heartbeat_interval_minutes: number;
+  heartbeat_min_interval_minutes: number;
+  expire_after_silence_minutes: number;
+  max_extensions: number;
+  extension_fraction_of_ttl: number;
+  grace_minutes: number;
+  heartbeat_checkpoint_minutes: number;
+  ttl_hours: Record<string, number>;
+  finding_producing_kinds: string[];
+  review_kinds: string[];
+  extra_fnd_ids_per_lease: number;
+  release_reasons: string[];
+  note_types: string[];
+  note_max_chars: number;
+  notes_per_lease: number;
+  hoarding: { cannot_assess_per_24h: number; cooldown_hours: number; expiries_per_7d: number; non_submitted_releases_per_7d: number; slot_penalty_days: number; min_slots: number };
+  premise_flag_releases: number;
+  attention_block_hours: number;
+}
+
+export interface LinkTypeRule {
+  from: string[];
+  to: string[];
+  inverse: string;
+  declared_on: "source" | "target";
+  acyclic?: boolean;
+}
+
+const FILES: Record<keyof Policy, string> = {
+  quorum: "quorum.yaml",
+  severity: "severity.yaml",
+  points: "points.yaml",
+  tiers: "tiers.yaml",
+  leases: "leases.yaml",
+  rates: "rates.yaml",
+  dispatch: "dispatch.yaml",
+  paths: "paths.yaml",
+  labels: "labels.yaml",
+  linkTypes: "link-types.yaml",
+  contentLint: "content-lint.yaml",
+  quotes: "quotes.yaml",
+};
+
+export function loadPolicy(repoRoot: string): Policy {
+  const out: Record<string, unknown> = {};
+  for (const [key, file] of Object.entries(FILES)) {
+    out[key] = parseYaml(readFileSync(join(repoRoot, "policy", file), "utf8"), { schema: "core" });
+  }
+  return out as unknown as Policy;
+}

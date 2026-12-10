@@ -1,0 +1,27 @@
+{
+  "name": "shrincs.review",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "checker",
+    "api",
+    "site"
+  ],
+  "scripts": {
+    "lint": "oxlint -c oxlintrc.json checker/src api/src site/src scripts tests",
+    "typecheck": "tsc -p checker && tsc -p api && bun run --cwd site check",
+    "test": "vitest run",
+    "build": "bun run --cwd site build",
+    "e2e": "playwright test",
+    "validate": "bun checker/src/cli.ts validate",
+    "check": "bash scripts/check-all.sh"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "22.20.7",
+    "oxlint": "1.97.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

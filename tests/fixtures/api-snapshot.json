@@ -1,0 +1,37 @@
+{
+  "schema": "shrincs-api-snapshot/1",
+  "generated_at": "2026-12-10T00:00:00Z",
+  "status": {
+    "generated_at": "2026-12-10T00:00:00Z",
+    "components": [],
+    "mode": "normal",
+    "pauses": [],
+    "protocol": {
+      "version": "unknown",
+      "sha256": "",
+      "minisign_pubkey": null,
+      "url": ""
+    },
+    "limits": {},
+    "budget": {
+      "github_api": {},
+      "llm_month_usd": 0,
+      "llm_cap_usd": 1000,
+      "job_hours_today": 0,
+      "job_hours_cap": 40
+    },
+    "repo": {
+      "size_mb": null,
+      "commits_per_day": null,
+      "open_prs": null
+    },
+    "incidents": []
+  },
+  "tasks": [],
+  "leases": [],
+  "audit": [],
+  "ledger": [],
+  "people": [],
+  "intake": [],
+  "orchestrator_runs": []
+}

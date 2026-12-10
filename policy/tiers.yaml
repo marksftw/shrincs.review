@@ -1,0 +1,20 @@
+version: tiers-1
+entry_bar:
+  account_age_days: 90
+  min_contributions: 5
+  min_distinct_months: 2
+  window_days: [60, 365]
+probation:
+  points_below: -1000
+  refuted_findings_min: 3
+  acceptance_rate_below: 0.25
+  pause_days: 7
+  or_matched_reviews: 4
+tiers:
+  T0: { leases: 0, open_prs: 0, submissions_per_day: 0 }
+  T1: { leases: 2, open_prs: 3, submissions_per_day: 5 }
+  T2: { leases: 4, open_prs: 6, submissions_per_day: 10, accepted_outputs: 10, distinct_days: 3, no_reversal_days: 30 }
+  T3: { leases: 6, open_prs: 10, submissions_per_day: 20, matched_reviews: 30, distinct_days: 7, match_rate: 0.8 }
+  E: { leases: 6, open_prs: 10, submissions_per_day: 20 }
+  M: { leases: 10, open_prs: 20, submissions_per_day: null }
+recheck_per_day: 1

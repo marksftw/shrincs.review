@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.astro/
+site/dist/
+test-results/
+playwright-report/
+coverage/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.env
+.env.*
+*.pem
+*.key
+/tmp/
+.DS_Store

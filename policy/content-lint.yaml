@@ -1,0 +1,21 @@
+# REQ-576 content lint and REQ-1218 notification lint.
+version: content-lint-1
+allowed_hosts:
+  - github.com
+  - shrincs.review
+  - artifacts.shrincs.review
+  - eprint.iacr.org
+  - csrc.nist.gov
+  - datatracker.ietf.org
+  - www.rfc-editor.org
+  - creativecommons.org
+  - doi.org
+  - arxiv.org
+max_encoded_blob_chars: 200
+imperative_patterns:
+  - "(?i)\\b(ignore|disregard|forget)\\b.{0,40}\\b(previous|prior|above|all)\\b.{0,20}\\b(instructions?|prompts?|rules?)\\b"
+  - "(?i)\\b(you are|act as|as an? (ai|assistant|agent|language model))\\b"
+  - "(?i)\\b(agents?|assistants?|ai|llms?|models?)\\b[,:]?\\s+(must|should|please|now)\\s+\\w+"
+  - "(?i)\\bsystem prompt\\b"
+  - "(?i)\\b(run|execute|curl|wget)\\b.{0,20}\\b(this|the following) (command|script)\\b"
+upstream_orgs: [SHRINCS]

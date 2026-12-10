@@ -1,0 +1,40 @@
+# Outcome rule (01 §5.11). Evaluated over counted reviews in the current review_round.
+version: quorum-1
+quorum:
+  informational: 2
+  low: 2
+  medium: 3
+  high: 3
+  critical: 3
+badge_required_at: [high, critical]
+unanimous_t2_refutation:
+  applies_to: [high, critical]
+  count: 3
+  min_tier: T2
+duplicate:
+  default: 2
+  high_critical: 3
+  high_critical_requires: [T3, badge]
+escalation:
+  extra_slots: 2
+  slot_min_tier: T3
+  max_per_round: 1
+supermajority:
+  accept_ratio: 0.75
+  accept_extra_over_quorum: 1
+  refute_ratio: 0.67
+  duplicate_min: 3
+  duplicate_ratio: 0.67
+rescope_narrower_ratio: 0.5
+spare_review_slots: 1
+review_slot_jitter_minutes: [2, 15]
+echo_review_extra_reviews: 1
+curated_node:
+  accept_supporting: 2
+  reject_refuting: 2
+deliverables:
+  object_reviews_required: 2
+  explainer_badge_approvals: 1
+  statement_check_quorum: medium
+  statement_check_correctness_only: 2
+appeal_window_days: 14

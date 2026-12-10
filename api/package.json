@@ -1,0 +1,12 @@
+{
+  "name": "@shrincs/api",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": { "start": "bun src/server.ts" },
+  "dependencies": {
+    "@shrincs/checker": "workspace:*",
+    "hono": "5.0.1"
+  }
+}
