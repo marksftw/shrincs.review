@@ -1,0 +1,110 @@
+# Hosted CI (03 §2.3 E, 01 REQ-1310). Read-only GITHUB_TOKEN, no secrets, no cloud credentials.
+# Every `uses:` is pinned to a reviewed full commit SHA (T-24). scripts/test/workflows.test.ts enforces the
+# pin table, the permission rules and the trigger list below.
+#
+# Hosted workflows are NOT required checks on fork PRs (OQ-09); the binding check is the App's `shrincs-gate`.
+# `ci-merge-group` is the fast merge_group aggregator that Ruleset M pins to "GitHub Actions".
+#
+# Secret scanning: gitleaks is not run here because it needs either a third-party action outside the reviewed
+# pin list or an unpinned binary download. GitHub-native Secret Scanning + Push Protection cover this (03 §2.3 D).
+name: ci
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - main
+      - "build/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The same steps as scripts/check-all.sh: lint, typecheck, validate, unit, build, e2e.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: install
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: lint
+        run: bun run lint
+      - name: typecheck
+        run: bun run typecheck
+      - name: validate
+        run: bun run validate
+      - name: unit
+        run: bun run test
+      - name: build
+        run: bun run build
+      - name: e2e
+        run: bun run e2e
+
+  # Fast batch verification for the merge queue (03 §2.3 D Ruleset M, §2.3 E): oxlint, astro check (part of
+  # typecheck), validate, vitest and the site build. No browser, so it stays quick.
+  ci-merge-group:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run lint
+      - run: bun run typecheck
+      - run: bun run validate
+      - run: bun run test
+      - run: bun run build
+
+  # Static OpenTofu checks with NO cloud credentials (03 §4.1). plan/apply happen only on the admin box, by hand.
+  # `init -backend=false` downloads providers from the public registry; the lock files pin their hashes.
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: "1.13.11"
+          tofu_wrapper: false
+      - name: tofu fmt
+        run: tofu fmt -check -recursive -diff infra
+      - name: bootstrap init + validate
+        run: |
+          tofu -chdir=infra/bootstrap init -backend=false -input=false
+          tofu -chdir=infra/bootstrap validate
+      - name: envs/prod init + validate
+        run: |
+          tofu -chdir=infra/envs/prod init -backend=false -input=false
+          tofu -chdir=infra/envs/prod validate

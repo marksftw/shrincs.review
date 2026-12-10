@@ -1,0 +1,4 @@
+{
+  "$comment": "Pinned Sigstore trust roots for site-deployer (ADR 5050). OWNER ACTION: on the admin box run `gh attestation trusted-root > roots.jsonl` (one TrustedRoot JSON per line: GitHub's instance for private repos, Sigstore public-good for public repos), review it, and store the lines here as the `roots` array. Empty means every deploy is rejected.",
+  "roots": []
+}
