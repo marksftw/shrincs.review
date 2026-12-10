@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { BudgetGuard, microsToUsd, type LedgerStore, type Micros } from "./budget.ts";
 import type { OrchestratorConfig } from "./config.ts";
 import { PolicyExecutor, type ExecAction, type PrExec, type PrPause } from "./executor.ts";
+import { sanitizeInputs } from "./ids.ts";
 import { admitPass, type Trigger } from "./passes.ts";
 import { buildPlannerRequest, labelVocabulary, PLANNER_SYSTEM, validatePlannerOutput, type PlannedAction } from "./planner.ts";
 import type { SubPass } from "./policy.ts";
@@ -106,11 +107,14 @@ export async function runPass(deps: OrchestratorDeps, event: unknown): Promise<P
   if (!provider) return { status: "skipped", reason: "no-provider", run_id: runId };
 
   // ---- inputs (01 §8.2)
-  const [intake, leases, tasks, queue, prs, graph, areas] = await Promise.all([
+  const [rawIntake, rawLeases, rawTasks, rawQueue, rawPrs, rawGraph, rawAreas] = await Promise.all([
     taskApi.intake(), taskApi.reassignableLeases(), taskApi.taskStats(), taskApi.queueStats(),
     github.orchestratorPrStats(policy.approval_monitor.window_days), github.graphNodes(), github.areas(),
   ]);
-  const dropped: Dropped[] = [];
+  // Strict ID/integer validation of everything that can reach the planner or the executor (REQ-578).
+  const clean = sanitizeInputs({ intake: rawIntake, leases: rawLeases, tasks: rawTasks, queue: rawQueue, prs: rawPrs, graph: rawGraph, areas: rawAreas });
+  const { intake, leases, tasks, queue, prs, graph, areas } = clean.inputs;
+  const dropped: Dropped[] = clean.dropped.map((kind) => ({ stage: "reader", type: `input-${kind}`, reason: "bad-id" }));
   const texts = new Map<string, { text: string; author_id: number | null }>();
   const goodIntake: IntakeItem[] = [];
   for (const i of intake) {
