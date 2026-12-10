@@ -99,12 +99,24 @@ describe("TaskApiAdapter", () => {
       (r) => (r.url.pathname === "/internal/orchestrator/credential" ? (signedOk(r) ? jsonResponse({ access_token: "orch-token", expires_at: "x", session_id: "s" }) : jsonResponse({}, 401)) : undefined),
       (r) => (r.url.pathname === "/api/v1/admin/leases/LSE-000001/reassign" ? jsonResponse({ state: "requeued" }) : undefined),
       (r) => (r.url.pathname === "/internal/events" ? (signedOk(r) ? jsonResponse({ result: { recorded: true } }) : jsonResponse({}, 401)) : undefined),
-      (r) => (r.url.pathname === "/api/v1/leases" ? jsonResponse({ leases: [{ id: "LSE-000001", task: "TASK-000001", slot: 1, state: "expired" }, { id: "LSE-000002", task: "TASK-000001", slot: 2, state: "active" }] }) : undefined),
+      (r) => {
+        if (r.url.pathname !== "/internal/leases/reassignable" || !signedOk(r)) return undefined;
+        const L = (id: string, extra: Record<string, unknown> = {}) => ({ id, task: "TASK-000001", slot: 1, kind: "area-review", state: "expired", reassigned: false, release_reason: null, ended_at: "2026-12-10T12:00:00Z", ...extra });
+        return r.url.searchParams.get("after") === "LSE-000001"
+          ? jsonResponse({ leases: [L("LSE-000003", { state: "released", release_reason: "blocked-tool", slot: 2 }), L("LSE-000004", { reassigned: true })], next_after: null })
+          : jsonResponse({ leases: [L("LSE-000001")], next_after: "LSE-000001" });
+      },
+      (r) => (r.url.pathname === "/api/v1/queue" ? jsonResponse({ open_tasks: 3, open_slots: 9, active_leases: 1, kinds: [{ kind: "finding-review", open_tasks: 1, open_slots: 4 }, { kind: "object-review", open_tasks: 1, open_slots: 2 }, { kind: "area-review", open_tasks: 1, open_slots: 3 }] }) : undefined),
+      (r) => (r.url.pathname === "/repos/shrincsnet/shrincs.review/pulls" ? jsonResponse([]) : undefined),
     );
     const { gh, api } = clients(f);
     const a = new TaskApiAdapter({ api, github: () => gh, base: API, fetch: f });
     expect(await a.orchestratorPaused()).toBe(true);
-    expect(await a.reassignableLeases()).toEqual([{ id: "LSE-000001", task: "TASK-000001", slot: 1, state: "expired", reassigned: false, release_reason: null }]);
+    expect(await a.reassignableLeases()).toEqual([
+      { id: "LSE-000001", task: "TASK-000001", slot: 1, state: "expired", reassigned: false, release_reason: null },
+      { id: "LSE-000003", task: "TASK-000001", slot: 2, state: "released", reassigned: false, release_reason: "blocked-tool" },
+    ]);
+    expect(await a.queueStats()).toEqual({ review_backlog: 6, oldest_review_age_hours: 0, intake_last_24h: 0, open_findings: 0 });
     await a.reassign("LSE-000001", "orchestrator run: requeue", "sched-20261210T13-LSE-000001", "sched-20261210T13");
     await a.reassign("LSE-000001", "orchestrator run: requeue", "sched-20261210T13-LSE-000001", "sched-20261210T13");
     const cred = f.requests.filter((r) => r.url.pathname === "/internal/orchestrator/credential");

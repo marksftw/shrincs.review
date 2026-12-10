@@ -103,10 +103,10 @@ Pinned dependencies: `@aws-sdk/client-bedrock-runtime@3.1188.0`, `@smithy/node-h
 
 Where the adapters (`adapters.ts`) get their data:
 - Pause flag: `GET /api/v1/status` `pauses[].scope` in `global`, `orchestrator` or `kind:orchestrator`.
-- Reassignable leases: `GET /api/v1/leases?include_grace=1` (HMAC), keeping only `expired` and `released`. The API
-  does not expose `reassigned_at`; a repeated reassign is idempotent on the server.
+- Reassignable leases: `GET /internal/leases/reassignable` (HMAC, paged; ADR 5014). Already-reassigned leases are dropped.
 - Intake: open PRs labelled `state:intake` on finding branches. The title and body are enveloped here.
-- Tasks and queue: `GET /api/v1/tasks`. Release counts per reason are not exposed, so the task refiner idles.
+- Queue: public `GET /api/v1/queue`; the review backlog is the open slots of the review kinds. Tasks: `GET /api/v1/tasks`.
+  Release counts per reason are not exposed, so the task refiner idles.
 - Reassign: `POST /internal/orchestrator/credential` once per run, then `POST /api/v1/admin/leases/:id/reassign`
   with the Bearer token and `Idempotency-Key`.
 - Run report: `POST /internal/events` `{type:"orchestrator.run"}`, delivery `orchestrator-run-<run>`.

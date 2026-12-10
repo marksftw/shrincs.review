@@ -38,11 +38,11 @@ export class TaskApiAdapter implements TaskApiPort {
     return (s.pauses ?? []).some((p) => typeof p.scope === "string" && PAUSE_SCOPES.has(p.scope));
   }
 
+  /** GET /internal/leases/reassignable (ADR 5014): expired/released slots not yet returned to the queue. */
   async reassignableLeases(): Promise<ReassignableLease[]> {
-    const r = await this.o.api.leasesWithGrace();
-    return r.leases
-      .filter((l) => l.state === "expired" || l.state === "released")
-      .map((l) => ({ id: String(l.id), task: String(l.task), slot: Number(l.slot), state: l.state as "expired" | "released", reassigned: Boolean(l.reassigned_at), release_reason: typeof l.release_reason === "string" ? l.release_reason : null }));
+    return (await this.o.api.allReassignableLeases({ maxPages: 2 }))
+      .filter((l) => (l.state === "expired" || l.state === "released") && !l.reassigned)
+      .map((l) => ({ id: l.id, task: l.task, slot: l.slot, state: l.state, reassigned: l.reassigned, release_reason: l.release_reason }));
   }
 
   /** New findings: open PRs labelled `state:intake` on `t/…/FND-…` branches. Title and body are enveloped. */
@@ -66,9 +66,10 @@ export class TaskApiAdapter implements TaskApiPort {
     return r.tasks.map((t) => ({ task: t.id, kind: t.kind, priority: Number(t.priority) || 0, open_slots: Math.max(0, t.slots - t.active - t.fulfilled), releases: {} }));
   }
 
+  /** Public GET /api/v1/queue: open review slots per kind give the review backlog. */
   async queueStats(): Promise<QueueStats> {
-    const tasks = await this.o.api.publicGet<{ tasks: { kind: string; slots: number; active: number; fulfilled: number }[] }>("/api/v1/tasks");
-    const backlog = tasks.tasks.filter((t) => REVIEW_KINDS.has(t.kind)).reduce((a, t) => a + Math.max(0, t.slots - t.active - t.fulfilled), 0);
+    const q = await this.o.api.publicGet<{ kinds?: { kind: string; open_slots: number }[] }>("/api/v1/queue");
+    const backlog = (q.kinds ?? []).filter((k) => REVIEW_KINDS.has(k.kind)).reduce((a, k) => a + Math.max(0, Number(k.open_slots) || 0), 0);
     const intake = await this.intake();
     return { review_backlog: backlog, oldest_review_age_hours: 0, intake_last_24h: intake.length, open_findings: intake.length };
   }
