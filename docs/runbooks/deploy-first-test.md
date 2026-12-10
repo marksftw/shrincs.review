@@ -27,7 +27,7 @@ Time: about 2–3 hours, plus waiting for ACM validation and CloudFront propagat
 | 0.2 | OWNER | Set up an IAM Identity Center user with MFA for apply sessions (action 14) |
 | 0.3 | OWNER | Choose the alert and CAA `iodef` email address (action 12) |
 | 0.4 | OWNER | The org `shrincsnet` exists (inside AnchorWatch's GitHub **Enterprise Cloud**), 2FA required, base permission Read, and `$REPO` exists with `main`. Artifact Attestations on a private repo need Enterprise Cloud. Without it `site-publish` fails until the public flip, and step 6's manual fallback is the expected path |
-| 0.5 | operator | Check that the API subnet's AZ supports CloudFront VPC origins: `aws ec2 describe-availability-zones --query "AvailabilityZones[?ZoneName=='us-east-1a'].ZoneId"`. If AWS's VPC-origin documentation excludes that zone ID, set `api_subnet_azs` in the tfvars to a supported zone |
+| 0.5 | operator | Check that the API subnet's AZ supports CloudFront VPC origins: `aws ec2 describe-availability-zones --query "AvailabilityZones[?ZoneName=='us-east-1a'].ZoneId"`. If AWS's VPC-origin documentation excludes that zone ID, set `api_subnet_az` in the tfvars to a supported zone (changing it later replaces the subnet and the API host) |
 
 Tools on the admin machine, at these exact versions: OpenTofu **1.13.11**, Bun **1.4.5**, Node **22**, AWS CLI v2 with
 the **Session Manager plugin**, `git`, `jq`, `curl`, `openssl`, `dig`, `sha256sum`, `unzip`, and `gh` (logged in as
@@ -132,7 +132,7 @@ jq -s '{roots: .}' /dev/shm/trusted-root.jsonl > infra/lambdas/site-deployer/tru
 
 ### 3.3 apt package versions
 
-The pins for `squid`, `sqlite3` and `zstd` (root variables `squid_version`, `sqlite3_version`, `zstd_version`) must be
+The pins for `squid`, `sqlite3` and `zstd` (root variables `proxy_apt_packages` and `api_apt_packages`) must be
 the versions currently in `noble-updates`/`noble-security`. The archive keeps only the newest version, and a stale pin
 breaks the proxy, and with it SSM, secrets and the API. On any Ubuntu 24.04 arm64 machine or container, run
 `apt-get update && apt-cache policy squid sqlite3 zstd`, and update the defaults by PR (or set them in the tfvars).
@@ -167,7 +167,9 @@ Edit `staging.tfvars`:
 - `account_id` (the default is the current account; use the dedicated member account if there is one), `alert_email`
   and `caa_iodef_email`;
 - `api_release_version = "<VERSION>"` and `api_release_sha256 = "<SHA>"`;
-- `github_login_client_id`, `bot_app_id` and `bot_installation_id`.
+- `github_login_client_id`, `bot_app_id` and `bot_installation_id` (the plan fails while any is empty);
+- optionally `bot_sender_ids` (the bot user's numeric ID, `gh api users/shrincs-review-bot%5Bbot%5D --jq .id`) and
+  `min_site_sha` (a rollback floor for the site-deployer).
 
 Leave `vpc_origin_service_sg_id = ""` for now. Check that `site_hostnames = ["staging.shrincs.review"]` and
 `launch = false`. Then:

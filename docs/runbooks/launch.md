@@ -19,7 +19,7 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
    `git tag -s protocol-v0.2.0`, push the tag. Put the minisign public key in `README.md` and `config` by PR.
 4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
    (`infra/docs/runbooks/key-rotation.md`), and the downloaded key files are deleted.
-5. [ ] **OWNER** Org settings and rulesets M, B1, B2 and T1 are applied (`infra/modules/github/README.md`). Merge queue
+5. [ ] **OWNER** Org settings and rulesets M, B1, B2 and T1 (two tag rulesets: `T1-protected-tags-protocol`, `T1-protected-tags-site-current`) are applied (`infra/modules/github/README.md`). Merge queue
    is on, required check `shrincs-gate` is pinned to `shrincs-review-bot`, and GitHub Actions is "require SHA pinning".
 6. [ ] At least 200 seed slots are open: `curl -s https://staging.shrincs.review/api/v1/tasks | jq '[.tasks[].slots]|add'`.
 7. [ ] The REQ-1323 dirty-side similarity audit of `protocol.txt`, the templates and the site copy has passed
@@ -40,8 +40,8 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
       `0 iodef`), `_dmarc` TXT, null MX `0 .`.
     - Before planning, list what is at the apex today:
       `aws route53 list-resource-record-sets --hosted-zone-id Z05318173R0IA1CU2LA1P --query "ResourceRecordSets[?Name=='shrincs.review.']"`.
-      If an apex MX or CAA already exists, the create fails (only the apex A/AAAA and `www` use `allow_overwrite`).
-      Delete or import it first, by PR, and record it in the infra PR.
+      The apply overwrites any existing apex MX or CAA (`allow_overwrite`). Save the current values in the infra PR,
+      so the rollback (step 15) can restore them.
     - The apex TXT `v=spf1 -all` stays. Nothing else in the zone changes, and `dev` is not recreated.
     - The CloudFront aliases are updated, and the `www` → apex redirect function is attached.
 12. [ ] **OWNER** approves the plan in the infra PR. Then `tofu apply launch.plan`.
@@ -66,7 +66,7 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
     an old run reuses its old variables. The deployer accepts the same SHA when the digest changes. Check the
     deployer log for `site-deployer.deployed`, and that pages carry `https://shrincs.review` canonical links.
 15. [ ] Rollback (only if needed): `infra/docs/runbooks/cutover.md` step 6 (three Squarespace records, never `dev`).
-    Then undo 12a (set `SITE_ORIGIN` and `API_BASE` back to the staging origin in `/etc/shrincs/api.env` over SSM and
+    Restore any apex MX or CAA saved in step 11. Then undo 12a (set `SITE_ORIGIN` and `API_BASE` back to the staging origin in `/etc/shrincs/api.env` over SSM and
     restart `shrincs-api`) and 14 (set the `SITE_ORIGIN` variable back and republish).
 16. [ ] `bun run smoke -- --base https://shrincs.review`.
 

@@ -13,6 +13,8 @@ Prerequisites:
    - `shrincs.review.` A: `198.185.159.144`, `198.185.159.145`, `198.49.23.144`, `198.49.23.145`
    - `shrincs.review.` TXT: `"v=spf1 -all"`
    - `www.shrincs.review.` CNAME: `ext-sq.squarespace.com.`
+   - Any apex MX or CAA that existed before launch (saved in the infra PR at launch.md step 11): the launch apply
+     overwrote them, and `launch = false` deletes the managed ones.
 
    **Never** recreate `dev.shrincs.review.`
 
