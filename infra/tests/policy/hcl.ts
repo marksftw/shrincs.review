@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 
 export const INFRA = new URL("../..", import.meta.url).pathname;
 
-const SKIP = new Set(["lambdas", "node_modules", ".terraform"]);
+const SKIP = new Set(["lambdas", "node_modules", ".terraform", ".tofu-cache"]);
 
 export function walk(dir: string = INFRA): string[] {
   const out: string[] = [];

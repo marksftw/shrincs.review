@@ -30,7 +30,7 @@ describe("no secrets in IaC (03 §4.1: state holds no secret values)", () => {
 describe("IMDSv2 everywhere (03 §3.3)", () => {
   const blocks = tf.flatMap((f) => resources(f.code, "aws_launch_template|aws_instance").map((b) => ({ ...b, path: f.path })));
   it("finds instances and launch templates", () => {
-    expect(blocks.length).toBeGreaterThanOrEqual(4);
+    expect(blocks.length).toBeGreaterThanOrEqual(3); // API host, egress proxy, runner launch templates
   });
   for (const b of blocks) {
     it(`${b.path} ${b.type}.${b.name} requires IMDSv2 with hop limit 1`, () => {
@@ -83,13 +83,13 @@ describe("providers pinned exactly", () => {
 });
 
 describe("repository slug is configuration (03 §2.3 D, ADR 0001)", () => {
-  const SLUG = "shrincs-review/shrincs.review";
+  const SLUG = "shrincsnet/shrincs.review";
   it("appears only as variable defaults in envs/prod/variables.tf", () => {
     for (const f of allText.filter((t) => !t.path.endsWith(".md"))) {
       const lines = f.text.split("\n").filter((l) => l.includes(SLUG));
       if (lines.length === 0) continue;
       expect(f.path).toBe("envs/prod/variables.tf");
-      for (const l of lines) expect(l, f.path).toMatch(/^\s*default\s*=\s*"shrincs-review\/shrincs\.review"\s*$/);
+      for (const l of lines) expect(l, f.path).toMatch(/^\s*default\s*=\s*"shrincsnet\/shrincs\.review"\s*$/);
     }
   });
   it("defines content_repo and platform_repo", () => {

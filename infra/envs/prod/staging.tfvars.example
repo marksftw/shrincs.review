@@ -1,0 +1,25 @@
+# First test deploy: staging + artifacts only. Nothing at the apex or www is created or changed.
+# Copy to staging.tfvars (gitignored) and fill the operator values.
+
+site_hostnames     = ["staging.shrincs.review"]
+artifacts_hostname = "artifacts.shrincs.review"
+launch             = false
+prelaunch          = true
+
+enable_runner_fleet = false
+enable_orchestrator = false
+enable_github       = false
+
+alert_email = "ops@example.invalid" # owner-chosen address (03 §5.1 action 12)
+
+# Upload the release first: s3://shrincs-review-artifacts-<account>/releases/api-host/<version>.tar.gz
+api_release_version = "0.1.0"
+api_release_sha256  = "0000000000000000000000000000000000000000000000000000000000000000"
+
+# Known after the Apps are registered (not secret).
+github_login_client_id = ""
+bot_app_id             = ""
+bot_installation_id    = ""
+
+# Known after the first apply (see infra/README.md, step 6).
+vpc_origin_service_sg_id = ""
