@@ -1,4 +1,5 @@
 // Task import from the repo (REQ-301) and synthesis of review slots / unsolicited-finding (REQ-301, REQ-591).
+import { settleLedger } from "./settle.ts";
 import {
   deriveFinding, deriveNodeStatus, loadGovernance, loadRepo, type DeriveContext, type RepoContent, type Severity, type Tier,
 } from "@shrincs/checker";
@@ -95,7 +96,7 @@ function seedCounters(ctx: Ctx, repo: RepoContent): void {
   }
 }
 
-function deriveCtx(ctx: Ctx): DeriveContext {
+export function deriveCtx(ctx: Ctx): DeriveContext {
   return {
     policy: ctx.policy,
     now: ctx.now(),
@@ -135,7 +136,7 @@ function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: st
   const base = merged ? new Date(merged) : now;
   const available = iso(addMs(base, jitter));
   const id = nextId(ctx, "TASK");
-  const scope = `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.`;
+  const scope = `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.md.`;
   run(ctx.db,
     `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,
       points_basis, deliverable, base_state, synthetic, subject, subject_round, subject_authors, subject_severity, available_at, imported_at)
@@ -154,6 +155,7 @@ export interface ImportResult {
   imported: number;
   changed: number;
   retired: number;
+  ledger_posted: number;
   synthesized: number;
 }
 
@@ -161,7 +163,7 @@ export interface ImportResult {
 export function importRepo(ctx: Ctx, requestId: string, actor = "system:import", repo: RepoContent = loadRepo(ctx.repoRoot)): ImportResult {
   ctx.governance = loadGovernance(ctx.repoRoot);
   ctx.repo = repo;
-  const res: ImportResult = { imported: 0, changed: 0, retired: 0, synthesized: 0 };
+  const res: ImportResult = { imported: 0, changed: 0, retired: 0, synthesized: 0, ledger_posted: 0 };
   const now = iso(ctx.now());
   const pinIds = new Set(repo.pins.map((p) => p.data.id));
   tx(ctx.db, () => {
@@ -214,6 +216,7 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
     }
     res.synthesized += synthesize(ctx, repo, requestId, actor);
   });
+  res.ledger_posted = settleLedger(ctx, repo, requestId);
   return res;
 }
 

@@ -392,7 +392,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
       baseline: t.baseline,
       pins: parseJson<string[]>(t.pins, []),
       deliverable: t.deliverable,
-      template: `protocol/templates/${t.kind}`,
+      template: `protocol/templates/${t.kind}.md`,
       skill_track: t.skill_track,
       subject: t.subject,
     },
