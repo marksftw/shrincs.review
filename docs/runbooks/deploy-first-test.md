@@ -26,10 +26,12 @@ Time: about 2–3 hours, plus waiting for ACM validation and CloudFront propagat
 | 0.1 | OWNER | Approve installing OpenTofu on the admin machine and approve each apply (03 §5.1 action 1) |
 | 0.2 | OWNER | Set up an IAM Identity Center user with MFA for apply sessions (action 14) |
 | 0.3 | OWNER | Choose the alert and CAA `iodef` email address (action 12) |
-| 0.4 | OWNER | The org `shrincsnet` exists, 2FA required, base permission Read, and `$REPO` exists with `main` |
+| 0.4 | OWNER | The org `shrincsnet` exists (inside AnchorWatch's GitHub **Enterprise Cloud**), 2FA required, base permission Read, and `$REPO` exists with `main`. Artifact Attestations on a private repo need Enterprise Cloud. Without it `site-publish` fails until the public flip, and step 6's manual fallback is the expected path |
+| 0.5 | operator | Check that the API subnet's AZ supports CloudFront VPC origins: `aws ec2 describe-availability-zones --query "AvailabilityZones[?ZoneName=='us-east-1a'].ZoneId"`. If AWS's VPC-origin documentation excludes that zone ID, set `api_subnet_azs` in the tfvars to a supported zone |
 
-Tools on the admin machine, at these exact versions: OpenTofu **1.13.11**, Bun **1.4.5**, AWS CLI v2, `git`, `jq`,
-`curl`, `sha256sum`, `unzip`, and `gh` (only for step 6.1, logged in as the owner, read-only use).
+Tools on the admin machine, at these exact versions: OpenTofu **1.13.11**, Bun **1.4.5**, Node **22**, AWS CLI v2 with
+the **Session Manager plugin**, `git`, `jq`, `curl`, `openssl`, `dig`, `sha256sum`, `unzip`, and `gh` (logged in as
+the owner, read-only use, in steps 3.2 and 6).
 
 ```sh
 tofu version            # OpenTofu v1.13.11
@@ -50,9 +52,9 @@ tofu init
 tofu plan -var alert_email=<owner address> -out bootstrap.plan
 ```
 
-Review the plan. It should contain the state bucket, the CloudTrail trail with a compliance Object-Lock bucket,
-budgets, EBS default encryption, IMDS defaults, GuardDuty, Access Analyzer and the `shrincs-review-ec2-phase1`
-policy. Nothing else.
+Review the plan. It should contain the state bucket and its KMS key, the account-level S3 public access block, the
+CloudTrail trail with a compliance Object-Lock bucket, budgets, EBS default encryption, IMDS defaults, GuardDuty,
+Access Analyzer and the `shrincs-review-ec2-phase1` policy. Nothing else.
 
 ```sh
 tofu apply bootstrap.plan
@@ -70,7 +72,7 @@ cd ../..
 
 | # | Who | Action |
 |---|---|---|
-| 1.1 | OWNER | Confirm the SNS and Budgets email subscriptions (open the emails) |
+| 1.1 | OWNER | Confirm the Budgets email subscription. The SNS alarm topic comes later, with step 5.1 |
 | 1.2 | OWNER | From the management account: org CloudTrail and the SCP guardrails of 03 §3.3 (action 13) |
 | 1.3 | OWNER | Attach `shrincs-review-ec2-phase1` to the admin box role and detach `shrincs-review-ec2-admin-use1` (only after 0.2 works) |
 
@@ -79,17 +81,31 @@ cd ../..
 A precondition stops the prod plan while an enabled broker has no App ID, so the bot App must exist first.
 
 1. **OWNER** Register `shrincs-review-login` and `shrincs-review-bot` from `.github/apps/*.json`, following
-   `.github/apps/README.md`. Use `staging.shrincs.review` for `SITE_HOST`. For the bot, leave the webhook
-   **inactive** for now and use a placeholder URL. The real function URL comes in step 5.4.
-2. **OWNER** On the login App, turn on Device flow and keep user-token expiry on.
-3. **OWNER** Install the bot on `$REPO` only. Note the installation ID (`https://github.com/organizations/shrincsnet/settings/installations/<id>`).
-4. Keep in `/dev/shm` (mode 0600) until step 4: the bot `pem`, the bot `webhook_secret`, and the login App's
-   `client_secret`. Note the non-secret IDs: login `client_id`, bot App ID and installation ID.
-5. The orchestrator App is not needed for this deploy (`enable_orchestrator = false`).
+   `.github/apps/README.md`. Use `staging.shrincs.review` for `SITE_HOST`. Submit the bot with its webhook
+   **inactive** (`"active": false`, `"url": "https://example.invalid/"`). The real function URL comes in step 5.4.
+2. Write each manifest conversion to its own tmpfs file, under `umask 077`: `/dev/shm/app-login.json` and
+   `/dev/shm/app-bot.json`. Extract the parts you need:
+   ```sh
+   umask 077
+   jq -j .client_secret  /dev/shm/app-login.json > /dev/shm/github-client-secret
+   jq -j .webhook_secret /dev/shm/app-bot.json   > /dev/shm/github-webhook-secret
+   jq -r .pem            /dev/shm/app-bot.json   > /dev/shm/bot.pem
+   jq -r '{login_client_id: .client_id}' /dev/shm/app-login.json; jq -r '{bot_app_id: .id}' /dev/shm/app-bot.json
+   shred -u /dev/shm/app-login.json /dev/shm/app-bot.json
+   ```
+   Keep the three secret files in `/dev/shm` until step 5.4. Use the bot `pem` from the conversion for the first
+   KMS import; don't generate a second key on github.com.
+3. **OWNER** On the login App, turn on Device flow and keep user-token expiry on.
+4. **OWNER** Install the bot on `$REPO` only. Note the installation ID
+   (`https://github.com/organizations/shrincsnet/settings/installations/<id>`).
+5. The orchestrator App isn't needed for this deploy (`enable_orchestrator = false`).
 
-## 3. Build the artifacts
+## 3. Pins (by PR), then build the artifacts
 
-### 3.1 Pin Litestream (one time, then commit by PR)
+Three values must be settled by PR **before** packaging. The release must be built from a clean, merged commit
+(a dirty tree gives a `-dirty` version).
+
+### 3.1 Litestream checksum
 
 The packager refuses to build the host release until the Litestream checksum in `infra/host/pins.json` is verified
 (ADR 5011).
@@ -97,21 +113,41 @@ The packager refuses to build the host release until the Litestream checksum in 
 ```sh
 cd /dev/shm
 curl -fsSLO https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-arm64.tar.gz
-# Get the release's published checksums from the official release page and compare:
-sha256sum litestream-v0.3.13-linux-arm64.tar.gz
+sha256sum litestream-v0.3.13-linux-arm64.tar.gz   # compare with the checksums published on the official release page
 cd -
 ```
 
-Check that the asset name, version and URL in `pins.json` match the official release. Put the hex digest in `sha256`
-and record the date and source in `verified`. Open a PR with the change. The owner reviews `infra/**` (CODEOWNERS).
+Check that the asset name, version and URL in `pins.json` match the official release. Put the hex digest in
+`sha256`, and record the date and source in `verified`.
 
-### 3.2 Package
+### 3.2 Sigstore trust roots for the site-deployer
+
+The site-deployer rejects every deploy until `infra/lambdas/site-deployer/trusted-roots.json` holds the trust roots
+(ADR 5050):
 
 ```sh
+gh attestation trusted-root > /dev/shm/trusted-root.jsonl   # one JSON trusted root per line
+jq -s '{roots: .}' /dev/shm/trusted-root.jsonl > infra/lambdas/site-deployer/trusted-roots.json
+```
+
+### 3.3 apt package versions
+
+The pins for `squid`, `sqlite3` and `zstd` (root variables `squid_version`, `sqlite3_version`, `zstd_version`) must be
+the versions currently in `noble-updates`/`noble-security`. The archive keeps only the newest version, and a stale pin
+breaks the proxy, and with it SSM, secrets and the API. On any Ubuntu 24.04 arm64 machine or container, run
+`apt-get update && apt-cache policy squid sqlite3 zstd`, and update the defaults by PR (or set them in the tfvars).
+
+### 3.4 Merge, check out, package
+
+Open one infra PR with 3.1–3.3. **OWNER** reviews and merges it (CODEOWNERS on `infra/**`). Then:
+
+```sh
+git fetch origin && git checkout <merged commit on main>
+git status --porcelain          # must be empty
 bun run package -- --litestream /dev/shm/litestream-v0.3.13-linux-arm64.tar.gz
-ls dist/lambda/            # broker, dispatcher, hygiene, merge-queue, orchestrator, reaper, reconciler,
-                           # result-collector, site-deployer, sweeper, webhook-ingest (.zip) + manifest.json
-cat dist/api-host/manifest.json
+ls dist/lambda/                 # broker, dispatcher, hygiene, merge-queue, orchestrator, reaper, reconciler,
+                                # result-collector, site-deployer, sweeper, webhook-ingest (.zip) + manifest.json
+jq '.functions // . | length' dist/lambda/manifest.json
 VERSION=$(jq -r .version dist/api-host/manifest.json)
 SHA=$(cut -d' ' -f1 dist/api-host/api-host-$VERSION.tar.gz.sha256)
 echo "$VERSION $SHA"
@@ -127,9 +163,14 @@ cd infra/envs/prod
 cp staging.tfvars.example staging.tfvars     # gitignored; never commit it
 ```
 
-Edit `staging.tfvars`: set `alert_email`, `caa_iodef_email`, `api_release_version = "<VERSION>"`,
-`api_release_sha256 = "<SHA>"`, `github_login_client_id`, `bot_app_id` and `bot_installation_id`. Leave
-`vpc_origin_service_sg_id = ""` for now. Check that `site_hostnames = ["staging.shrincs.review"]` and `launch = false`.
+Edit `staging.tfvars`:
+- `account_id` (the default is the current account; use the dedicated member account if there is one), `alert_email`
+  and `caa_iodef_email`;
+- `api_release_version = "<VERSION>"` and `api_release_sha256 = "<SHA>"`;
+- `github_login_client_id`, `bot_app_id` and `bot_installation_id`.
+
+Leave `vpc_origin_service_sg_id = ""` for now. Check that `site_hostnames = ["staging.shrincs.review"]` and
+`launch = false`. Then:
 
 ```sh
 tofu init
@@ -150,15 +191,13 @@ umask 077
 openssl rand -hex 32 | tr -d '\n' > /dev/shm/internal-hmac
 openssl rand -hex 32 | tr -d '\n' > /dev/shm/address-hash-key
 openssl rand -hex 32 | tr -d '\n' > /dev/shm/bot-request-key
-# /dev/shm/github-client-secret  <- login App client_secret (step 2.4), no trailing newline
-# /dev/shm/github-webhook-secret <- bot App webhook_secret (step 2.4), no trailing newline
 S=$(tofu output -json secret_containers)
 for k in internal-hmac address-hash-key bot-request-key github-client-secret github-webhook-secret; do
   aws secretsmanager put-secret-value --secret-id "$(echo "$S" | jq -r --arg k "$k" '.[$k]')" \
     --secret-string "file:///dev/shm/$k"
 done
 shred -u /dev/shm/internal-hmac /dev/shm/address-hash-key /dev/shm/bot-request-key /dev/shm/github-client-secret
-# keep /dev/shm/github-webhook-secret only until step 5.4, then delete it
+# keep /dev/shm/github-webhook-secret and /dev/shm/bot.pem until step 5.4
 ```
 
 ## 5. Phase 1, part B: everything else
@@ -185,24 +224,30 @@ Paste the plan summary into the infra PR. **OWNER** approves. Then:
 tofu apply prod.plan
 ```
 
-The ACM certificate validates through DNS in the existing zone (5–30 minutes). CloudFront takes 10–20 minutes.
+The ACM certificate validates through DNS in the existing zone (5–30 minutes). CloudFront takes 10–20 minutes. Do
+step 5.4 (key import) right after this apply. Until the bot key is imported, the scheduled Lambdas (merge-queue and
+reconciler every 15 minutes, the sweeper hourly, the site-deployer every 5 minutes) fail on every run, and the Lambda
+error alarms go to the alert address. **OWNER** Now confirm the SNS alarm subscription email.
 
 ### 5.2 Allow the CloudFront VPC origin into the API host
 
-AWS creates the `CloudFront-VPCOrigins-Service-SG` group with the VPC origin. Add it to the tfvars and apply again:
+AWS creates the `CloudFront-VPCOrigins-Service-SG` group in the main VPC with the VPC origin. Add it to the tfvars,
+then plan and apply again:
 
 ```sh
-aws ec2 describe-security-groups --filters Name=group-name,Values=CloudFront-VPCOrigins-Service-SG \
+VPC=$(aws ec2 describe-instances --instance-ids "$(tofu output -raw api_host_instance_id)" --query 'Reservations[0].Instances[0].VpcId' --output text)
+aws ec2 describe-security-groups --filters Name=group-name,Values=CloudFront-VPCOrigins-Service-SG Name=vpc-id,Values="$VPC" \
   --query 'SecurityGroups[0].GroupId' --output text
 # put the ID in staging.tfvars: vpc_origin_service_sg_id = "sg-..."
-tofu plan -var-file=staging.tfvars -out prod2.plan   # expect only the ingress rule
-tofu apply prod2.plan
+tofu plan -var-file=staging.tfvars -out prod2.plan   # expect the ingress rule; KMS keys still pending import may show as drift
+tofu apply prod2.plan                                # after OWNER approval
 ```
 
 ### 5.3 API host comes up
 
-The host boots from stock Ubuntu 24.04 arm64. cloud-init installs the pinned packages through the proxy, fetches
-`releases/api-host/<VERSION>.tar.gz`, checks its sha256 and runs `host/install.sh`.
+The host boots from stock Ubuntu 24.04 arm64. cloud-init waits for the egress proxy, installs the pinned packages
+through it, fetches `releases/api-host/<VERSION>.tar.gz`, checks its sha256 and runs `host/install.sh`. If no
+Litestream replica exists yet, `install.sh` creates a new database.
 
 ```sh
 API=$(tofu output -raw api_host_instance_id)
@@ -213,41 +258,34 @@ aws ssm start-session --target "$API"
 #   exit
 ```
 
-If cloud-init ran before the secrets existed, or the API failed to start, run
-`sudo systemctl restart shrincs-api` in the session.
+If `cloud-init status` shows `error` (for example the proxy wasn't ready, or an apt pin was stale): fix the cause
+(step 3.3), then in the session run:
 
-### 5.4 Webhook and keys
+```sh
+sudo apt-get update && sudo apt-get install -y "sqlite3=<pin>" "zstd=<pin>"
+sudo /usr/local/sbin/shrincs-install-release <VERSION> <SHA>
+```
 
-1. Read the webhook URL. It is deliberately not a tofu output, and it never goes into the repo or a public PR:
-   `aws lambda get-function-url-config --function-name shrincs-review-webhook-ingest --query FunctionUrl --output text`.
-2. **OWNER** In the bot App settings: set that URL, set the webhook secret (`/dev/shm/github-webhook-secret`) and
-   activate the webhook. Then `shred -u /dev/shm/github-webhook-secret`.
-3. **OWNER + operator** Import the bot private key into KMS (`tofu output app_key_ids`), following
-   `infra/docs/runbooks/key-rotation.md` steps 2–4. Then `shred -u /dev/shm/*.pem`, and the owner deletes the
-   downloaded file on their machine.
-4. Check that a broker mints a token. Only the token's expiry and permissions are printed, never the token:
+### 5.4 Keys first, then the webhook
+
+1. **OWNER + operator** Import the bot private key (`/dev/shm/bot.pem`, from the manifest conversion) into its KMS
+   key (`tofu output app_key_ids`), following `infra/docs/runbooks/key-rotation.md` steps 3–4. Then
+   `shred -u /dev/shm/bot.pem`. The owner deletes any downloaded copy.
+2. Check that a broker mints a token. Only the token's expiry and permissions are printed, never the token:
    ```sh
    aws lambda invoke --function-name shrincs-review-broker-hygiene --payload '{"action":"token"}' \
      --cli-binary-format raw-in-base64-out /dev/shm/t.json >/dev/null
    jq '{expires_at, permissions}' /dev/shm/t.json; shred -u /dev/shm/t.json
    ```
+3. Read the webhook URL. It is deliberately not a tofu output, and it never goes into the repo or a public PR:
+   `aws lambda get-function-url-config --function-name shrincs-review-webhook-ingest --query FunctionUrl --output text`.
+4. **OWNER** In the bot App settings: set that URL, set the webhook secret (`/dev/shm/github-webhook-secret`) and
+   activate the webhook. Then `shred -u /dev/shm/github-webhook-secret`. Check "Recent deliveries" for a `200` on the
+   ping.
 
 ## 6. Site: build, attest, deploy
 
-### 6.1 Pin the Sigstore trust roots (one time, by PR)
-
-The site-deployer rejects every deploy until `infra/lambdas/site-deployer/trusted-roots.json` holds the trust roots
-(ADR 5050).
-
-```sh
-gh attestation trusted-root > /dev/shm/trusted-root.jsonl   # GitHub's documented command; one JSON root per line
-jq -s '{roots: .}' /dev/shm/trusted-root.jsonl > infra/lambdas/site-deployer/trusted-roots.json
-```
-
-Commit by PR. After merge, re-run `bun run package -- --lambdas-only` and `tofu apply -var-file=staging.tfvars`.
-This updates the deployer zip, because `source_code_hash` changes.
-
-### 6.2 Repository variables (OWNER, repo Settings → Variables → Actions)
+### 6.1 Repository variables (OWNER, repo Settings → Variables → Actions)
 
 | Variable | Value |
 |---|---|
@@ -257,19 +295,20 @@ This updates the deployer zip, because `source_code_hash` changes.
 
 No secrets and no cloud credentials are configured in GitHub (03 §2.3 D).
 
-### 6.3 Publish and deploy
+### 6.2 Publish and deploy
 
-1. **OWNER** Merge the checkpoint to `main` (or run the `site` workflow on `main`). `site.yml` builds with a
-   read-only token, and `site-publish` attests `site.tgz` and updates the `site-current` release.
+1. **OWNER** Push or merge a commit to `main`, or run the `site` workflow (`workflow_dispatch`, `main` only).
+   `site.yml` builds with a read-only token, and `site-publish` attests `site.tgz` and updates the `site-current`
+   release.
 2. The `site-deployer` Lambda runs every 5 minutes, and also when webhook-ingest sees the completed `site` workflow.
    It verifies the attestation (workflow `.github/workflows/site.yml`, `refs/heads/main`, repo `$REPO`), checks that
-   the SHA is ahead, syncs `site/` and invalidates the HTML paths. Watch it with
+   the SHA is ahead (or the same SHA with a new digest), syncs `site/` and invalidates the HTML paths. Watch it with
    `aws logs tail /aws/lambda/shrincs-review-site-deployer --follow`. Expect `site-deployer.deployed`.
 3. Cross-check the attestation independently: `gh release download site-current -R $REPO -p site.tgz -D /dev/shm &&
    gh attestation verify /dev/shm/site.tgz -R $REPO`.
 
-**Fallback (operator only, skips attestation):** if the deployer can't run yet (bot not installed, roots not
-pinned), deploy from your checkout by hand:
+**Fallback (operator only, skips attestation):** if the deployer can't run yet (no Enterprise Cloud attestations
+while private, bot not installed, or roots not pinned), deploy from your checkout of the merged commit by hand:
 
 ```sh
 scripts/site/deploy-manual.sh --bucket "$(cd infra/envs/prod && tofu output -raw site_bucket)" \
@@ -282,7 +321,7 @@ Record in the infra PR that this happened. The next attested `site-current` repl
 ## 7. Verify (phase 1 and phase 2 exit criteria)
 
 ```sh
-bun run smoke -- --base https://staging.shrincs.review --artifacts https://artifacts.shrincs.review
+bun run smoke -- --base https://staging.shrincs.review
 bun run smoke -- phase-exit --phase 1 --base https://staging.shrincs.review
 bun run smoke -- phase-exit --phase 2 --base https://staging.shrincs.review --device-flow
 ```
@@ -301,12 +340,15 @@ infra PR (`infra/evidence/phase-1/`, `phase-2/`). It includes:
 - The apex is unchanged: `dig +short shrincs.review` still returns the four Squarespace addresses, and
   `dig +short www.shrincs.review` returns `ext-sq.squarespace.com.`.
 - Sign-in: the device flow works with a test account (`--device-flow` prints the steps).
-- A test PR from a T0 account gets `shrincs-gate` failed with `no-lease`, and no intake page appears.
+- A test PR from a T0 account gets `shrincs-gate` failed with `no-lease`, and no intake page appears. While the repo
+  is private, only collaborators can open PRs, so use a T0 test account added as a collaborator, or defer this
+  check until after the public flip.
+- `dig CAA staging.shrincs.review` shows only `amazon.com` (the apex has no CAA until launch).
 
 ## 8. Rollback and stop switches
 
-- **Site:** re-run the `site` workflow on an older commit. The deployer refuses non-ancestor SHAs, so the fallback
-  script is the rollback path.
+- **Site:** the deployer refuses older commits by design, so to roll back, run `scripts/site/deploy-manual.sh` from a
+  checkout of the older commit. Then fix forward on `main`.
 - **API host:** `aws ssm send-command` with `sudo /usr/local/sbin/shrincs-install-release <old version> <old sha256>`.
 - **Webhooks:** deactivate the bot App webhook. GitHub keeps the failed deliveries, and the reconciler redelivers them.
 - **Everything:** `infra/docs/runbooks/kill-switches.md`. The apex and `www` were never touched, so DNS needs no rollback.
