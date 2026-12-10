@@ -137,8 +137,78 @@ Goal: ready for first test deployment (staging only) and launch. Next checkpoint
 | 14:35 | `bun run package` builds 11 zips; each loads under node with `handler`. Wrote docs/runbooks/deploy-first-test.md and reconciled launch.md. Gap found and fixed: a replaced API host started with an empty DB → install.sh now runs `litestream restore -if-db-not-exists -if-replica-exists`; launch updates api.env in place. Verified Bun fetch honours HTTPS_PROXY and NO_PROXY. Independent dry-run review of the runbook running. |
 | 14:40–14:48 | Security review + runbook dry-run findings dispatched to all six agents. Lead: rate-limit key from `CloudFront-Viewer-Address` / last XFF hop; one orchestrator credential per run (migration v2); ADR 0011 PROPOSED (HMAC v2). |
 | 14:49–14:51 | Rewrote deploy-first-test steps 2–6 (pins by PR before packaging, per-App tmpfs files, key import before webhook activation, cloud-init recovery) and launch.md (www CNAME, apex MX/CAA pre-check, VPC resolver, republish via dispatch, origin rollback, proxy window). Merged ORCHESTRATOR (strict IDs, Cf escaping), LAMBDA-ADAPTERS (body-hash dedup, ADR 5026), HOST-PACKAGE (direct S3 for Litestream, longer first-boot waits), CI-SITE (signer from PLATFORM_REPO, MIN_SITE_SHA floor, pointer binding). Suite green (680 unit, 142 e2e). Webhook-ingest IAM + rejected-deploy alarm sent to INFRA. |
+| 14:51–14:55 | Merged BACKEND (collector HeadObject cap, Cf stripping, dispatcher NetworkInterfaces, capacity-only on-demand fallback) and INFRA-HCL (boot order, custom SSM policy, KMS Sign only for broker roles, split T1, dedup IAM, rejected-deploy alarm, `api_subnet_az`, apt pin maps). Runbooks aligned to the new variable names. Suite 700 unit + 142 e2e. **ckpt-11** = 6edba9e (fresh clone). All worktrees removed. |
 
 ### Session-2 contracts (lead)
 - Lambda layout: `infra/lambdas/<name>/main.ts` exports `handler` + `REQUIRED_ENV`; `bun run package` zips every such dir to `dist/lambda/<name>.zip` (handler `index.handler`). Shared adapters in `infra/lambdas/lib/` (workspace `@shrincs/lambdas`). Non-lib agents wrote ports + "not wired" main.ts; wiring happens after LAMBDA-ADAPTERS merges.
 - API host release tarball `s3://<artifacts>/releases/api-host/<v>.tar.gz` with `install.sh`; cloud-init writes `/etc/shrincs/api.env` (keys in infra/host/README.md).
 - Hostnames: `site_hostnames` (default staging only), `artifacts_hostname`, `launch` bool (apex/www and apex CAA/MX/DMARC only when true).
+
+## Hand-off (session 2, 2026-12-10)
+
+Latest checkpoint: **ckpt-11** (`build/2026-12-10`). `integration` equals it. Suite: `bun run check` (lint, typecheck,
+tofu fmt/validate for `infra/bootstrap` and `infra/envs/prod`, 700 unit tests, build, 142 e2e). Use `E2E_PORT` to run
+several suites at once.
+
+### What changed in session 2
+- **Owner decisions 1–10 applied.** Every session-1 ADR is ACCEPTED, with owner notes. Supermajority rounds to two
+  decimals (ADR 0008, 1002). One internal-HMAC implementation (`checker/src/internal-hmac.ts`, delivery IDs
+  `^[A-Za-z0-9-]{1,100}$`, cross-check test, ADR 4002). Job quota is 5 per identity per UTC day (4005). The slug is
+  `shrincsnet/shrincs.review`, and the protocol is v0.2.0 (templates regenerated, README hash). `@Rob1Ham` is the sole
+  CODEOWNER (ADR 0010). The infrastructure decisions are in ADR 0009 and 5001–5004.
+- **Infrastructure:** `infra/bootstrap` + `infra/envs/prod`, with one environment and hostname variables (`site_hostnames`,
+  `launch`, `enable_runner_fleet`, `enable_orchestrator`, `enable_prelaunch_brokers`, `enable_github`). The API host is
+  private behind a CloudFront VPC origin, with ACM only. Egress goes through the squid proxy with per-source
+  allow-lists. Policy tests are in `infra/tests/policy`.
+- **API host:** stock Ubuntu 24.04 arm64 + cloud-init, then `shrincs-install-release`. The release tarball comes from
+  `bun run package`. systemd units, Litestream replication, automatic restore on an empty disk, snapshot/export timers.
+- **Lambdas (11):** broker, webhook-ingest (body-hash dedup, ADR 5026), hygiene, merge-queue, reconciler, dispatcher,
+  result-collector, reaper, sweeper, orchestrator (hard budget guard, Bedrock-only, dry-run by default) and
+  site-deployer (verifies the attestation). They share the adapters and fakes in `infra/lambdas/lib`.
+  `lambda-env.test.ts` checks every `REQUIRED_ENV` against the HCL.
+- **CI:** `.github/workflows/ci.yml` (pull_request, merge_group, push to main/build/**) and `site.yml` (build →
+  attest → `site-current` release). Actions are pinned to the seven given SHAs, and `scripts/test/workflows.test.ts`
+  refuses any other. No cloud credentials.
+- **GitHub Apps:** the manifests and their README are in `.github/apps/`.
+- **Runbooks:** `docs/runbooks/deploy-first-test.md` (staging only), `docs/runbooks/launch.md` (apex/www + public
+  flip), and `infra/docs/runbooks/{restore,cutover,key-rotation,kill-switches}.md`.
+- **Smoke checks:** `bun run smoke` (+ `phase-exit --phase 1|2`).
+
+### How to deploy
+The operator follows `docs/runbooks/deploy-first-test.md` from a fresh clone at the latest `ckpt-*` tag, on the admin
+machine, with no agent attached. In order:
+1. Bootstrap.
+2. Register the GitHub Apps.
+3. A single pin PR (Litestream sha256, Sigstore trust roots, apt versions), then package from the merged commit.
+4. Targeted apply for the buckets and secret containers, then fill them from tmpfs.
+5. The full plan and apply, the VPC origin security group, KMS key import, and activating the webhook.
+6. The site (attested, or the manual fallback).
+7. `bun run smoke`.
+
+Launch: `docs/runbooks/launch.md`.
+
+### Open PROPOSED ADRs (owner review)
+0011 (HMAC v2: per-caller keys plus method/path binding), 5001–5004, 5010–5014, 5020–5026, 5030–5037, 5040–5043,
+5050–5052.
+
+### Known gaps
+- **The operator must verify these before the first plan:**
+  - the Litestream sha256 (`infra/host/pins.json`; the packager refuses until it is set);
+  - `site-deployer/trusted-roots.json` (empty, so every deploy is rejected);
+  - the apt pins (`api_apt_packages`, `proxy_apt_packages`);
+  - the state-bucket name / account ID in `backend.tf`;
+  - Bedrock model ARNs and prices (orchestrator policy).
+- **IAM:** `${ec2:InstanceId}` in the runner-io policy is UNVERIFIED. A launch refused for lack of
+  `spot-instances-request/*` permission fails loudly instead of falling back.
+- **Site-deployer:** the uploader check expects `github-actions[bot]`; confirm the login on the first real release.
+  Attestations on a private repo need GitHub Enterprise Cloud; otherwise use `scripts/site/deploy-manual.sh` until the
+  public flip. A stale `site-current` pointer stops deploys until a newer one is published.
+- **Lambda runtime:** undici needs Node ≥ 22.19 and zstd ≥ 22.15. Check the nodejs22.x minor version at deploy time.
+- **Site build:** the API snapshot fetched at build time (`API_SNAPSHOT_URL`) has no integrity check.
+- **Discussions:** the GraphQL path is not wired. Hygiene creates no Discussions (ADR 5025), and the orchestrator
+  refuses Discussion labels.
+- **HMAC v1** signs `ts.delivery.body` only (no method/path binding), with one shared key. Hardening is ADR 0011.
+- **Webhook-ingest:** if a route succeeds but its marker write fails, that route runs again, so consumers dedup on
+  `delivery`.
+- **Not run here (operator/owner):** `tofu plan`/`apply`, App creation, DNS, secret upload, protocol signing, the public flip.
+
