@@ -3,8 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
 import { FakeInvoker, MemoryObjectStore, MemoryQueue, StaticSecrets, fakeFetch, jsonResponse } from "../lib/fakes.ts";
-import { signGithub, sideRoutesFor, toApiEvent } from "../webhook-ingest/core.ts";
-import { configFromEnv, makeWebhookHandler, REQUIRED_ENV } from "../webhook-ingest/main.ts";
+import { bodyHash, signGithub, sideRoutesFor, toApiEvent } from "../webhook-ingest/core.ts";
+import { configFromEnv, makeWebhookHandler, parseBotSenderIds, REQUIRED_ENV } from "../webhook-ingest/main.ts";
 
 const WEBHOOK = "whsec-test";
 const HMAC = "internal-hmac-test";
@@ -96,12 +96,14 @@ describe("webhook-ingest main", () => {
     expect(w.secrets.calls).toBe(0);
   });
 
-  it("removes the audit marker and returns 502 when fan-out fails, so a redelivery is processed", async () => {
+  it("keeps the write-once audit copy and returns 502 when fan-out fails; no completion marker is written", async () => {
     const down = world(503);
     const e = event("push", { ref: "refs/heads/main", before: "a", after: "b", repository }, "d-retry");
     const r = await down.h(e);
     expect(r.statusCode).toBe(502);
-    expect(down.store.objects.has("audit-bucket/audit/d-retry")).toBe(false);
+    expect(down.store.objects.has("audit-bucket/audit/d-retry")).toBe(true);
+    expect([...down.store.objects.keys()].some((k) => k.endsWith("/done"))).toBe(false);
+    expect([...down.store.objects.keys()].some((k) => k.endsWith("/lock"))).toBe(false);
     expect(down.f.requests.length).toBe(3); // idempotent call, two retries
   });
 
@@ -134,5 +136,121 @@ describe("webhook-ingest main", () => {
     expect(sideRoutesFor("discussion", "created", {}, cfg)).toEqual(["orchestrator"]);
     expect(sideRoutesFor("push", null, {}, cfg)).toEqual([]);
     expect(toApiEvent({ kind: "pull_request.opened", delivery: "d", repo: null, sender: { id: null, login: null } })).toBeNull();
+  });
+});
+
+// ---- security review fixes (ADR 5026)
+describe("webhook-ingest dedup and replay protection", () => {
+  const push = { ref: "refs/heads/main", before: "a".repeat(40), after: "b".repeat(40), repository, sender: { id: 1, login: "maint" } };
+
+  function flakyWorld(opts: { apiAlwaysDuplicate?: boolean; botIds?: string } = {}) {
+    const apiCalls: string[] = [];
+    let applied = new Set<string>();
+    const f = fakeFetch((r) => {
+      if (r.url.pathname !== "/internal/events") return undefined;
+      const v = verifyInternal(HMAC, { timestamp: r.headers["x-shrincs-timestamp"], delivery: r.headers["x-shrincs-delivery"], signature: r.headers["x-shrincs-signature-256"] }, r.body, NOW);
+      if (!v.ok) return jsonResponse({ error: "unauthenticated" }, 401);
+      apiCalls.push(v.delivery);
+      // The real API: a second use of a delivery ID is 409 duplicate-delivery.
+      if (applied.has(v.delivery) || opts.apiAlwaysDuplicate) return jsonResponse({ error: "idempotency-conflict", reason: "duplicate-delivery" }, 409);
+      applied.add(v.delivery);
+      return jsonResponse({ delivery: v.delivery, result: {} });
+    });
+    const store = new MemoryObjectStore();
+    const deletes: string[] = [];
+    const del = store.delete.bind(store);
+    store.delete = async (b: string, k: string) => {
+      deletes.push(k);
+      return del(b, k);
+    };
+    const queue = new MemoryQueue();
+    let failJobs = 0;
+    const send = queue.send.bind(queue);
+    queue.send = async (url: string, body: string) => {
+      if (url === env.JOB_QUEUE_URL && failJobs > 0) {
+        failJobs--;
+        throw new Error("SQS unavailable");
+      }
+      return send(url, body);
+    };
+    let now = NOW.getTime();
+    const invoker = new FakeInvoker();
+    const quietLog = { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } };
+    const h = makeWebhookHandler(configFromEnv({ ...env, BOT_SENDER_IDS: opts.botIds }), {
+      secrets: new StaticSecrets({ "arn:webhook": WEBHOOK, "arn:hmac": HMAC }), store, queue, invoker, fetch: f, sleep: async () => {}, now: () => new Date(now), logger: quietLog,
+    });
+    return { h, store, queue, invoker, apiCalls, deletes, failNextJobs: (n: number) => (failJobs = n), advance: (ms: number) => (now += ms), resetApi: () => (applied = new Set()) };
+  }
+
+  it("(a) partial failure: api succeeded, jobs failed → 502; the byte-identical redelivery re-runs only jobs, then is a duplicate", async () => {
+    const w = flakyWorld();
+    const e = event("push", push, "aaaaaaaa-0000-0000-0000-000000000001");
+    w.failNextJobs(1);
+    expect((await w.h(e)).statusCode).toBe(502);
+    expect(w.apiCalls).toEqual(["aaaaaaaa-0000-0000-0000-000000000001"]);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(0);
+    const again = await w.h(e);
+    expect(again.statusCode).toBe(202);
+    expect(w.apiCalls).toHaveLength(1); // api route already complete: not re-sent
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+    expect(JSON.parse((await w.h(e)).body).outcome).toBe("duplicate");
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+  });
+
+  it("(a) a 409 duplicate-delivery for a caller-supplied delivery ID is success, not a failure loop", async () => {
+    const w = flakyWorld({ apiAlwaysDuplicate: true });
+    const r = await w.h(event("push", push, "aaaaaaaa-0000-0000-0000-000000000002"));
+    expect(r.statusCode).toBe(202);
+    expect(w.apiCalls).toHaveLength(1);
+  });
+
+  it("(a) a Lambda timeout leaves a lock that expires; a live lock answers 409 in-progress", async () => {
+    const w = flakyWorld();
+    const e = event("push", push, "aaaaaaaa-0000-0000-0000-000000000003");
+    const lock = `dedup/${bodyHash(e.body)}/lock`;
+    await w.store.put("audit-bucket", lock, JSON.stringify({ at: NOW.getTime() }));
+    const busy = await w.h(e);
+    expect(busy.statusCode).toBe(409);
+    expect(JSON.parse(busy.body).outcome).toBe("in-progress");
+    expect(w.apiCalls).toEqual([]);
+    w.advance(121_000);
+    expect((await w.h(e)).statusCode).toBe(202);
+    expect(w.apiCalls).toHaveLength(1);
+    expect(w.store.objects.has(`audit-bucket/${lock}`)).toBe(false);
+  });
+
+  it("(b) a captured body replayed with a fresh GUID is a duplicate (dedup on sha256(body))", async () => {
+    const w = flakyWorld();
+    expect((await w.h(event("push", push, "aaaaaaaa-0000-0000-0000-000000000004"))).statusCode).toBe(202);
+    w.resetApi();
+    const replay = await w.h(event("push", push, "bbbbbbbb-0000-0000-0000-000000000005"));
+    expect(JSON.parse(replay.body).outcome).toBe("duplicate");
+    expect(w.apiCalls).toHaveLength(1);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+  });
+
+  it("(c) dedup markers live under dedup/; audit/ is write-once and never deleted", async () => {
+    const w = flakyWorld();
+    const e = event("push", push, "aaaaaaaa-0000-0000-0000-000000000006");
+    w.failNextJobs(1);
+    await w.h(e);
+    await w.h(e);
+    const h = bodyHash(e.body);
+    const keys = [...w.store.objects.keys()].map((k) => k.replace("audit-bucket/", "")).sort();
+    expect(keys).toEqual([`audit/aaaaaaaa-0000-0000-0000-000000000006`, `dedup/${h}/done`, `dedup/${h}/route/api`, `dedup/${h}/route/jobs`]);
+    expect(w.deletes.length).toBeGreaterThan(0);
+    expect(w.deletes.every((k) => k.startsWith("dedup/"))).toBe(true);
+  });
+
+  it("(d) the label-loop filter matches numeric sender.id from BOT_SENDER_IDS, falling back to logins when unset", async () => {
+    const labeled = (sender: { id: number; login: string }) => ({ ...pr("labeled"), sender });
+    const withIds = flakyWorld({ botIds: "111, 222" });
+    expect(JSON.parse((await withIds.h(event("pull_request", labeled({ id: 222, login: "renamed-bot[bot]" }), "c-1"))).body).outcome).toBe("ignored-bot-label");
+    // An impostor using the bot's login but another id is not dropped when IDs are configured.
+    expect(JSON.parse((await withIds.h(event("pull_request", labeled({ id: 999, login: "shrincs-review-bot[bot]" }), "c-2"))).body).outcome).toBe("accepted");
+    const noIds = flakyWorld();
+    expect(JSON.parse((await noIds.h(event("pull_request", labeled({ id: 999, login: "shrincs-review-bot[bot]" }), "c-3"))).body).outcome).toBe("ignored-bot-label");
+    expect(parseBotSenderIds(undefined)).toBeUndefined();
+    expect(() => parseBotSenderIds("12,abc")).toThrow(/numeric/);
   });
 });

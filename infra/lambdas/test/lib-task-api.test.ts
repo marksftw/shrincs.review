@@ -80,6 +80,16 @@ describe("TaskApiClient", () => {
   });
 });
 
+describe("TaskApiClient duplicate-delivery (security review)", () => {
+  it("treats a first-attempt 409 duplicate-delivery as success only when the caller supplied the delivery ID", async () => {
+    const { api, f } = client(() => jsonResponse({ error: "idempotency-conflict", reason: "duplicate-delivery" }, 409));
+    expect(await api.postEvent({ type: "push", ref: "refs/heads/main" }, "gh-redelivered")).toEqual({ duplicate: true, result: undefined });
+    expect(f.requests.length).toBe(1);
+    // A random delivery colliding on the first attempt is not something we sent before: an error.
+    await expect(api.postEvent({ type: "push", ref: "refs/heads/main" })).rejects.toBeInstanceOf(TaskApiError);
+  });
+});
+
 describe("env and logger", () => {
   it("lists every missing variable and shape-checks repos and the API origin", () => {
     expect(readEnv(["A", "B"], ["C"], { A: "1", B: "2" })).toEqual({ A: "1", B: "2" });
