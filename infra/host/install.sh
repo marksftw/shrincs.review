@@ -131,10 +131,15 @@ if [ "${SHRINCS_SKIP_SYSTEMCTL:-0}" != 1 ]; then
   systemctl daemon-reload
   systemctl enable litestream.service shrincs-api.service shrincs-snapshot.timer shrincs-export.timer
   if [ "$START" = 1 ]; then
-    systemctl restart litestream.service shrincs-api.service
+    # Timers and Litestream first, independently of the API: a failed first API start (egress proxy not ready,
+    # fetch-secrets giving up) must not leave the 15-minute snapshot/export timers unstarted (ADR 5070).
+    systemctl restart litestream.service || log "WARNING: litestream.service failed to start; systemd retries (Restart=always)"
     systemctl start shrincs-snapshot.timer shrincs-export.timer
+    # A failed start is not fatal here: Restart=always with no start limit keeps retrying, and the healthz wait
+    # below is the real check.
+    systemctl restart shrincs-api.service || log "WARNING: shrincs-api.service first start failed; systemd retries it (Restart=always), waiting for healthz"
     # First boot can be slow (proxy still starting, secrets fetch backing off): wait up to SHRINCS_HEALTHZ_TIMEOUT s.
-    HEALTHZ_TIMEOUT="${SHRINCS_HEALTHZ_TIMEOUT:-180}"
+    HEALTHZ_TIMEOUT="${SHRINCS_HEALTHZ_TIMEOUT:-300}"
     [[ "$HEALTHZ_TIMEOUT" =~ ^[0-9]{1,4}$ ]] || die "SHRINCS_HEALTHZ_TIMEOUT must be a number of seconds"
     healthy=0
     for _ in $(seq 1 "$HEALTHZ_TIMEOUT"); do

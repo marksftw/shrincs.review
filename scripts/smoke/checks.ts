@@ -82,7 +82,28 @@ export async function staticChecks(o: SmokeOptions, get = getter(o)): Promise<Ch
     const cookie = res.headers.get("set-cookie");
     out.push(cookie ? fail(`no cookies ${path}`, "static page sets a cookie") : pass(`no cookies ${path}`, "none"));
   }
+  out.push(await notFoundCheck(get));
   return out;
+}
+
+/** An unknown site path. Must be the site's HTML 404 page, never S3's 403 AccessDenied XML (ADR 5072). */
+export const UNKNOWN_SITE_PATH = "/nope-404";
+
+/** Problem with an unknown-path response, or null when it is the site's 404 page with status 404. */
+export function notFoundProblem(status: number, contentType: string, body: string): string | null {
+  if (/<Error>\s*<Code>/.test(body) || /AccessDenied|NoSuchKey/.test(body)) return `status ${status} with the S3 error XML (no site 404 page)`;
+  if (status !== 404) return `status ${status} (want 404)`;
+  if (!contentType.toLowerCase().includes("text/html")) return `content-type ${JSON.stringify(contentType)} (want text/html)`;
+  if (!/<html|<!doctype html/i.test(body)) return "body is not an HTML page";
+  return null;
+}
+
+async function notFoundCheck(get: Get): Promise<CheckResult> {
+  const name = `GET ${UNKNOWN_SITE_PATH}`;
+  const r = await get(UNKNOWN_SITE_PATH);
+  if ("error" in r) return fail(name, r.error);
+  const problem = notFoundProblem(r.res.status, r.res.headers.get("content-type") ?? "", r.body);
+  return problem ? fail(name, problem) : pass(name, "404 with the site's HTML 404 page");
 }
 
 export async function apiChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
@@ -151,6 +172,7 @@ export const PHASE_MANUAL: Record<1 | 2, ManualItem[]> = {
     { criterion: "Staging certificate is from ACM", evidence: "openssl s_client -connect staging.shrincs.review:443 -servername staging.shrincs.review </dev/null | openssl x509 -noout -issuer -dates   # issuer must be Amazon" },
     { criterion: "CAA allows only amazon.com on the staging name (the apex stays unmanaged until launch)", evidence: "dig +short CAA staging.shrincs.review   # expect only: 0 issue \"amazon.com\" (plus iodef if set)" },
     { criterion: "API host has no public IP and no port 22; reached only via the CloudFront VPC origin", evidence: "aws ec2 describe-instances --filters Name=tag:shrincs:role,Values=web --query 'Reservations[].Instances[].[InstanceId,PublicIpAddress,SecurityGroups]'  &&  aws ec2 describe-security-group-rules --filters Name=group-id,Values=<web sg>" },
+    { criterion: "No sshd listening on the API host or the egress proxy (ssh.socket + ssh.service masked)", evidence: "aws ssm send-command --document-name AWS-RunShellScript --targets Key=tag:shrincs:role,Values=web,proxy --parameters 'commands=[\"sudo /usr/local/sbin/shrincs-check-no-ssh\",\"ss -ltn\"]'   # then aws ssm list-command-invocations --details: every host PASS, no :22 in ss -ltn" },
     { criterion: "SSM works", evidence: "aws ssm start-session --target <api host instance id>   # then: systemctl status shrincs-api litestream shrincs-snapshot.timer shrincs-export.timer" },
     { criterion: "Host role denied ec2:*, sqs:*, kms:*", evidence: "aws iam simulate-principal-policy --policy-source-arn <web role arn> --action-names ec2:RunInstances ec2:DescribeInstances sqs:SendMessage kms:Decrypt kms:CreateGrant --query 'EvaluationResults[].[EvalActionName,EvalDecision]'   # all implicitDeny/explicitDeny" },
     { criterion: "Litestream restore tested", evidence: "(on host via SSM) sudo -u shrincs /opt/shrincs/current/bin/litestream restore -config /etc/shrincs/litestream.yml -o /tmp/restore.sqlite /var/lib/shrincs/api.sqlite && sqlite3 /tmp/restore.sqlite 'PRAGMA integrity_check; SELECT COUNT(*) FROM audit;'" },

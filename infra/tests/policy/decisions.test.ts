@@ -262,7 +262,12 @@ describe("Lambdas (shared contract)", () => {
     expect(fns.length).toBeGreaterThanOrEqual(5);
     for (const b of fns) {
       expect(b.body, b.name).toMatch(/runtime\s*=\s*"nodejs22\.x"/);
-      expect(b.body, b.name).toMatch(/architectures\s*=\s*\["arm64"\]/);
+      // Lambda@Edge (ADR 5072) runs on x86_64 only, with no environment block.
+      if (b.name === "edge_not_found") {
+        expect(b.body).toMatch(/architectures\s*=\s*\["x86_64"\]/);
+        expect(b.body).toMatch(/publish\s*=\s*true/);
+        expect(b.body).not.toMatch(/environment\s*\{/);
+      } else expect(b.body, b.name).toMatch(/architectures\s*=\s*\["arm64"\]/);
       expect(b.body, b.name).toMatch(/handler\s*=\s*"index\.handler"/);
       expect(b.body, b.name).toMatch(/source_code_hash\s*=\s*fileexists\(/);
       expect(b.body, b.name).not.toMatch(/AWS_REGION\s*=/); // reserved: Lambda sets it
@@ -365,7 +370,7 @@ describe("review fixes (boot order, least privilege)", () => {
     for (const d of ["terraform_data.boot_dependencies", "api_to_proxy", "api_to_s3", "api_dns"]) expect(api).toContain(d);
     expect(code("envs/prod/main.tf")).toMatch(/boot_dependencies\s*=\s*\[module\.egress_proxy\.instance_id, module\.network\.main_s3_endpoint_id, module\.network\.api_route_table_association_id\]/);
     const ci = read(join(INFRA, "modules/web-host/cloud-init.yaml.tftpl"));
-    expect(ci).toMatch(/bootcmd:[\s\S]*seq 120[\s\S]*-x \$\{proxy_url\}/);
+    expect(ci).toMatch(/bootcmd:[\s\S]*shrincs-wait-egress", "--proxy", proxy_url\], egress_targets\)/);
     expect(api).toMatch(/precondition \{[\s\S]*github_login_client_id/);
   });
   it("no AmazonSSMManagedInstanceCore and no Parameter Store reads on the hosts", () => {
