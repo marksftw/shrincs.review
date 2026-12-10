@@ -44,7 +44,11 @@ export function createApp(deps: Deps): App {
 
   const nowMs = () => ctx.now().getTime();
   const addrKey = (c: Context<Env>): string => {
-    const raw = (c.req.header("x-forwarded-for") ?? "").split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
+    // CloudFront sets CloudFront-Viewer-Address (`<ip>:<port>`) from the real connection; viewers can't forge it.
+    // Without it, take the LAST X-Forwarded-For hop (the one CloudFront appended); the first one is viewer-controlled.
+    const cva = c.req.header("cloudfront-viewer-address");
+    const xff = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    const raw = (cva ? cva.replace(/:\d+$/, "") : "") || xff[xff.length - 1] || "unknown";
     return hmacHex(ctx.secrets.addressHashKey, raw).slice(0, 32); // keyed hash only (REQ-1318)
   };
 
@@ -348,6 +352,12 @@ export function createApp(deps: Deps): App {
     const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
     const body = JSON.parse(raw || "{}") as { run_id?: string };
     if (typeof body.run_id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(body.run_id)) throw new ApiError("invalid-input", "run_id");
+    // One credential per run (01 §6.1 "issued per run"), and at most 60 runs per rolling 24 h (03 §2.3 C: ≤48 passes/day).
+    const since = iso(new Date(ctx.now().getTime() - 24 * 60 * MIN));
+    const recent = get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM orchestrator_credentials WHERE at > ?", since)?.n ?? 0;
+    if (recent >= 60) throw new ApiError("rate-limited", "orchestrator-credentials-per-day", 3600);
+    const ins = run(ctx.db, "INSERT OR IGNORE INTO orchestrator_credentials (run_id, at) VALUES (?, ?)", body.run_id, iso(ctx.now()));
+    if (Number(ins.changes) === 0) throw new ApiError("idempotency-conflict", "credential-already-issued-for-run", undefined, 409);
     const t = createSession(ctx, 0, "orchestrator", "run", { runId: body.run_id, ttlMs: ctx.config.orchestratorRunMinutes * MIN });
     return c.json({ delivery, access_token: t.access_token, expires_at: t.access_expires_at, session_id: t.session_id });
   });
