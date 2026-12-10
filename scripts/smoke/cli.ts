@@ -62,18 +62,24 @@ export interface Report {
   failed: number;
   results: CheckResult[];
   manual: ManualItem[];
+  /** Things the run could not check, e.g. --artifacts without --log-path. */
+  notes: string[];
 }
 
 export async function runSmoke(a: SmokeArgs, f?: typeof fetch): Promise<Report> {
   const opts = { base: a.base, artifacts: a.artifacts, logPath: a.logPath, fetch: f, timeoutMs: a.timeoutMs };
   const results = a.mode === "phase-exit" ? await phaseChecks(a.phase as 1 | 2, { ...opts, allowHttp: a.allowHttp, deviceFlow: a.deviceFlow }) : await smoke(opts);
   const failed = results.filter((r) => !r.ok).length;
-  return { mode: a.mode, base: a.base, phase: a.phase, ok: failed === 0, passed: results.length - failed, failed, results, manual: a.mode === "phase-exit" ? PHASE_MANUAL[a.phase as 1 | 2] : [] };
+  const notes: string[] = [];
+  if (a.artifacts && !a.logPath) notes.push(`--artifacts ${a.artifacts} given without --log-path: the artifacts host was NOT checked (pass --log-path /logs/<job>/<file> of an existing log)`);
+  if (a.logPath && !a.artifacts) notes.push("--log-path given without --artifacts: the artifacts host was NOT checked");
+  return { mode: a.mode, base: a.base, phase: a.phase, ok: failed === 0, passed: results.length - failed, failed, results, manual: a.mode === "phase-exit" ? PHASE_MANUAL[a.phase as 1 | 2] : [], notes };
 }
 
 export function renderHuman(r: Report): string {
   const lines = [`${r.mode === "phase-exit" ? `Phase ${r.phase} exit` : "Smoke"} against ${r.base}`];
   for (const c of r.results) lines.push(`  ${c.ok ? "PASS" : "FAIL"}  ${c.name} — ${c.detail}`);
+  for (const n of r.notes) lines.push(`  NOTE  ${n}`);
   lines.push(`${r.passed} passed, ${r.failed} failed: ${r.ok ? "OK" : "FAILED"}`);
   if (r.manual.length) {
     lines.push("", "Evidence the operator must capture by hand (paste the output under infra/ per 03 §5):");

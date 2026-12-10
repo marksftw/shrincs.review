@@ -6,6 +6,8 @@ Description=shrincs.review Task API
 Documentation=file:///opt/shrincs/current/host/README.md
 Wants=network-online.target litestream.service
 After=network-online.target litestream.service
+# Keep retrying while dependencies (egress proxy, IMDS) come up.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -28,7 +30,8 @@ ExecStart=/opt/shrincs/current/bin/bun /opt/shrincs/current/app/server.js
 ExecStopPost=/bin/rm -f /run/shrincs/api-secrets.env
 Restart=always
 RestartSec=5
-TimeoutStartSec=90
+# fetch-secrets retries with backoff for up to ~2 minutes on first boot.
+TimeoutStartSec=300
 MemoryMax=2G
 TasksMax=512
 LimitNOFILE=65536

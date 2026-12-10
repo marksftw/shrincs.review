@@ -19,8 +19,8 @@ export interface LambdaArtifact {
   sha256: string;
   /** base64(sha256(zip)): the value OpenTofu's `source_code_hash` expects. */
   base64_sha256: string;
-  /** `REQUIRED_ENV` exported by main.ts, or null when it could not be read. */
-  required_env: string[] | null;
+  /** `REQUIRED_ENV` exported by main.ts (the build fails when it cannot be read). */
+  required_env: string[];
 }
 
 export interface LambdaManifest {
@@ -36,16 +36,19 @@ export function findLambdas(lambdasDir: string): string[] {
     .sort();
 }
 
-/** Import the bundle under node with an empty environment and read REQUIRED_ENV; null on any failure. */
-function readRequiredEnv(bundle: string): string[] | null {
-  const code = `import(${JSON.stringify(bundle)}).then((m) => { const r = m.REQUIRED_ENV; process.stdout.write(JSON.stringify(Array.isArray(r) ? r : null)); }, () => process.stdout.write("null"));`;
-  const r = spawnSync("node", ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 15_000, env: { PATH: process.env.PATH ?? "" } });
-  try {
-    const v = JSON.parse(r.stdout || "null") as unknown;
-    return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : null;
-  } catch {
-    return null;
-  }
+/**
+ * Import the bundle with Bun (always present: it runs this packager) under an empty environment and read
+ * REQUIRED_ENV. Fails loudly: a lambda that cannot be imported or lacks REQUIRED_ENV stops the build.
+ */
+export function readRequiredEnv(bundle: string, name = bundle): string[] {
+  const code = `const m = await import(${JSON.stringify(bundle)}); const r = m.REQUIRED_ENV;
+if (!Array.isArray(r) || !r.every((x) => typeof x === "string")) { console.error("REQUIRED_ENV missing or not a string array"); process.exit(3); }
+process.stdout.write(JSON.stringify(r));`;
+  const bun = process.execPath.endsWith("bun") ? process.execPath : "bun";
+  const r = spawnSync(bun, ["-e", code], { encoding: "utf8", timeout: 30_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "/tmp" } });
+  if (r.error) throw new Error(`lambda ${name}: cannot run ${bun} to read REQUIRED_ENV: ${r.error.message}`);
+  if (r.status !== 0) throw new Error(`lambda ${name}: reading REQUIRED_ENV failed (exit ${r.status}): ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+  return JSON.parse(r.stdout) as string[];
 }
 
 export function packageLambdas(opts: { repoRoot: string; lambdasDir: string; outDir: string; version: string; external?: string[]; log?: (s: string) => void }): LambdaManifest {
@@ -71,7 +74,7 @@ export function packageLambdas(opts: { repoRoot: string; lambdasDir: string; out
         bytes: zip.length,
         sha256: sha256Hex(zip),
         base64_sha256: sha256B64(zip),
-        required_env: readRequiredEnv(bundle),
+        required_env: readRequiredEnv(bundle, name),
       };
       functions.push(a);
       log(`lambda ${name}.zip  sha256=${a.sha256}  base64sha256=${a.base64_sha256}  bytes=${a.bytes}`);

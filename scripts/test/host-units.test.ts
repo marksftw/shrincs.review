@@ -68,6 +68,16 @@ describe("systemd units", () => {
     expect(t).not.toMatch(/AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY/);
   });
 
+  it("Litestream uses the regional S3 endpoint (never the proxy); install waits long enough on first boot", () => {
+    expect(units["litestream.service"]!.unit.Service!.Environment).toContain("AWS_S3_US_EAST_1_REGIONAL_ENDPOINT=regional");
+    const install = readFileSync(join(hostDir, "install.sh"), "utf8");
+    expect(install).toMatch(/env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy\s*\\\s*\n\s*AWS_REGION="\$\{CFG\[AWS_REGION\]\}" AWS_S3_US_EAST_1_REGIONAL_ENDPOINT=regional NO_PROXY=/);
+    expect(install).toContain('HEALTHZ_TIMEOUT="${SHRINCS_HEALTHZ_TIMEOUT:-180}"');
+    const api = units["shrincs-api.service"]!.unit;
+    expect(Number(api.Service!.TimeoutStartSec?.[0])).toBeGreaterThanOrEqual(240);
+    expect(api.Unit!.StartLimitIntervalSec).toEqual(["0"]);
+  });
+
   it("timers run every 15 minutes and are persistent", () => {
     for (const n of ["shrincs-snapshot.timer", "shrincs-export.timer"]) {
       const t = units[n]!.unit.Timer!;

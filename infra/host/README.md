@@ -39,7 +39,7 @@ directory without `src/`), `release.json`, `SHA256SUMS`.
 `install.sh` is idempotent. It verifies `SHA256SUMS`, validates `/etc/shrincs/api.env`, creates the system user
 `shrincs` and `/var/lib/shrincs` (0750; SQLite in WAL mode, `export/`, `tmp/`), copies the release to
 `/opt/shrincs/releases/<version>`, renders `/etc/shrincs/litestream.yml`, installs and enables the units, switches
-`/opt/shrincs/current` atomically, restarts, waits for `http://127.0.0.1:$API_PORT/healthz`, and keeps the three
+`/opt/shrincs/current` atomically, restarts, waits up to `SHRINCS_HEALTHZ_TIMEOUT` (default 180) seconds for `http://127.0.0.1:$API_PORT/healthz`, and keeps the three
 newest previous releases. Roll back by re-running an older release's `install.sh`.
 
 | Unit | What |
@@ -67,14 +67,15 @@ Plain `KEY=VALUE` lines, no quotes, no secret values (install.sh refuses the fou
 | `PLATFORM_REPO` | yes | `shrincsnet/shrincs.review` |
 | `AWS_REGION` | yes | e.g. `us-east-1` |
 | `HTTPS_PROXY` | yes | Egress proxy, `http://<proxy private IP>:<port>` |
-| `NO_PROXY` | yes | Must contain `169.254.169.254` and `.s3.<region>.amazonaws.com` (+ `s3.<region>.amazonaws.com`, `localhost`, `127.0.0.1`) |
+| `NO_PROXY` | yes | Must contain `169.254.169.254` and `.s3.<region>.amazonaws.com` (+ `s3.<region>.amazonaws.com`, `s3.amazonaws.com`, `.s3.amazonaws.com`, `localhost`, `127.0.0.1`) so S3 never goes through the proxy |
+| `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` | no | If set, must be `regional`; litestream.service and the install-time restore set it anyway so Litestream uses the regional S3 endpoint (gateway endpoint), not the global one |
 | `BACKUP_BUCKET` | yes | Backups bucket name (Litestream WAL + snapshots) |
 | `SITE_BUCKET` | yes | Site bucket name (data export under `data/`) |
 | `SECRET_ARNS` | yes | `NAME=arn,NAME=arn,...`; must cover `GITHUB_CLIENT_SECRET`, `INTERNAL_HMAC_KEY`, `ADDRESS_HASH_KEY`, `BOT_REQUEST_KEY`; may add `GITHUB_APP_READ_TOKEN`. Each secret's `SecretString` is the bare value (charset `[A-Za-z0-9+/=._~:@-]`) |
 | `DB_PATH` | yes | `/var/lib/shrincs/api.sqlite` (must be `/var/lib/shrincs/<name>.sqlite`) |
 | `GITHUB_CLIENT_ID` | yes | `shrincs-review-login` client ID (not secret) |
 | `CONTENT_ROOT` | no | Default `/opt/shrincs/current/content` (the content snapshot in the release) |
-| `PROTOCOL_VERSION`, `MINISIGN_PUBKEY`, `JOB_QUOTA_PER_DAY` (5), `SNAPSHOT_LOCK_DAYS` (30) | no | Overrides |
+| `PROTOCOL_VERSION`, `MINISIGN_PUBKEY`, `JOB_QUOTA_PER_DAY` (5), `SNAPSHOT_LOCK_DAYS` (30), `SECRETS_FETCH_ATTEMPTS` (8; backoff 2, 4, 8, 16, 30 s ...) | no | Overrides |
 
 ## IAM and network the host role needs (for the HCL owner)
 
