@@ -24,14 +24,15 @@ Read this first after a restart, then PLAN.md, `git status`, `git worktree list`
 | 10:39 | axe WCAG 2.2 AA e2e scan (16 pages, 0 serious/critical). hygiene `shrincs-gate` decision core in infra/lambdas/hygiene (tests). Waiting on WP4 api (time box ~11:20). |
 | 11:30 | WP4 api merged (ADRs 4001–4006). API lint delegated to checker `lintContent`; template paths fixed (`protocol/templates/<kind>.md`); `api/src/settle.ts` posts ledger points from derived outcomes after each import (idempotent; reversals via `reconcileLedger`); real-repo + settle tests. |
 | 11:33 | WP5: `.github/` issue forms (appeal, conflict, bug; blank issues off), questions discussion form, PR template (fenced `key: value` record + agent declaration), CODEOWNERS = REQ-701 list; `scripts/test/github-hygiene.test.ts`. `kind:appeal`/`kind:conflict` added to policy/labels.yaml. a11y spec excluded from the no-JS project (axe needs scripts). **ckpt-4** = b6ed2cd. |
+| 11:37 | **ckpt-5** = 3a17c63. Fixed settle reversals (now linked to the reversed row; a test fails on the old code). |
+| 12:38 | WP6 infra OpenTofu skeleton merged (9 modules, bootstrap, envs/prod, runbooks, THREAT-MODEL, 48 static policy tests; HCL UNVERIFIED, tofu not installed). ADR 0009 records the places where 03 contradicts itself. |
 | 11:36 | WP6: `infra/lambdas/hygiene/handler.ts` (ports for GitHub/Task API; check run, labels, close, intake; `parsePrForm`) + tests. Workflow drafts committed ONLY on local branch `local/workflow-drafts` (worktree /tmp/wf-drafts; action SHAs are UNVERIFIED placeholders). `scripts/` now typechecked. OpenTofu skeleton agent launched in a worktree (infra/** except lambdas). |
 
 ## In progress
-- WP6 OpenTofu skeleton — agent in a worktree (`git worktree list`). Scope: infra/** except infra/lambdas; static policy tests in infra/tests/policy. On restart: merge its branch if it has commits, else re-launch with the same scope.
+- Nothing. All worktree agents finished and merged.
 
 ## Next
-- Merge WP6 infra, run suite, checkpoint ckpt-5.
-- Hardening if time remains: API server smoke without listening (already in-process), more e2e on task pages, hand-off section.
+- See the hand-off section at the end.
 
 ## Decisions (see docs/adr)
 - 0001 repo slug is configuration (`config/project.json` + env).
@@ -44,3 +45,76 @@ Read this first after a restart, then PLAN.md, `git status`, `git worktree list`
 ## Problems hit
 - 09:12 Committed agent worktree dirs (`.claude/worktrees/*`) as gitlinks on the build branch and advanced it without a fresh-clone check. Fixed forward (f1ac164 removes them, `.claude/` ignored); f1ac164 then verified green in a fresh clone. No rewrite. **Process from now on:** work on local branch `integration`; advance `build/2026-12-10` only by `git merge --ff-only integration` after `scripts/checkpoint-verify.sh` passes.
 - `astro` not on PATH inside nested `cd site &&` script → use `bun run --cwd site <script>`.
+
+## Hand-off (session 1, 2026-12-10)
+
+### What is built
+All three priorities are done to the point they can be tested here. The last checkpoint is **`ckpt-6`**, the tag on the commit that adds this section.
+- **Public website (priority 1):** `site/` (Astro 5 + Tailwind 4), static, built from repo content plus an API snapshot (ADR 0003).
+  - Every MVP page in 01 §12 (349 pages from the real content).
+  - Playwright e2e with JavaScript on and off.
+  - Exact derived-state assertions and an axe WCAG 2.2 AA scan (16 pages).
+- **Checker (shared rules):** `checker/` covers record schemas, typed links and acyclicity, pins, content, notification and quote lints, the §5.11 outcome rule, node status, points and ledger reconciliation, PR hygiene checks, and the `validate` CLI.
+- **Content (WP3):**
+  - The protocol document v0.1.0 (sha256 `4a3228…8676`) and 17 task templates.
+  - 29 R0 pins (values that need upstream checking are marked `unverified`) and THIRD_PARTY.md (link-and-pin only).
+  - Governance files, the root docs, 96 graph nodes and the 115-task / 233-slot seed pack.
+- **Task API (priority 2):** `api/` (Hono 5 on Bun, `node:sqlite`).
+  - Device-flow auth, tiers, leasing and the dispatcher.
+  - Reserved IDs, the ledger with settlement from derived outcomes, and admin controls.
+  - HMAC `/internal/*`, idempotency, rate limits, the hash-chained audit log, and snapshot/export.
+  - Task import and review-slot synthesis.
+- **Priority 3:**
+  - `.github/`: CODEOWNERS (REQ-701), issue and discussion forms, PR template. Tested by `scripts/test/github-hygiene.test.ts`.
+  - `infra/lambdas`: `webhook-ingest` and the `hygiene` handler with the `shrincs-gate` decision core.
+  - `infra/` OpenTofu skeleton. The HCL has **not** been through `tofu validate`.
+  - Workflow drafts **only** on local branch `local/workflow-drafts` (worktree `/tmp/wf-drafts`). Action pins are placeholder SHAs that must be replaced with reviewed ones.
+
+### How to run
+- `bun install --frozen-lockfile`, then `bun run check` runs everything in this order: lint, typecheck, validate, unit tests, build, e2e.
+- `scripts/checkpoint-verify.sh <commit>` runs the same suite in a fresh clone.
+- Site: `bun run build`. It reads `CONTENT_ROOT`, `API_SNAPSHOT`, `CONTENT_REPO`, `PLATFORM_REPO` and `SITE_ORIGIN`, and writes `site/dist`. The e2e build uses `scripts/e2e-build.sh`.
+- API: `bun api/src/server.ts`. It needs `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `INTERNAL_HMAC_KEY`, `ADDRESS_HASH_KEY` and `BOT_REQUEST_KEY`. The tests drive it in-process through `app.request()`.
+- Content check: `bun run validate`.
+
+### What is next
+1. Owner actions (out of scope for this session): create the org and Apps, fill in the CODEOWNERS team slug `@shrincs-review/maintainers`, set up DNS and AWS, sign the protocol document, and replace the workflow action SHAs before moving the drafts onto a real branch.
+2. Run `tofu init/validate/plan` on the admin box. Check the provider versions and every `# UNVERIFIED` value. Settle the rows of ADR 0009.
+3. Write the adapters that connect the lambdas to the outside world: GitHub REST for `GithubPort` and HMAC fetch for `TaskApiPort` in `infra/lambdas/hygiene/handler.ts`; S3 and SQS for webhook-ingest. Also the merge-queue, reconciler and dispatcher lambdas.
+4. Check the `unverified` pin values in `baseline/R0` against the upstream sources.
+5. LATER-phase items in the spec: `/learn` and the content-repo split (REQ-774).
+
+### PROPOSED ADRs (all need owner review)
+- **Lead:**
+  - 0001 repo slug is configuration
+  - 0002 `node:sqlite`
+  - 0003 static site + snapshot
+  - 0004 dependency majors
+  - 0005 policy YAML
+  - 0006 owner identity (unverified)
+  - 0007 internal HMAC format
+  - 0008 supermajority rounding
+  - 0009 conflicts inside the infra spec
+- **Checker:**
+  - 1001 schemas where the spec is silent
+  - 1002 outcome-rule readings
+  - 1003 link-type groups
+  - 1004 quotes and points arithmetic
+  - 1005 PR hygiene details
+- **Site:**
+  - 2001 filters and paging without JavaScript
+  - 2002 data joins and gaps
+  - 2003 export format
+- **Content:**
+  - 3001 seed points and priority
+  - 3002 IMP→PIN link
+  - 3003 spec root nodes
+  - 3004 prior-art CON nodes
+  - 3005 pin conventions
+- **API:**
+  - 4001 error and HTTP mapping
+  - 4002 HMAC signing string (same format as 0007)
+  - 4003 idempotency and replay
+  - 4004 tier inputs
+  - 4005 dispatch details
+  - 4006 audit replay payload
