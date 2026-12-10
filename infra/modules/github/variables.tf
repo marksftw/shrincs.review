@@ -19,12 +19,6 @@ variable "orchestrator_app_id" {
   type        = number
 }
 
-variable "github_actions_app_id" {
-  description = "App ID of GitHub Actions, used as the source pin for ci-merge-group and as the T1 publish bypass."
-  type        = number
-  default     = 15368 # UNVERIFIED: operator confirms the GitHub Actions integration ID (gh api /apps/github-actions)
-}
-
 variable "required_check" {
   description = "The single universal required check (03 §2.3 D Ruleset M)."
   type        = string
