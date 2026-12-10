@@ -1,0 +1,37 @@
+{
+  "name": "shrincs-review-bot",
+  "description": "Main automation for shrincs.review: shrincs-gate check runs, labels, discussions and the merge queue. No user authorization.",
+  "url": "https://SITE_HOST/",
+  "redirect_url": "http://127.0.0.1:8765/app-created",
+  "hook_attributes": {
+    "url": "WEBHOOK_URL_FROM_TOFU_OUTPUT",
+    "active": true
+  },
+  "public": false,
+  "request_oauth_on_install": false,
+  "setup_on_update": false,
+  "default_permissions": {
+    "metadata": "read",
+    "contents": "write",
+    "checks": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "discussions": "write",
+    "actions": "read",
+    "members": "read"
+  },
+  "default_events": [
+    "pull_request",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "issues",
+    "issue_comment",
+    "discussion",
+    "discussion_comment",
+    "check_suite",
+    "check_run",
+    "workflow_run",
+    "merge_group",
+    "push"
+  ]
+}
