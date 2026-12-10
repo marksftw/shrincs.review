@@ -531,7 +531,7 @@ data "aws_iam_policy_document" "web" {
     resources = ["${aws_s3_bucket.site.arn}/data/api/*"]
   }
   dynamic "statement" {
-    for_each = var.prelaunch && var.broker_webhost_arn != "" ? [1] : []
+    for_each = var.prelaunch ? [1] : []
     content {
       sid       = "PrelaunchBrokerWebhost"
       actions   = ["lambda:InvokeFunction"]
