@@ -100,8 +100,8 @@ variable "api_apt_packages" {
   description = "Pinned apt packages (name => exact version) installed by cloud-init through the proxy."
   type        = map(string)
   default = {
-    sqlite3 = "3.45.1-1ubuntu2.5"     # UNVERIFIED: operator confirms the current noble-updates version before plan
-    zstd    = "1.5.5+dfsg2-2build1.1" # UNVERIFIED: operator confirms the current noble-updates version before plan
+    sqlite3 = "3.45.1-1ubuntu2.12"     # verified 2026-12-10: operator, ports.ubuntu.com noble-updates/noble-security arm64 Packages indexes
+    zstd    = "1.5.5+dfsg2-2ubuntu0.1" # verified 2026-12-10: operator, ports.ubuntu.com noble-updates/noble-security arm64 Packages indexes
   }
 }
 

@@ -55,13 +55,13 @@ describe("tar", () => {
 });
 
 describe("pins", () => {
-  it("checked-in pins are well formed; Litestream is either a real digest or UNVERIFIED", () => {
+  it("checked-in pins are well formed; Litestream is a real digest", () => {
     const p = loadPins(join(repoRoot, "infra", "host", "pins.json"));
     expect(p.bun.version).toBe("1.4.5");
     expect(p.bun.tarball).toBe("https://registry.npmjs.org/@oven/bun-linux-aarch64/-/bun-linux-aarch64-1.4.5.tgz");
     expect(p.bun.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
     expect(p.bun.binary_sha256).toMatch(HEX64);
-    expect(HEX64.test(p.litestream.sha256) || p.litestream.sha256 === "UNVERIFIED").toBe(true);
+    expect(p.litestream.sha256).toMatch(HEX64);
   });
   it("accepts a matching bun npm tarball and refuses a tampered one", () => {
     expect(bunFromNpmTarball(fakeBunTgz, pins().bun).equals(fakeBun)).toBe(true);

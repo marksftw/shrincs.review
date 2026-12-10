@@ -17,6 +17,8 @@ environment; GitHub release assets are not.
   when the sha256 pin is not a 64-hex digest or does not match.
 
 ## Consequences
-- The first host build is blocked until the owner confirms the Litestream digest against the upstream checksums
-  file (and confirms the 0.3 config keys in `litestream.yml.tmpl`, or moves the pin and template to a newer major).
+- 2026-12-10: the Litestream sha256 is set (operator-checked official release asset, 8,828,938 bytes). v0.3.13
+  publishes no checksums file and GitHub records no asset digest, so the pin is trust-on-first-use (TOFU). Moving
+  to 0.5.x, which publishes checksums, is an open decision. Still open: confirm the 0.3 config keys in
+  `litestream.yml.tmpl`, or move the pin and template to a newer major.
 - Upgrading Bun means updating all three Bun values together.

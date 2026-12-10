@@ -107,18 +107,19 @@ Three values must be settled by PR **before** packaging. The release must be bui
 
 ### 3.1 Litestream checksum
 
-The packager refuses to build the host release until the Litestream checksum in `infra/host/pins.json` is verified
-(ADR 5011).
+The packager refuses to build the host release unless the asset matches the Litestream checksum in
+`infra/host/pins.json` (ADR 5011). The pin was set on 2026-12-10; v0.3.13 publishes no checksums, so it is a
+trust-on-first-use (TOFU) pin. Re-download and compare to confirm:
 
 ```sh
 cd /dev/shm
 curl -fsSLO https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-arm64.tar.gz
-sha256sum litestream-v0.3.13-linux-arm64.tar.gz   # compare with the checksums published on the official release page
+sha256sum litestream-v0.3.13-linux-arm64.tar.gz   # must equal 9585f5a5…2f59 in pins.json (8,828,938 bytes)
 cd -
 ```
 
-Check that the asset name, version and URL in `pins.json` match the official release. Put the hex digest in
-`sha256`, and record the date and source in `verified`.
+If the pin is ever changed: check that the asset name, version and URL in `pins.json` match the official release,
+put the hex digest in `sha256`, and record the date and source in `verified`.
 
 ### 3.2 Sigstore trust roots for the site-deployer
 
@@ -136,6 +137,8 @@ The pins for `squid`, `sqlite3` and `zstd` (root variables `proxy_apt_packages` 
 the versions currently in `noble-updates`/`noble-security`. The archive keeps only the newest version, and a stale pin
 breaks the proxy, and with it SSM, secrets and the API. On any Ubuntu 24.04 arm64 machine or container, run
 `apt-get update && apt-cache policy squid sqlite3 zstd`, and update the defaults by PR (or set them in the tfvars).
+The defaults were set on 2026-12-10 from the ports.ubuntu.com arm64 indexes (`sqlite3` `3.45.1-1ubuntu2.12`,
+`zstd` `1.5.5+dfsg2-2ubuntu0.1`, `squid` `6.14-0ubuntu0.24.04.5`); re-check them on the day of the plan.
 
 ### 3.4 Merge, check out, package
 

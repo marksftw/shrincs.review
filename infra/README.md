@@ -2,7 +2,7 @@
 
 The OpenTofu infrastructure for shrincs.review (03 §4). It lives in the monorepo (C31) and is covered by a CODEOWNERS rule that requires a maintainer.
 
-**Status.** `tofu fmt -check -recursive infra`, and `tofu init -backend=false` + `tofu validate` for `bootstrap/` and `envs/prod/`, pass with OpenTofu 1.13.11 and the pinned providers; `infra/tests/policy/tofu.test.ts` runs them in `bun run check` whenever `tofu` is on PATH. Nothing has been planned or applied: plan/apply needs AWS credentials and happens only on the admin box. Values that genuinely need the operator (account ID, amounts, apt package versions, a few IDs) are marked `# UNVERIFIED` in the code.
+**Status.** `tofu fmt -check -recursive infra`, and `tofu init -backend=false` + `tofu validate` for `bootstrap/` and `envs/prod/`, pass with OpenTofu 1.13.11 and the pinned providers; `infra/tests/policy/tofu.test.ts` runs them in `bun run check` whenever `tofu` is on PATH. Nothing has been planned or applied: plan/apply needs AWS credentials and happens only on the admin box. Values that genuinely need the operator (account ID, amounts, a few IDs) are marked `# UNVERIFIED` in the code.
 
 Providers (exact pins, lock files for linux_amd64 and linux_arm64 committed): `hashicorp/aws 6.75.0` (both roots), `integrations/github 6.13.0` (envs/prod). OpenTofu `>= 1.13.0, < 1.14.0`.
 
@@ -92,7 +92,7 @@ Secrets are created as **empty containers**; their values never enter state. The
 16. Create the offline minisign protocol signing key.
 17. Use hardware 2FA on the owner's GitHub and registrar accounts, and give the owner's agents a fine-grained token limited to the repo.
 18. Turn on transfer lock for `shrincsnet.com`.
-19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd` in noble-updates; root variables `proxy_apt_packages` and `api_apt_packages`), the API subnet AZ (`api_subnet_az`: CloudFront VPC origins are not supported in every AZ ID, so check the AZ ID first), the Bedrock foundation-model ARNs and the GitHub Actions integration ID.
+19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd`; root variables `proxy_apt_packages` and `api_apt_packages`; set from the noble-updates/noble-security arm64 indexes on 2026-12-10, re-check before plan because the archive keeps only the newest version), the API subnet AZ (`api_subnet_az`: CloudFront VPC origins are not supported in every AZ ID, so check the AZ ID first), the Bedrock foundation-model ARNs and the GitHub Actions integration ID.
 
 Also done by hand: close 80/443 on `launch-wizard-1`, encrypt the admin box root volume, set the admin box IMDS hop limit to 1, and delete `dev.shrincs.review`.
 

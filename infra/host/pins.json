@@ -14,8 +14,8 @@
     "version": "0.3.13",
     "asset": "litestream-v0.3.13-linux-arm64.tar.gz",
     "url": "https://github.com/benbjohnson/litestream/releases/download/v0.3.13/litestream-v0.3.13-linux-arm64.tar.gz",
-    "sha256": "UNVERIFIED",
+    "sha256": "9585f5a508516bd66af2b2376bab4de256a5ef8e2b73ec760559e679628f2d59",
     "binary_name": "litestream",
-    "verified": "UNVERIFIED: the version, asset name and URL are from memory and the sha256 is not filled in. On the admin machine: download the asset and the release's checksums file from the official GitHub release page, confirm the asset is listed there, compare with `sha256sum`, then put the hex digest in `sha256` and record the date and source here. Until then the packager refuses to build the host artifact."
+    "verified": "2026-12-10 (operator, admin machine): asset name, version and URL confirmed on the official benbjohnson/litestream v0.3.13 GitHub release; asset uploaded by github-actions[bot] on 2023-10-24, 8,828,938 bytes; sha256 computed locally with sha256sum. No upstream checksum published (TOFU): the release has no checksums file and GitHub records no digest for the asset."
   }
 }

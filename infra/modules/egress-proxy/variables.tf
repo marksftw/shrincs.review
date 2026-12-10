@@ -74,7 +74,7 @@ variable "apt_packages" {
   description = "Pinned apt packages (name => exact version) installed by cloud-init."
   type        = map(string)
   default = {
-    squid = "6.13-0ubuntu0.24.04.3" # UNVERIFIED: operator confirms the current noble-updates version before plan
+    squid = "6.14-0ubuntu0.24.04.5" # verified 2026-12-10: operator, ports.ubuntu.com noble-updates/noble-security arm64 Packages indexes
   }
 }
 

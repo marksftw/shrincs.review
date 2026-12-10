@@ -213,8 +213,8 @@ variable "api_apt_packages" {
   description = "API host apt pins, name => exact version."
   type        = map(string)
   default = {
-    sqlite3 = "3.45.1-1ubuntu2.5"     # UNVERIFIED: operator confirms the current noble-updates version before plan
-    zstd    = "1.5.5+dfsg2-2build1.1" # UNVERIFIED: operator confirms the current noble-updates version before plan
+    sqlite3 = "3.45.1-1ubuntu2.12"     # verified 2026-12-10: operator, ports.ubuntu.com noble-updates/noble-security arm64 Packages indexes
+    zstd    = "1.5.5+dfsg2-2ubuntu0.1" # verified 2026-12-10: operator, ports.ubuntu.com noble-updates/noble-security arm64 Packages indexes
   }
 }
 
@@ -222,7 +222,7 @@ variable "proxy_apt_packages" {
   description = "Egress proxy apt pins, name => exact version."
   type        = map(string)
   default = {
-    squid = "6.13-0ubuntu0.24.04.3" # UNVERIFIED: operator confirms the current noble-updates version before plan
+    squid = "6.14-0ubuntu0.24.04.5" # verified 2026-12-10: operator, ports.ubuntu.com noble-updates/noble-security arm64 Packages indexes
   }
 }
 
