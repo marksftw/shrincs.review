@@ -53,6 +53,8 @@ const sources: Record<string, () => string> = {
   orchestrator: () => fnBody("modules/orchestrator/main.tf", "orchestrator"),
   "site-deployer": () => fnBody("modules/web-host/main.tf", "deployer"),
   "mail-forwarder": () => fnBody("envs/mail/main.tf", "forwarder"),
+  // Lambda@Edge: REQUIRED_ENV is empty and the function must have no environment block (ADR 5072).
+  "edge-not-found": () => fnBody("modules/web-host/main.tf", "edge_not_found"),
 };
 
 describe("Lambda environment matches each REQUIRED_ENV", () => {
@@ -66,6 +68,10 @@ describe("Lambda environment matches each REQUIRED_ENV", () => {
       expect(text, `${name}: AWS_REGION is reserved`).not.toMatch(/(^|[\s{,])AWS_REGION\s+=/);
     });
   }
+  it("edge-not-found has no environment block (Lambda@Edge)", () => {
+    expect(sources["edge-not-found"]!()).not.toMatch(/\benvironment\s*\{/);
+  });
+
   it("covers every infra/lambdas/<name>/main.ts", () => {
     const dirs = readdirSync(LAMBDAS).filter((n) => existsSync(join(LAMBDAS, n, "main.ts")));
     expect(dirs.length).toBeGreaterThan(10);

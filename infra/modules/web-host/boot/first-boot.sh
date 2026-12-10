@@ -56,9 +56,16 @@ no_ssh() {
   "$SBIN/shrincs-check-no-ssh"
 }
 
+SSM_UNIT=snap.amazon-ssm-agent.amazon-ssm-agent.service
 proxy_env() {
-  systemctl daemon-reload && systemctl daemon-reexec &&
-    systemctl restart snap.amazon-ssm-agent.amazon-ssm-agent.service
+  systemctl daemon-reload || return 1
+  # On a re-run over SSM Run Command the agent already has the proxy environment; restarting it would kill or orphan
+  # the command running this script. Restart only when the agent doesn't have HTTPS_PROXY yet (first boot).
+  if systemctl show -p Environment "$SSM_UNIT" 2>/dev/null | grep -q 'HTTPS_PROXY='; then
+    echo "shrincs-first-boot: ssm agent already has the proxy environment; not restarting it" >&2
+    return 0
+  fi
+  systemctl daemon-reexec && systemctl restart "$SSM_UNIT"
 }
 
 step disable-ssh no_ssh

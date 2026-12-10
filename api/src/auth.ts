@@ -144,7 +144,16 @@ export async function deviceStart(ctx: Ctx, requestId: string): Promise<Record<s
 export async function devicePoll(ctx: Ctx, pollToken: string, requestId: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const pollHash = sha256(pollToken);
   const replay = replayGet(`poll:${pollHash}`, ctx.now().getTime());
-  if (replay) return { status: 200, body: replay.body as Record<string, unknown> };
+  if (replay) {
+    // Replay only while the tokens it hands back are still the session's current ones. After a refresh the old
+    // refresh token is retired, and handing it out again would make the client's next refresh revoke the session.
+    const b = replay.body as { session_id?: string; access_token?: string; refresh_token?: string };
+    const s = b.session_id ? get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE id = ?", b.session_id) : undefined;
+    if (s && !s.revoked_at && b.refresh_token && b.access_token && s.refresh_hash === sha256(b.refresh_token) && s.access_hash === sha256(b.access_token)) {
+      return { status: 200, body: replay.body as Record<string, unknown> };
+    }
+    throw new ApiError("invalid-input", "poll-token-already-exchanged");
+  }
   const flow = get<{ device_code: string; interval: number; expires_at: string; done: number }>(ctx.db, "SELECT * FROM device_flows WHERE poll_hash = ?", pollHash);
   if (!flow) throw new ApiError("invalid-input", "unknown-poll-token");
   if (flow.done) throw new ApiError("invalid-input", "poll-token-already-exchanged");

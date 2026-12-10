@@ -44,8 +44,8 @@ for n in $(seq 1 "$ATTEMPTS"); do
     exit 0
   fi
   log "attempt $n/$ATTEMPTS: missing or wrong version: ${MISSING[*]}"
-  apt-get update -q || log "apt-get update reported errors (some indexes may be missing)"
-  apt-get install -y -q --no-install-recommends "${MISSING[@]}" || log "apt-get install failed"
+  apt-get -o DPkg::Lock::Timeout=300 update -q || log "apt-get update reported errors (some indexes may be missing)"
+  apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends "${MISSING[@]}" || log "apt-get install failed"
   [ "$n" -lt "$ATTEMPTS" ] && missing && sleep "$INTERVAL"
 done
 if missing; then

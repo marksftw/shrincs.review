@@ -75,6 +75,19 @@ describe("device flow sign-in", () => {
     expect((await env.req("GET", "/api/v1/me", { token: t })).status).toBe(401);
   });
 
+  it("a delayed poll retry after a refresh does not hand back the retired refresh token (ADR 5060)", async () => {
+    const env = makeEnv();
+    env.gh.next = env.gh.addUser(101, "bob");
+    const s = (await (await env.req("POST", "/api/v1/auth/device/start", { key: null })).json()) as { poll_token: string };
+    const ok = (await (await env.req("POST", "/api/v1/auth/device/poll", { body: { poll_token: s.poll_token }, key: null })).json()) as Record<string, string>;
+    const r1 = (await (await env.req("POST", "/api/v1/auth/refresh", { body: { refresh_token: ok.refresh_token }, key: null })).json()) as Record<string, string>;
+    const late = await env.req("POST", "/api/v1/auth/device/poll", { body: { poll_token: s.poll_token }, key: null });
+    expect(late.status).toBe(400);
+    expect(await late.text()).not.toContain(ok.refresh_token);
+    // the session stays valid; the refreshed tokens keep working
+    expect((await env.req("GET", "/api/v1/me", { token: r1.access_token })).status).toBe(200);
+  });
+
   describe("refresh replay window and reuse detection (ADR 5060)", () => {
     async function session() {
       const env = makeEnv();

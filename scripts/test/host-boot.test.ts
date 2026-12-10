@@ -120,7 +120,7 @@ describe("ensure-packages.sh", () => {
     writeFileSync(state, "0");
     return stubDir(name, {
       "dpkg-query": `n=$(cat ${state}); if [ "$n" -ge ${installOnAttempt} ]; then printf 'installed 3.45.1-1ubuntu2.12'; else exit 1; fi`,
-      "apt-get": `if [ "$1" = install ]; then echo $(( $(cat ${state}) + 1 )) > ${state}; fi; exit 0`,
+      "apt-get": `case " $* " in *" install "*) inst=1;; *) inst=0;; esac; if [ "$inst" = 1 ]; then echo $(( $(cat ${state}) + 1 )) > ${state}; fi; exit 0`,
     });
   }
   it("retries apt until the pinned version is installed", async () => {
