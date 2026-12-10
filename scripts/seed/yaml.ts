@@ -53,7 +53,7 @@ function emitMap(m: { [k: string]: Val }, indent: number, out: string[], firstPr
     const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(k) ? k : JSON.stringify(k);
     const lead = first ? firstPrefix : pad;
     first = false;
-    if (isScalar(x) || (Array.isArray(x) && (x.length === 0 || x.every(isScalar))) || (typeof x === "object" && !Array.isArray(x) && Object.keys(x).length === 0)) {
+    if (isScalar(x) || (Array.isArray(x) && x.every(isScalar)) || (typeof x === "object" && !Array.isArray(x) && Object.keys(x).length === 0)) {
       emit(x, indent + 2, out, `${lead}${key}: `);
     } else if (Array.isArray(x)) {
       out.push(`${lead}${key}:`);

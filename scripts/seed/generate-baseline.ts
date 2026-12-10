@@ -11,7 +11,7 @@ const root = resolve(process.argv[2] ?? ".");
 function permalinks(p: PinData): string[] {
   const out = [`- Repository at the pinned commit: https://github.com/${p.repo}/tree/${p.commit}`];
   for (const path of Object.keys(p.paths)) {
-    if (path.includes("*") || path.endsWith("/") || /\.csv$/.test(path)) continue;
+    if (path.includes("*") || path.endsWith("/") || path.endsWith(".csv")) continue;
     out.push(`- \`${path}\`: https://github.com/${p.repo}/blob/${p.commit}/${path}`);
   }
   for (const path of Object.keys(p.paths).filter((x) => x.endsWith("/"))) {
