@@ -67,6 +67,8 @@ resource "aws_route53_record" "caa" {
   type     = "CAA"
   ttl      = var.ttl
   records  = local.caa_values
+  # At launch the apex CAA replaces whatever the registrar-era zone had (the intent is to replace it).
+  allow_overwrite = each.value == var.apex_domain
 }
 
 # The domain sends no mail (03 §2.3 F step 3). The existing apex `v=spf1 -all` TXT is left as it is.
@@ -86,6 +88,8 @@ resource "aws_route53_record" "null_mx" {
   type    = "MX"
   ttl     = var.ttl
   records = ["0 ."]
+  # Launch replaces any existing apex MX with the null MX.
+  allow_overwrite = true
 }
 
 resource "aws_route53_health_check" "https" {

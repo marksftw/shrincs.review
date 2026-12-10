@@ -31,6 +31,15 @@ locals {
   }
   brokers = { for k, v in local.broker_defs : k => v if v.enabled }
 
+  # Key-policy principals allowed to sign with each App's key.
+  signers = { for app in ["bot", "orchestrator"] : app => [for k, r in aws_iam_role.broker : r.arn if local.brokers[k].app == app] }
+  # Everything an administrator needs, including GetParametersForImport/ImportKeyMaterial; no Sign/Verify.
+  kms_admin_actions = [
+    "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*", "kms:Update*", "kms:Revoke*",
+    "kms:Disable*", "kms:Get*", "kms:Delete*", "kms:TagResource", "kms:UntagResource",
+    "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion", "kms:ImportKeyMaterial",
+  ]
+
   app_ids = {
     bot          = { app_id = var.bot_app_id, installation_id = var.bot_installation_id }
     orchestrator = { app_id = var.orchestrator_app_id, installation_id = var.orchestrator_installation_id }
@@ -92,17 +101,44 @@ resource "aws_kms_external_key" "app" {
   key_spec    = "RSA_2048"
   key_usage   = "SIGN_VERIFY"
   enabled     = true
+  # Administration (including the key-material import) for the account, never Sign/Verify; kms:Sign only for
+  # this App's broker roles, and an explicit Deny for every other principal.
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "AccountAdmin"
-        Effect    = "Allow"
-        Principal = { AWS = "arn:aws:iam::${local.account_id}:root" }
-        Action    = "kms:*"
-        Resource  = "*"
-      }
-    ]
+    Statement = concat(
+      [
+        {
+          Sid       = "AccountAdministrationNoSigning"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::${local.account_id}:root" }
+          Action    = local.kms_admin_actions
+          Resource  = "*"
+        },
+      ],
+      length(local.signers[each.value.app]) == 0 ? [] : [
+        {
+          Sid       = "SignOnlyThisAppsBrokers"
+          Effect    = "Allow"
+          Principal = { AWS = local.signers[each.value.app] }
+          Action    = ["kms:Sign", "kms:DescribeKey", "kms:GetPublicKey"]
+          Resource  = "*"
+        },
+      ],
+      [
+        merge(
+          {
+            Sid       = "DenySignToEveryoneElse"
+            Effect    = "Deny"
+            Principal = { AWS = "*" }
+            Action    = "kms:Sign"
+            Resource  = "*"
+          },
+          length(local.signers[each.value.app]) == 0 ? {} : {
+            Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.signers[each.value.app] } }
+          },
+        ),
+      ],
+    )
   })
   tags = { "shrincs:role" = "broker", "shrincs:app" = each.value.app }
 }
@@ -154,8 +190,18 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "audit" {
   }
 }
 
-resource "aws_s3_bucket_lifecycle_configuration" "audit" {
+# Versioned so an overwrite of audit/ never loses the original. Object Lock is not used: the bucket also
+# holds the dedup/ markers and the reconciler/sweeper checkpoints, which are deleted or rewritten.
+resource "aws_s3_bucket_versioning" "audit" {
   bucket = aws_s3_bucket.audit.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "audit" {
+  bucket     = aws_s3_bucket.audit.id
+  depends_on = [aws_s3_bucket_versioning.audit]
   rule {
     id     = "audit-1y"
     status = "Enabled"
@@ -164,6 +210,35 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit" {
     }
     expiration {
       days = var.audit_retention_days
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = var.audit_retention_days
+    }
+  }
+  rule {
+    id     = "dedup-30d"
+    status = "Enabled"
+    filter {
+      prefix = "dedup/"
+    }
+    expiration {
+      days = 30
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+  dynamic "rule" {
+    for_each = toset(["reconciler/", "sweeper/"])
+    content {
+      id     = "checkpoint-versions-${trimsuffix(rule.value, "/")}"
+      status = "Enabled"
+      filter {
+        prefix = rule.value
+      }
+      noncurrent_version_expiration {
+        noncurrent_days = 7
+      }
     }
   }
 }
@@ -296,7 +371,9 @@ resource "aws_iam_role_policy" "webhook_ingest" {
     Statement = concat(
       [
         { Sid = "Secrets", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [aws_secretsmanager_secret.webhook.arn, aws_secretsmanager_secret.internal_hmac.arn] },
-        { Sid = "AuditDedup", Effect = "Allow", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.audit.arn}/audit/*" },
+        # dedup/<delivery> markers (create-if-absent, removed again on a failed fan-out); audit/ is write-only.
+        { Sid = "DedupMarkers", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.audit.arn}/dedup/*" },
+        { Sid = "AuditWriteOnly", Effect = "Allow", Action = "s3:PutObject", Resource = "${aws_s3_bucket.audit.arn}/audit/*" },
         { Sid = "FanOut", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = [aws_lambda_function.fn["hygiene"].arn, aws_lambda_function.fn["merge-queue"].arn, "${local.lambda_arn}:${var.site_deployer_function_name}"] },
         { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["webhook-ingest"].arn}:*" },
       ],

@@ -201,3 +201,27 @@ variable "site_attestation_workflow" {
   type        = string
   default     = ".github/workflows/site.yml"
 }
+
+variable "api_subnet_az" {
+  description = "AZ of the private API subnet. CloudFront VPC origins are not available in every AZ ID; the operator checks the AZ ID (`aws ec2 describe-availability-zones --query 'AvailabilityZones[].[ZoneName,ZoneId]'`) against the VPC-origin documentation before the first apply. Changing it replaces the subnet and the API host."
+  type        = string
+  default     = "us-east-1a"
+}
+
+# Exact apt pins (noble-updates). Override in tfvars when Ubuntu publishes a new revision.
+variable "api_apt_packages" {
+  description = "API host apt pins, name => exact version."
+  type        = map(string)
+  default = {
+    sqlite3 = "3.45.1-1ubuntu2.5"     # UNVERIFIED: operator confirms the current noble-updates version before plan
+    zstd    = "1.5.5+dfsg2-2build1.1" # UNVERIFIED: operator confirms the current noble-updates version before plan
+  }
+}
+
+variable "proxy_apt_packages" {
+  description = "Egress proxy apt pins, name => exact version."
+  type        = map(string)
+  default = {
+    squid = "6.13-0ubuntu0.24.04.3" # UNVERIFIED: operator confirms the current noble-updates version before plan
+  }
+}

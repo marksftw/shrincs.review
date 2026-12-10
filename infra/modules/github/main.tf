@@ -148,16 +148,45 @@ resource "github_repository_ruleset" "other_branches" {
 }
 
 # ---------------------------------------------------------------- Ruleset T1 (protocol-v*, site-current)
+# Split in two so the GitHub Actions integration can move only the rolling site-current pointer.
 
 resource "github_repository_ruleset" "tags" {
-  name        = "T1-protected-tags"
+  name        = "T1-protected-tags-protocol"
   repository  = local.repo_name
   target      = "tag"
   enforcement = "active"
 
   conditions {
     ref_name {
-      include = ["refs/tags/protocol-v*", "refs/tags/site-current"]
+      include = ["refs/tags/protocol-v*"]
+      exclude = []
+    }
+  }
+
+  # Protocol tags are cut by maintainers only; no workflow or App may bypass.
+  bypass_actors {
+    actor_id    = data.github_team.maintainers.id
+    actor_type  = "Team"
+    bypass_mode = "always"
+  }
+
+  rules {
+    creation         = true
+    update           = true
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
+resource "github_repository_ruleset" "site_current_tag" {
+  name        = "T1-protected-tags-site-current"
+  repository  = local.repo_name
+  target      = "tag"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["refs/tags/site-current"]
       exclude = []
     }
   }

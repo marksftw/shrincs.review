@@ -253,3 +253,9 @@ variable "site_workflow_path" {
   type        = string
   default     = ".github/workflows/site.yml"
 }
+
+variable "boot_dependencies" {
+  description = "IDs the API host must wait for before it boots: the egress proxy instance, the S3 gateway endpoint, the API subnet's route-table association."
+  type        = list(string)
+  default     = []
+}

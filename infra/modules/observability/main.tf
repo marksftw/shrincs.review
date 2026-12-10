@@ -251,3 +251,28 @@ resource "aws_budgets_budget" "bedrock" {
     subscriber_sns_topic_arns = [aws_sns_topic.alerts.arn]
   }
 }
+
+# A rejected site release (attestation, progression or unpack failure) more than 3 times in an hour.
+resource "aws_cloudwatch_log_metric_filter" "site_deployer_rejected" {
+  name           = "${var.name_prefix}-site-deployer-rejected"
+  log_group_name = "/aws/lambda/${var.site_deployer_function_name}"
+  pattern        = "{ ($.msg = \"site-deployer.rejected\") && ($.level = \"warn\") }"
+  metric_transformation {
+    name      = "SiteDeployerRejected"
+    namespace = "Shrincs/Site"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "site_deployer_rejected" {
+  alarm_name          = "${var.name_prefix}-site-deployer-rejected"
+  namespace           = "Shrincs/Site"
+  metric_name         = "SiteDeployerRejected"
+  statistic           = "Sum"
+  period              = 3600
+  evaluation_periods  = 1
+  threshold           = 3
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}

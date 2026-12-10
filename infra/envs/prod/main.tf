@@ -78,6 +78,7 @@ module "network" {
   region                = var.region
   runner_bucket_names   = [local.buckets.staging, local.buckets.results]
   main_vpc_bucket_names = [local.buckets.site, local.buckets.artifacts, local.buckets.backups, local.buckets.staging]
+  api_subnet_az         = var.api_subnet_az
 }
 
 module "egress_proxy" {
@@ -92,6 +93,8 @@ module "egress_proxy" {
   # broker-webhost is invoked through the Lambda API endpoint while it exists (ADR 5002).
   api_extra_domains = var.enable_prelaunch_brokers ? ["lambda.${var.region}.amazonaws.com"] : []
   ami_id            = local.ubuntu_ami
+  apt_packages      = var.proxy_apt_packages
+  boot_dependencies = [module.network.public_default_route_id]
 }
 
 module "web_host" {
@@ -109,6 +112,8 @@ module "web_host" {
   api_port                      = var.api_port
   api_release_version           = var.api_release_version
   api_release_sha256            = var.api_release_sha256
+  api_apt_packages              = var.api_apt_packages
+  boot_dependencies             = [module.egress_proxy.instance_id, module.network.main_s3_endpoint_id, module.network.api_route_table_association_id]
   github_login_client_id        = var.github_login_client_id
   internal_hmac_secret_arn      = module.github_app_broker.internal_hmac_secret_arn
   content_repo                  = var.content_repo
@@ -223,12 +228,13 @@ module "observability" {
     flatten(module.runner_fleet[*].all_function_names),
     module.orchestrator[*].function_name,
   )
-  webhook_function_name      = module.github_app_broker.function_names["webhook-ingest"]
-  orchestrator_function_name = one(module.orchestrator[*].function_name)
-  runner_alarms_enabled      = var.enable_runner_fleet
-  sqs_queue_names            = flatten(module.runner_fleet[*].queue_names)
-  health_check_ids           = module.dns.health_check_ids
-  artifacts_distribution_id  = module.web_host.artifacts_distribution_id
+  webhook_function_name       = module.github_app_broker.function_names["webhook-ingest"]
+  site_deployer_function_name = module.web_host.deployer_function_name
+  orchestrator_function_name  = one(module.orchestrator[*].function_name)
+  runner_alarms_enabled       = var.enable_runner_fleet
+  sqs_queue_names             = flatten(module.runner_fleet[*].queue_names)
+  health_check_ids            = module.dns.health_check_ids
+  artifacts_distribution_id   = module.web_host.artifacts_distribution_id
 }
 
 module "github" {

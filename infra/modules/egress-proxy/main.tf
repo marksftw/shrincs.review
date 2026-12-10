@@ -105,10 +105,49 @@ resource "aws_iam_role" "proxy" {
 }
 
 # SSM only (03 §3.2).
-resource "aws_iam_role_policy_attachment" "ssm" {
-  role       = aws_iam_role.proxy.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+resource "aws_iam_role_policy" "ssm" {
+  name   = "ssm-agent"
+  role   = aws_iam_role.proxy.id
+  policy = data.aws_iam_policy_document.ssm_agent.json
 }
+
+# Least-privilege Session Manager / Run Command agent rights (replaces AmazonSSMManagedInstanceCore, which also
+# grants ssm:GetParameter* and other reads). No Parameter Store access.
+data "aws_iam_policy_document" "ssm_agent" {
+  statement {
+    sid = "SsmAgentCore"
+    actions = [
+      "ssm:UpdateInstanceInformation",
+      "ssm:ListInstanceAssociations",
+      "ssm:UpdateInstanceAssociationStatus",
+      "ssm:DescribeInstanceProperties",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid = "SessionManagerChannels"
+    actions = [
+      "ssmmessages:CreateControlChannel",
+      "ssmmessages:CreateDataChannel",
+      "ssmmessages:OpenControlChannel",
+      "ssmmessages:OpenDataChannel",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid = "RunCommandMessages"
+    actions = [
+      "ec2messages:AcknowledgeMessage",
+      "ec2messages:DeleteMessage",
+      "ec2messages:FailMessage",
+      "ec2messages:GetEndpoint",
+      "ec2messages:GetMessages",
+      "ec2messages:SendReply",
+    ]
+    resources = ["*"]
+  }
+}
+
 
 resource "aws_iam_instance_profile" "proxy" {
   name = "${var.name_prefix}-egress-proxy"
@@ -145,9 +184,21 @@ resource "aws_instance" "proxy" {
   user_data                   = local.user_data
   user_data_replace_on_change = true # the proxy is stateless; a changed allow-list rebuilds it
 
+  # Its egress rules and the public route (boot_dependencies) exist before cloud-init installs squid.
+  depends_on = [
+    terraform_data.boot_dependencies,
+    aws_vpc_security_group_egress_rule.https,
+    aws_vpc_security_group_egress_rule.http,
+    aws_vpc_security_group_egress_rule.dns,
+  ]
+
   tags = { Name = "${var.name_prefix}-egress-proxy", "shrincs:role" = "proxy" }
 
   lifecycle {
     ignore_changes = [ami]
   }
+}
+
+resource "terraform_data" "boot_dependencies" {
+  input = var.boot_dependencies
 }

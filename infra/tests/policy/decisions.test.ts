@@ -140,7 +140,7 @@ describe("API host: private, no public ingress, reached only through a CloudFron
     expect(m).not.toBeNull();
     const keys = (m?.[1] ?? "").split("\n").filter((x) => x.includes("=")).map((l) => l.split("=")[0]?.trim() ?? "");
     const REQUIRED = ["API_PORT", "SITE_ORIGIN", "CONTENT_REPO", "PLATFORM_REPO", "AWS_REGION", "HTTPS_PROXY", "NO_PROXY", "BACKUP_BUCKET", "SITE_BUCKET", "SECRET_ARNS", "DB_PATH", "GITHUB_CLIENT_ID"];
-    const OPTIONAL = ["API_BASE", "CONTENT_ROOT", "PROTOCOL_VERSION", "MINISIGN_PUBKEY", "JOB_QUOTA_PER_DAY", "SNAPSHOT_LOCK_DAYS"];
+    const OPTIONAL = ["API_BASE", "CONTENT_ROOT", "PROTOCOL_VERSION", "MINISIGN_PUBKEY", "JOB_QUOTA_PER_DAY", "SNAPSHOT_LOCK_DAYS", "AWS_S3_US_EAST_1_REGIONAL_ENDPOINT"];
     for (const k of REQUIRED) expect(keys, k).toContain(k);
     for (const k of keys) expect([...REQUIRED, ...OPTIONAL], k).toContain(k);
     // The secret names are never keys (install.sh refuses them); SECRET_ARNS names all four.
@@ -150,7 +150,8 @@ describe("API host: private, no public ingress, reached only through a CloudFron
     }
     expect(code(web)).toMatch(/INTERNAL_HMAC_KEY\s+= var\.internal_hmac_secret_arn/);
     const noProxy = /\n\s+no_proxy = join\(",", \[([^\]]*)\]/.exec(code(web))?.[1] ?? "";
-    for (const n of ['"169.254.169.254"', '".s3.${var.region}.amazonaws.com"', '"s3.${var.region}.amazonaws.com"', '"localhost"', '"127.0.0.1"']) expect(noProxy).toContain(n);
+    expect(code(web)).toMatch(/AWS_S3_US_EAST_1_REGIONAL_ENDPOINT = "regional"/);
+    for (const n of ['"s3.amazonaws.com"', '".s3.amazonaws.com"', '"169.254.169.254"', '".s3.${var.region}.amazonaws.com"', '"s3.${var.region}.amazonaws.com"', '"localhost"', '"127.0.0.1"']) expect(noProxy).toContain(n);
   });
 
   it("host role: Litestream WAL, locked snapshots, and the data/api export plus its manifest", () => {
@@ -355,4 +356,64 @@ describe("provider pins and lock files", () => {
       }
     });
   }
+});
+
+describe("review fixes (boot order, least privilege)", () => {
+  const web = "modules/web-host/main.tf";
+  it("the API host boots after the proxy, S3 endpoint, route table and its egress rules, and waits for the proxy", () => {
+    const api = block(web, "aws_instance", "api");
+    for (const d of ["terraform_data.boot_dependencies", "api_to_proxy", "api_to_s3", "api_dns"]) expect(api).toContain(d);
+    expect(code("envs/prod/main.tf")).toMatch(/boot_dependencies\s*=\s*\[module\.egress_proxy\.instance_id, module\.network\.main_s3_endpoint_id, module\.network\.api_route_table_association_id\]/);
+    const ci = read(join(INFRA, "modules/web-host/cloud-init.yaml.tftpl"));
+    expect(ci).toMatch(/bootcmd:[\s\S]*seq 120[\s\S]*-x \$\{proxy_url\}/);
+    expect(api).toMatch(/precondition \{[\s\S]*github_login_client_id/);
+  });
+  it("no AmazonSSMManagedInstanceCore and no Parameter Store reads on the hosts", () => {
+    for (const f of tf) expect(f.code, f.path).not.toMatch(/AmazonSSMManagedInstanceCore/);
+    for (const p of [web, "modules/egress-proxy/main.tf"]) {
+      const d = /data "aws_iam_policy_document" "ssm_agent" \{([\s\S]*?)\n\}/.exec(code(p))?.[1] ?? "";
+      expect(d, p).toContain("ssm:UpdateInstanceInformation");
+      expect(d, p).not.toMatch(/GetParameter|"ssm:\*"/);
+    }
+  });
+  it("dispatcher RunInstances pins instance types, IMDSv2 and hop limit; allows Spot requests", () => {
+    const r = code("modules/runner-fleet/main.tf");
+    expect(r).toMatch(/"ec2:InstanceType" = local\.instance_types, "ec2:MetadataHttpTokens" = "required"/);
+    expect(r).toMatch(/NumericEquals = \{ "ec2:MetadataHttpPutResponseHopLimit" = "1" \}/);
+    expect(r).toMatch(/spot-instances-request\/\*/);
+  });
+  it("App keys: admins cannot sign; only that App's broker roles may, everyone else is denied", () => {
+    const b = code("modules/github-app-broker/main.tf");
+    const admin = /kms_admin_actions = \[([\s\S]*?)\]/.exec(b)?.[1] ?? "";
+    expect(admin).toContain("kms:ImportKeyMaterial");
+    expect(admin).toContain("kms:Get*"); // GetParametersForImport
+    expect(admin).not.toMatch(/kms:Sign|kms:Verify|"kms:\*"/);
+    expect(b).toMatch(/Sid\s+= "DenySignToEveryoneElse"[\s\S]*Effect\s+= "Deny"/);
+    expect(b).toMatch(/ArnNotEquals = \{ "aws:PrincipalArn" = local\.signers\[each\.value\.app\] \}/);
+  });
+  it("webhook audit/ is write-only and versioned; dedup markers live under dedup/", () => {
+    const b = code("modules/github-app-broker/main.tf");
+    expect(b).toMatch(/Action = "s3:PutObject", Resource = "\$\{aws_s3_bucket\.audit\.arn\}\/audit\/\*"/);
+    expect(b).toMatch(/"s3:GetObject", "s3:PutObject", "s3:DeleteObject"\], Resource = "\$\{aws_s3_bucket\.audit\.arn\}\/dedup\/\*"/);
+    expect(b).not.toMatch(/DeleteObject"\], Resource = "\$\{aws_s3_bucket\.audit\.arn\}\/audit/);
+    expect(block("modules/github-app-broker/main.tf", "aws_s3_bucket_versioning", "audit")).toMatch(/status = "Enabled"/);
+  });
+  it("tag ruleset T1 is split: protocol-v* maintainers only, site-current also the Actions integration", () => {
+    const g = code("modules/github/main.tf");
+    const proto = block("modules/github/main.tf", "github_repository_ruleset", "tags");
+    expect(proto).toMatch(/include = \["refs\/tags\/protocol-v\*"\]/);
+    expect(proto).not.toMatch(/Integration/);
+    expect(block("modules/github/main.tf", "github_repository_ruleset", "site_current_tag")).toMatch(/refs\/tags\/site-current[\s\S]*actor_type\s+= "Integration"/);
+    expect(g).not.toMatch(/"refs\/tags\/protocol-v\*", "refs\/tags\/site-current"/);
+  });
+  it("the API origin gets CloudFront-Viewer-Address; apex CAA and null MX may overwrite at launch", () => {
+    expect(block(web, "aws_cloudfront_origin_request_policy", "api")).toMatch(/"CloudFront-Viewer-Address"/);
+    expect(block("modules/dns/main.tf", "aws_route53_record", "null_mx")).toMatch(/allow_overwrite = true/);
+    expect(block("modules/dns/main.tf", "aws_route53_record", "caa")).toMatch(/allow_overwrite = each\.value == var\.apex_domain/);
+  });
+  it("apt pins and the API subnet AZ are root variables; rejected site releases alarm", () => {
+    const v = code("envs/prod/variables.tf");
+    for (const n of ["api_apt_packages", "proxy_apt_packages", "api_subnet_az"]) expect(v).toMatch(new RegExp(`variable "${n}"`));
+    expect(block("modules/observability/main.tf", "aws_cloudwatch_log_metric_filter", "site_deployer_rejected")).toContain("site-deployer.rejected");
+  });
 });

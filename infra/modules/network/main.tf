@@ -55,7 +55,7 @@ resource "aws_subnet" "public" {
 resource "aws_subnet" "api" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = var.api_subnet_cidr
-  availability_zone       = var.azs[0]
+  availability_zone       = var.api_subnet_az
   map_public_ip_on_launch = false
   tags                    = { Name = "${var.name_prefix}-api", "shrincs:role" = "web" }
 }

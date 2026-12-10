@@ -27,7 +27,9 @@ locals {
   broker_deployer_arn = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_deployer_function_name}" : null
 
   # NO_PROXY must contain IMDS and the S3 gateway endpoint names (infra/host/install.sh checks it).
-  no_proxy = join(",", ["169.254.169.254", "169.254.169.123", "localhost", "127.0.0.1", ".s3.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", "dynamodb.${var.region}.amazonaws.com"])
+  # The global S3 names too: Litestream 0.3 (SDK Go v1) may address s3.amazonaws.com; with
+  # AWS_S3_US_EAST_1_REGIONAL_ENDPOINT=regional it uses the regional name served by the gateway endpoint.
+  no_proxy = join(",", ["169.254.169.254", "169.254.169.123", "localhost", "127.0.0.1", ".s3.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", "s3.amazonaws.com", ".s3.amazonaws.com", "dynamodb.${var.region}.amazonaws.com"])
 
   # The API host's own secrets (empty containers). The fourth key, INTERNAL_HMAC_KEY, is the shared
   # internal-hmac secret from modules/github-app-broker.
@@ -61,6 +63,8 @@ locals {
     GITHUB_CLIENT_ID   = var.github_login_client_id
     JOB_QUOTA_PER_DAY  = tostring(var.job_quota_per_day)
     SNAPSHOT_LOCK_DAYS = tostring(var.snapshot_lock_days)
+    # Read by the AWS SDK for Go v1 (Litestream 0.3): use s3.us-east-1.amazonaws.com, not the global endpoint.
+    AWS_S3_US_EAST_1_REGIONAL_ENDPOINT = "regional"
   }
   api_env = join("", [for k in sort(keys(local.api_env_map)) : "${k}=${local.api_env_map[k]}\n"])
 
@@ -280,8 +284,23 @@ data "aws_cloudfront_cache_policy" "disabled" {
   name = "Managed-CachingDisabled"
 }
 
-data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
-  name = "Managed-AllViewerExceptHostHeader"
+# Like Managed-AllViewerExceptHostHeader, plus CloudFront-Viewer-Address so the API keys rate limits on the
+# real viewer address (the TCP peer is the VPC origin).
+resource "aws_cloudfront_origin_request_policy" "api" {
+  name    = "${var.name_prefix}-api-all-viewer-and-address"
+  comment = "All viewer headers except Host, plus CloudFront-Viewer-Address"
+  cookies_config {
+    cookie_behavior = "all"
+  }
+  query_strings_config {
+    query_string_behavior = "all"
+  }
+  headers_config {
+    header_behavior = "allViewerAndWhitelistCloudFront"
+    headers {
+      items = ["CloudFront-Viewer-Address"]
+    }
+  }
 }
 
 # Intake pages are server-rendered and 60s-cached (03 §2.3 A, "Intake pages").
@@ -495,7 +514,7 @@ resource "aws_cloudfront_distribution" "site" {
       allowed_methods            = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
       cached_methods             = ["GET", "HEAD"]
       cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
-      origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
+      origin_request_policy_id   = aws_cloudfront_origin_request_policy.api.id
       response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
       compress                   = true
     }
@@ -704,10 +723,49 @@ resource "aws_iam_role" "api" {
   tags               = { "shrincs:role" = "web" }
 }
 
-resource "aws_iam_role_policy_attachment" "api_ssm" {
-  role       = aws_iam_role.api.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+resource "aws_iam_role_policy" "api_ssm" {
+  name   = "ssm-agent"
+  role   = aws_iam_role.api.id
+  policy = data.aws_iam_policy_document.ssm_agent.json
 }
+
+# Least-privilege Session Manager / Run Command agent rights (replaces AmazonSSMManagedInstanceCore, which also
+# grants ssm:GetParameter* and other reads). No Parameter Store access.
+data "aws_iam_policy_document" "ssm_agent" {
+  statement {
+    sid = "SsmAgentCore"
+    actions = [
+      "ssm:UpdateInstanceInformation",
+      "ssm:ListInstanceAssociations",
+      "ssm:UpdateInstanceAssociationStatus",
+      "ssm:DescribeInstanceProperties",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid = "SessionManagerChannels"
+    actions = [
+      "ssmmessages:CreateControlChannel",
+      "ssmmessages:CreateDataChannel",
+      "ssmmessages:OpenControlChannel",
+      "ssmmessages:OpenDataChannel",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    sid = "RunCommandMessages"
+    actions = [
+      "ec2messages:AcknowledgeMessage",
+      "ec2messages:DeleteMessage",
+      "ec2messages:FailMessage",
+      "ec2messages:GetEndpoint",
+      "ec2messages:GetMessages",
+      "ec2messages:SendReply",
+    ]
+    resources = ["*"]
+  }
+}
+
 
 data "aws_iam_policy_document" "api" {
   statement {
@@ -807,6 +865,17 @@ resource "aws_instance" "api" {
 
   user_data = local.user_data
 
+  # Boot order: the proxy instance, the S3 gateway endpoint and the subnet's route table (boot_dependencies)
+  # and this SG's egress rules must exist before cloud-init runs apt and fetches the release.
+  depends_on = [
+    terraform_data.boot_dependencies,
+    aws_vpc_security_group_egress_rule.api_to_proxy,
+    aws_vpc_security_group_egress_rule.api_to_s3,
+    aws_vpc_security_group_egress_rule.api_dns,
+    aws_iam_role_policy.api,
+    aws_iam_role_policy.api_ssm,
+  ]
+
   tags        = { Name = "${var.name_prefix}-api-host", "shrincs:role" = "web", "shrincs:backup" = "daily" }
   volume_tags = { "shrincs:role" = "web", "shrincs:backup" = "daily" }
 
@@ -814,7 +883,15 @@ resource "aws_instance" "api" {
   # change (hostnames at launch) is applied with `tofu apply -replace=...aws_instance.api` (infra/README.md).
   lifecycle {
     ignore_changes = [ami, user_data]
+    precondition {
+      condition     = trimspace(var.github_login_client_id) != ""
+      error_message = "github_login_client_id is empty: register shrincs-review-login first (api.env needs GITHUB_CLIENT_ID)."
+    }
   }
+}
+
+resource "terraform_data" "boot_dependencies" {
+  input = var.boot_dependencies
 }
 
 # Auto-recover on system status-check failure (03 §2.3 G).
