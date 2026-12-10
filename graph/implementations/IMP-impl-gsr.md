@@ -16,7 +16,7 @@ baseline: "R0"
 pins:
   - pin: "PIN-R0-impl-gsr"
     path: "."
-    permalink: "https://github.com/bitcoin-gsr/shrincs-gsr/tree/83ec6cc7f2028736796c44b8cb67019930792ebb"
+    permalink: "https://github.com/bitcoin-gsr/shrincs-gsr/tree/83ec6cc7f2028736796c44b8cb67019930792ebb/"
 links:
   - type: "cites"
     target: "PIN-R0-impl-gsr"

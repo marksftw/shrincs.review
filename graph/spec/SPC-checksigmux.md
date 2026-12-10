@@ -21,8 +21,9 @@ pins:
     path: "schnorr-bip340.mediawiki"
     permalink: "https://github.com/pqc-workgroup/CHECKSIGMUX/blob/81bcdb2182341e15ad38089888eac635d4da228413d8a03e904558b90e5d54b6/schnorr-bip340.mediawiki"
 links:
-  - type: "cites"
+  - type: "part-of"
     target: "PIN-R0-csm"
+    note: "spec root of this pin (01 §11.4)"
 license: "MIT"
 ---
 

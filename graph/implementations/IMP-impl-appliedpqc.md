@@ -16,7 +16,7 @@ baseline: "R0"
 pins:
   - pin: "PIN-R0-impl-appliedpqc"
     path: "."
-    permalink: "https://github.com/AppliedPQC/shrincs-rs/tree/e4b37e8c7536ae54f616f55d7e5f73970ad18918"
+    permalink: "https://github.com/AppliedPQC/shrincs-rs/tree/e4b37e8c7536ae54f616f55d7e5f73970ad18918/"
 links:
   - type: "cites"
     target: "PIN-R0-impl-appliedpqc"

@@ -130,5 +130,5 @@ export const IMPLEMENTATIONS: ImpData[] = [
   { key: "impl-chialisp", title: "chialisp-shrincs", summary: "Verify-only family-A port for CLVM at BIP window a5891ec5; empty ctx only. Tier-3.", path: ".", tier: "Tier-3" },
   { key: "impl-rue", title: "rue-shrincs", summary: "Verify-only family-A port in Rue with a Rust driver, BIP window a5891ec5. Tier-3.", path: ".", tier: "Tier-3" },
   { key: "impl-gsr", title: "shrincs-gsr", summary: "Script verifier for a GSR node at BIP window 4cd63a6. No license; run only in isolated CI. Tier-3.", path: ".", tier: "Tier-3" },
-  { key: "libshrincs", title: "libshrincs C implementation of the WOTS+C leaf", summary: "C code and Rocq proofs for the WOTS+C leaf only, transcribed from BIP commit 86cfca6 (not R0). Component-level target.", path: ".", tier: "component" },
+  { key: "libshrincs", title: "libshrincs C implementation of the WOTS+C leaf", summary: "C code and Rocq proofs for the WOTS+C leaf only, transcribed from BIP commit 86cfca6 (not R0). Component-level target.", path: "proof/theorem.v", tier: "component" },
 ];

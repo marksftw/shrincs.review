@@ -16,7 +16,7 @@ baseline: "R0"
 pins:
   - pin: "PIN-R0-impl-flockroot"
     path: "."
-    permalink: "https://github.com/starius/flockroot/tree/246f2559e7447f2471f5b0cddfb625232b7ce00d"
+    permalink: "https://github.com/starius/flockroot/tree/246f2559e7447f2471f5b0cddfb625232b7ce00d/"
 links:
   - type: "cites"
     target: "PIN-R0-impl-flockroot"

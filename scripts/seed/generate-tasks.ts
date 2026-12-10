@@ -202,7 +202,11 @@ function pinsFor(targets: string[]): Val[] {
     if (!ref && id.startsWith("PIN-R0-")) {
       const p = pin(id.slice("PIN-R0-".length));
       const path = Object.keys(p.paths)[0] ?? ".";
-      ref = { pin: id, path, permalink: `https://github.com/${p.repo}/tree/${p.commit}` };
+      const blob = p.paths[path];
+      const permalink = path === "." ? `https://github.com/${p.repo}/tree/${p.commit}/`
+        : path.endsWith("/") ? `https://github.com/${p.repo}/tree/${p.commit}/${path.slice(0, -1)}`
+        : `https://github.com/${p.repo}/blob/${p.commit}/${path}`;
+      ref = { pin: id, path, blob: blob && blob !== "unverified" ? blob : undefined, permalink };
     }
     if (!ref) continue;
     const key = JSON.stringify(ref);

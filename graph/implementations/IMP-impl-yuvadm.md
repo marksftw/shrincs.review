@@ -16,7 +16,7 @@ baseline: "R0"
 pins:
   - pin: "PIN-R0-impl-yuvadm"
     path: "."
-    permalink: "https://github.com/yuvadm/shrincs/tree/fa5eb85a664562efc74a50a99b69e4cdf71819ca"
+    permalink: "https://github.com/yuvadm/shrincs/tree/fa5eb85a664562efc74a50a99b69e4cdf71819ca/"
 links:
   - type: "cites"
     target: "PIN-R0-impl-yuvadm"

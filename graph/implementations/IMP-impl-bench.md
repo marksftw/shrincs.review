@@ -16,7 +16,7 @@ baseline: "R0"
 pins:
   - pin: "PIN-R0-impl-bench"
     path: "."
-    permalink: "https://github.com/jonasnick/shrincs-bench/tree/13dd66d11acad092b0bf2dae64c511eb5570bd67"
+    permalink: "https://github.com/jonasnick/shrincs-bench/tree/13dd66d11acad092b0bf2dae64c511eb5570bd67/"
 links:
   - type: "cites"
     target: "PIN-R0-impl-bench"

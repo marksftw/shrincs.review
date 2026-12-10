@@ -20,9 +20,9 @@ pins:
     lines: "1-3310"
     permalink: "https://github.com/SHRINCS/shrincs-bip/blob/5a6878a03bb9e7be713b310f3d7ca31d8a05ec14/SHRINCS.md"
 links:
-  - type: "cites"
+  - type: "part-of"
     target: "PIN-R0-bip"
-    note: "the pin this root node represents"
+    note: "spec root of this pin (01 §11.4)"
 license: "MIT"
 ---
 

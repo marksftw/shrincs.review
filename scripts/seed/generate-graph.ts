@@ -29,7 +29,7 @@ function spcNodes(): Node[] {
       ...common("SPC-shrincs-md", "spec-section", "SHRINCS.md (the BIP draft, whole document)", "Root node of the SHRINCS specification at baseline R0: the draft BIP text in SHRINCS/shrincs-bip, 3,310 lines. Every SHRINCS.md section node is part of it."),
       baseline: "R0",
       pins: [{ pin: "PIN-R0-bip", path: "SHRINCS.md", blob: SHRINCS_MD_BLOB, lines: "1-3310", permalink: blobUrl(BIP_REPO, BIP_COMMIT, "SHRINCS.md") }],
-      links: [{ type: "cites", target: "PIN-R0-bip", note: "the pin this root node represents" }],
+      links: [{ type: "part-of", target: "PIN-R0-bip", note: "spec root of this pin (01 §11.4)" }],
       license: "MIT",
     },
     body: "# SHRINCS.md at R0\n\nRoot of the specification part of the knowledge graph. Section nodes link here with `part-of`. Line numbers on section nodes refer to this blob. For the authoritative wording, read the pinned file; this node only describes its structure, in our own words.\n\nCompanion document of the same pin: `SPC-docs-state-md`.",
@@ -72,7 +72,7 @@ function spcNodes(): Node[] {
         { pin: "PIN-R0-csm", path: "leaf-version-0xc2.mediawiki", permalink: blobUrl(CSM_REPO, CSM_COMMIT, "leaf-version-0xc2.mediawiki") },
         { pin: "PIN-R0-csm", path: "schnorr-bip340.mediawiki", permalink: blobUrl(CSM_REPO, CSM_COMMIT, "schnorr-bip340.mediawiki") },
       ],
-      links: [{ type: "cites", target: "PIN-R0-csm" }],
+      links: [{ type: "part-of", target: "PIN-R0-csm", note: "spec root of this pin (01 §11.4)" }],
       license: "MIT",
     },
     body: "# CHECKSIGMUX\n\nRoot of the Bitcoin-integration part of the specification graph. The drafts are BSD-3-Clause in text; quotations follow the 300/800-word limits with Template A.",
@@ -137,7 +137,7 @@ function impNodes(): Node[] {
   return IMPLEMENTATIONS.map((m) => {
     const p = pin(m.key);
     const id = `IMP-${m.key}`;
-    const permalink = m.path === "." ? `https://github.com/${p.repo}/tree/${p.commit}` : blobUrl(p.repo, p.commit, m.path);
+    const permalink = m.path === "." ? `https://github.com/${p.repo}/tree/${p.commit}/` : blobUrl(p.repo, p.commit, m.path);
     const pinRef: { [k: string]: Val } = { pin: `PIN-R0-${m.key}`, path: m.path, blob: m.blob, permalink };
     return {
       dir: "graph/implementations",
