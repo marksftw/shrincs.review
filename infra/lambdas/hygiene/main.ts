@@ -6,7 +6,7 @@ import { LambdaInvoker } from "../lib/aws/lambda.ts";
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
 import { BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
-import { GitHubClient } from "../lib/github.ts";
+import { BaseBranchMissingError, GitHubClient } from "../lib/github.ts";
 import type { FetchLike, FunctionInvoker, SecretStore, TokenSource } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
@@ -72,7 +72,13 @@ export function makeHygieneHandler(cfg: HygieneConfig, ports: HygienePorts) {
       log.info("hygiene.done", { delivery: event.delivery, kind: event.kind, ...res, github_calls: gh.used });
       return res;
     } catch (e) {
-      log.error("hygiene.failed", { delivery: event.delivery, kind: event.kind, error: e, github_calls: gh.used });
+      if (e instanceof BaseBranchMissingError) {
+        // No trusted policy/roster to evaluate against until main exists. Expected before the first push; finishing
+        // cleanly avoids a FunctionError and two async retries per event. Nothing is labelled or closed.
+        log.warn("hygiene.base-missing", { delivery: event.delivery, kind: event.kind, pr: event.pr?.number ?? null, branch: e.branch, status: e.status, github_calls: gh.used });
+        return { evaluated: [], closed: [], intake: [], skipped: "base-missing" };
+      }
+      log.error("hygiene.failed",{ delivery: event.delivery, kind: event.kind, error: e, github_calls: gh.used });
       throw e; // async invoke: Lambda retries, then the reconciler's sweep catches up (REQ-741)
     } finally {
       trees.cleanup();

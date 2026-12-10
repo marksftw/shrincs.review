@@ -214,4 +214,25 @@ describe("hygiene main", () => {
     expect(((await h(prEvent("pull_request.synchronize"))) as HygieneResult).evaluated).toEqual([5]);
     expect(api.events[0]!.body.type).toBe("pr.synchronized");
   });
+
+  // Staging, session 3: `GET .../git/ref/heads/main -> 404` before main exists made every event a FunctionError
+  // (plus two async retries). Now: one structured warn line and a clean, neutral result; nothing is touched.
+  for (const status of [404, 409]) {
+    it(`finishes cleanly with hygiene.base-missing when main does not exist yet (${status})`, async () => {
+      const gh = github();
+      const api = taskApi();
+      const lines: { level: string; msg: string; data?: Record<string, unknown> }[] = [];
+      const logger = { ...quiet, warn: (msg: string, data?: Record<string, unknown>) => void lines.push({ level: "warn", msg, data }), error: (msg: string, data?: Record<string, unknown>) => void lines.push({ level: "error", msg, data }) };
+      const missing = (r: FakeRequest) => (r.url.pathname === `/repos/${REPO}/git/ref/heads/main` ? jsonResponse({ message: status === 404 ? "Not Found" : "Git Repository is empty." }, status) : undefined);
+      const f = fakeFetch(missing, gh.route, api.route);
+      const h = makeHygieneHandler(configFromEnv(env), { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: new FakeInvoker(), tokens: new StaticTokenSource("ghs_hygiene"), fetch: f, sleep: async () => {}, scratchDir: mkdtempSync(join(tmpdir(), "hyg-")), logger: logger as never });
+      expect(await h(prEvent())).toEqual({ evaluated: [], closed: [], intake: [], skipped: "base-missing" });
+      expect(lines).toEqual([{ level: "warn", msg: "hygiene.base-missing", data: expect.objectContaining({ branch: "main", status, pr: 5 }) }]);
+      expect(gh.checks).toEqual([]);
+      expect(gh.labels).toEqual([]);
+      expect(gh.closed).toEqual([]);
+      expect(api.events).toEqual([]);
+      expect(f.requests).toHaveLength(1); // only the ref lookup; it is not retried
+    });
+  }
 });

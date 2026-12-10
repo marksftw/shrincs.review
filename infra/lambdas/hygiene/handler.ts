@@ -175,6 +175,8 @@ export interface HygieneResult {
   evaluated: number[];
   closed: number[];
   intake: string[];
+  /** Set when nothing could be evaluated, e.g. `base-missing` before the default branch exists (ADR 5062). */
+  skipped?: "base-missing";
 }
 
 /** Entry point for `pull_request.*` and `merge_group.checks_requested` events routed to `hygiene`. */

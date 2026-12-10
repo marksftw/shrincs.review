@@ -31,6 +31,20 @@ export class BudgetExhaustedError extends Error {
   }
 }
 
+/**
+ * The base branch does not exist (404: no such ref, 409: empty repository). Expected until the content repo's
+ * `main` is first pushed; callers log `<fn>.base-missing` and finish cleanly instead of failing (ADR 5062).
+ */
+export class BaseBranchMissingError extends Error {
+  constructor(
+    readonly branch: string,
+    readonly status: number,
+  ) {
+    super(`github: branch ${branch} does not exist yet (${status})`);
+    this.name = "BaseBranchMissingError";
+  }
+}
+
 export class RateLimitedError extends Error {
   constructor(readonly waitMs: number) {
     super(`github: rate limited for ${Math.ceil(waitMs / 1000)} s, longer than the allowed wait`);
@@ -353,6 +367,24 @@ export class GitHubClient {
   }
   async getRef(ref: string): Promise<string> {
     return (await this.request<{ object: { sha: string } }>("GET", this.r(`/git/ref/${ref}`))).data.object.sha;
+  }
+  /** SHA at `refs/heads/<branch>`; throws BaseBranchMissingError when the branch (or any commit) does not exist yet. */
+  async getBranchSha(branch: string): Promise<string> {
+    const r = await this.request<{ object?: { sha?: string } }>("GET", this.r(`/git/ref/heads/${branch}`), { allow: [404, 409] });
+    if (r.status === 404 || r.status === 409) throw new BaseBranchMissingError(branch, r.status);
+    const sha = r.data?.object?.sha;
+    if (typeof sha !== "string") throw new Error(`github: no sha for heads/${branch}`);
+    return sha;
+  }
+  /** True when `refs/heads/<branch>` exists. */
+  async branchExists(branch: string): Promise<boolean> {
+    try {
+      await this.getBranchSha(branch);
+      return true;
+    } catch (e) {
+      if (e instanceof BaseBranchMissingError) return false;
+      throw e;
+    }
   }
   async compareCommits(base: string, head: string): Promise<{ status: string; ahead_by: number; behind_by: number; commits: GhCommit[]; files?: GhPullFile[] }> {
     return (await this.request<{ status: string; ahead_by: number; behind_by: number; commits: GhCommit[]; files?: GhPullFile[] }>("GET", this.r(`/compare/${base}...${head}`))).data;
