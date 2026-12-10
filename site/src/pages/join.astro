@@ -55,10 +55,10 @@ const pubkey = snapshot.status.protocol.minisign_pubkey;
       <dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd>
       <dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd>
       <dt>Signing key</dt><dd class="mono">{pubkey ?? "minisign public key not published in this build"}</dd>
-      <dt>Signed original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a></dd>
+      <dt>Tagged original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a></dd>
       <dt>Mirror</dt><dd><a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
     </dl>
-    <p class="text-sm muted">Check the hash with <code>sha256sum protocol.txt</code>. Signature checking with <code>minisign -V</code> is recommended but optional. The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
+    <p class="text-sm muted">Check the hash with <code>sha256sum protocol.txt</code>. Signatures (the owner-signed git tag, and a minisign signature once its key is published above) are recommended checks but optional. The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
     {protocol.present
       ? <pre class="card whitespace-pre-wrap mono text-sm max-h-[40rem] overflow-y-auto" data-protocol-text tabindex="0" aria-label="Full protocol text">{protocol.text}</pre>
       : <p class="card" data-protocol-missing>The protocol document has not been published in this repository yet. The join line above will work once version {protocol.version} is tagged.</p>}

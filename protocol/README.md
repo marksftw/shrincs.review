@@ -23,16 +23,25 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
 
 ## Signing
 
-Releases are signed offline with **minisign** by the project owner (03 §2.3 A, Q-I16). Signing and tagging are
-**owner actions** and have not happened yet: **version 0.2.0 is currently unsigned** and untagged, and the public key
-is pending. Until then the SHA-256 in `SHA256SUMS` and `README.md` is the only integrity check. Signature checking is
-recommended but optional, so `git`, `gh` and `curl` alone suffice (C29).
+Each release has two independent integrity marks. Check whichever exist; this text stays true in both states.
+
+1. **Git tag `protocol-v<version>`, signed by the owner.** Created by the owner (not automated) on the commit that
+   carries the release. Check it with `git tag -v protocol-v0.2.0` (needs the owner's public key in your
+   allowed-signers file) or look for "Verified" on the tag on GitHub. Whether a tag exists, and how it is signed,
+   is visible on GitHub; this file does not record it.
+2. **minisign signature** (03 §2.3 A, Q-I16). The owner signs `protocol.txt` offline and publishes
+   `protocol.txt.minisig` next to it and the public key on `/join` and in `/api/v1/status`
+   (`protocol.minisign_pubkey`). Until the owner publishes them, those places say the key is not published, and
+   there is no `.minisig` file to check.
+
+The SHA-256 in `SHA256SUMS` and `README.md` is always available. Signature checking is recommended but optional, so
+`git`, `gh` and `curl` alone suffice (C29).
 
 Owner steps at release time (not automated):
 
 ```sh
 minisign -S -s <offline-secret-key> -m protocol/protocol.txt   # writes protocol.txt.minisig
-git tag -s protocol-v0.2.0 && git push origin protocol-v0.2.0
+git tag -s protocol-v0.2.0 && git push origin protocol-v0.2.0  # SSH or GPG signing, per the owner's git config
 ```
 
 ## Clean room

@@ -104,6 +104,11 @@ describe("protocol", () => {
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(sum);
     expect(text.toString("utf8").split("\n").slice(0, 3).join("\n")).toMatch(/Version: 0\.2\.0\nDate: 2026-12-10/);
   });
+  it("no doc or page claims a signing state that can go stale (outside report, session 4)", () => {
+    for (const f of ["README.md", "protocol/README.md", "site/src/pages/join.astro", "site/src/pages/status/index.astro"]) {
+      expect(readFileSync(join(root, f), "utf8"), f).not.toMatch(/\bunsigned\b|\buntagged\b|not yet tagged|not yet signed/i);
+    }
+  });
   it("has one template per task kind", () => {
     const files = readdirSync(join(root, "protocol/templates")).sort();
     expect(files).toEqual([...TASK_KINDS].map((k) => `${k}.md`).sort());
