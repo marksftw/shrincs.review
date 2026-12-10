@@ -463,7 +463,7 @@ resource "aws_iam_role_policy" "dispatcher" {
       {
         Sid      = "StageInput"
         Effect   = "Allow"
-        Action   = ["s3:PutObject"]
+        Action   = ["s3:PutObject", "s3:AbortMultipartUpload"] # tarballs stream as multipart uploads (ADR 5037)
         Resource = "${aws_s3_bucket.staging.arn}/jobs/*"
       },
       {
@@ -514,7 +514,7 @@ resource "aws_iam_role_policy" "collector" {
     Statement = [
       { Sid = "ReadResults", Effect = "Allow", Action = "s3:GetObject", Resource = "${aws_s3_bucket.results.arn}/results/*" },
       { Sid = "WritePublicLogs", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::${var.artifacts_bucket_name}/logs/*" },
-      { Sid = "SingleCollectionGuard", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:UpdateItem"], Resource = aws_dynamodb_table.jobs.arn },
+      { Sid = "SingleCollectionGuard", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"], Resource = aws_dynamodb_table.jobs.arn },
       { Sid = "BrokerCollectorOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.broker_arns.collector }
     ]
   })

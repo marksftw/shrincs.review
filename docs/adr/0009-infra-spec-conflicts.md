@@ -40,7 +40,8 @@ The owner also decided:
 ## Consequences
 - Because no CA other than Amazon may issue for the domain, origin TLS can't use a public certificate on the host.
   CloudFront → API host traffic is HTTP on the VPC origin, inside AWS's network. Viewer TLS terminates at CloudFront
-  with ACM. Related choices are in the 5001–5009 ADRs (infra work package).
+  with ACM. The related choices are in ADR 5001 (private API host and boot), 5002 (egress proxy allow-lists), 5003
+  (hostnames and the launch switch) and 5004 (Lambda packaging and feature switches).
 - The API host has no internet route. It reaches GitHub, Secrets Manager, SSM and CloudWatch Logs through the egress
   proxy's per-source allow-list, and S3 through the gateway endpoint.
 - The CAA records sit on the managed names before launch. A CAA record at the apex would stop the current apex host
