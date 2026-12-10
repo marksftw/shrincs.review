@@ -198,7 +198,7 @@ export class Dispatcher {
     ];
     return {
       LaunchTemplate: { LaunchTemplateId: template, Version: "$Default" },
-      SubnetId: subnets[h.readUInt32BE(0) % subnets.length]!,
+      NetworkInterfaces: [{ DeviceIndex: 0, SubnetId: subnets[h.readUInt32BE(0) % subnets.length]!, Groups: [...this.d.config.securityGroupIds], AssociatePublicIpAddress: false, DeleteOnTermination: true }],
       MinCount: 1,
       MaxCount: 1,
       ...(market === "spot" ? { InstanceMarketOptions: { MarketType: "spot" as const, SpotOptions: { SpotInstanceType: "one-time" as const, InstanceInterruptionBehavior: "terminate" as const } } } : {}),
@@ -211,7 +211,7 @@ export class Dispatcher {
 
   private async launch(job: JobRecord, market: Market): Promise<Outcome> {
     const template = this.d.config.launchTemplates[job.job_type];
-    if (!template || this.d.config.subnets.length === 0) {
+    if (!template || this.d.config.subnets.length === 0 || this.d.config.securityGroupIds.length === 0) {
       await this.d.jobs.updateItem(job.job_id, { state: "FAILED", reason: "no-launch-template", finished_at: iso(this.d.now()) }, { state_in: ["QUEUED"] });
       return `failed:no-launch-template`;
     }
@@ -219,6 +219,8 @@ export class Dispatcher {
     try {
       instanceId = (await this.d.ec2.runInstances(this.runRequest(job, market, template))).InstanceId;
     } catch (e) {
+      // Only genuine Spot capacity errors fall back; anything else (IAM, bad parameters, throttling) is rethrown so
+      // the SQS message fails visibly and is retried / dead-lettered instead of silently costing on-demand.
       if (market !== "spot" || !CAPACITY_ERRORS.has((e as Error).name)) throw e;
       market = "on-demand"; // no Spot capacity: fall back at once rather than leave the job queued
       instanceId = (await this.d.ec2.runInstances(this.runRequest(job, market, template))).InstanceId;

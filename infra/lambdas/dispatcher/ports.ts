@@ -40,7 +40,8 @@ export interface DispatcherTaskApiPort {
 
 export interface RunInstancesRequest {
   LaunchTemplate: { LaunchTemplateId: string; Version?: string };
-  SubnetId: string;
+  /** The launch templates define `network_interfaces`, so the subnet goes here, never as a top-level SubnetId. */
+  NetworkInterfaces: [{ DeviceIndex: 0; SubnetId: string; Groups: string[]; AssociatePublicIpAddress: false; DeleteOnTermination: true }];
   MinCount: 1;
   MaxCount: 1;
   InstanceMarketOptions?: { MarketType: "spot"; SpotOptions: { SpotInstanceType: "one-time"; InstanceInterruptionBehavior: "terminate" } };
@@ -76,6 +77,8 @@ export interface DispatcherConfig {
   /** Launch template ID per job type (env LAUNCH_TEMPLATES, JSON). */
   launchTemplates: Record<string, string>;
   subnets: string[];
+  /** Runner security group(s) (env RUNNER_SECURITY_GROUP_IDS); restated because NetworkInterfaces replaces the template's. */
+  securityGroupIds: string[];
   maxRunningVms: number;
   maxJobHoursPerDay: number;
   debounceSeconds: number;

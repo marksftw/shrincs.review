@@ -36,7 +36,7 @@ function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) =
   let iid = 0;
   const deps: DispatcherDeps = {
     config: {
-      stagingBucket: "shrincs-review-staging", launchTemplates: { "harness-untrusted": "lt-0abc" }, subnets: ["subnet-1", "subnet-2"],
+      stagingBucket: "shrincs-review-staging", launchTemplates: { "harness-untrusted": "lt-0abc" }, subnets: ["subnet-1", "subnet-2"], securityGroupIds: ["sg-runner"],
       maxRunningVms: 4, maxJobHoursPerDay: 40, debounceSeconds: 120, tarballMaxBytes: 1024 * 1024, enabledJobTypes: ["harness-untrusted"],
       baseRef: "main", capRetrySeconds: 300, maxDeferrals: 2,
     },
@@ -122,6 +122,9 @@ describe("dispatcher", () => {
     const run = calls.run[0]!;
     expect(run.InstanceMarketOptions?.MarketType).toBe("spot");
     expect(run.LaunchTemplate.LaunchTemplateId).toBe("lt-0abc");
+    // The template defines network_interfaces: subnet via NetworkInterfaces, never a top-level SubnetId.
+    expect(run).not.toHaveProperty("SubnetId");
+    expect(run.NetworkInterfaces).toEqual([{ DeviceIndex: 0, SubnetId: expect.stringMatching(/^subnet-[12]$/), Groups: ["sg-runner"], AssociatePublicIpAddress: false, DeleteOnTermination: true }]);
     expect(run.ClientToken.length).toBeLessThanOrEqual(64);
     expect(run.TagSpecifications[0]!.Tags).toContainEqual({ Key: "shrincs:role", Value: "job" });
     const iid = "i-00000000000000001";
@@ -203,6 +206,26 @@ describe("dispatcher", () => {
     expect(jobs.job(jobId(7, "harness-untrusted", SHA1)).market).toBe("on-demand");
   });
 
+  it("falls back for every Spot capacity error code", async () => {
+    for (const code of ["SpotMaxPriceTooLow", "MaxSpotInstanceCountExceeded", "InsufficientCapacity", "UnfulfillableCapacity"]) {
+      const { d, calls } = setup({ spotError: code });
+      await d.handle(await arrive(d, calls, prEvent()));
+      expect(calls.run, code).toHaveLength(2);
+    }
+  });
+
+  it("fails loudly on a non-capacity Spot error: no on-demand fallback, job stays QUEUED, SQS message fails", async () => {
+    for (const code of ["UnauthorizedOperation", "InvalidParameterCombination", "RequestLimitExceeded"]) {
+      const { d, deps, calls, jobs } = setup({ spotError: code });
+      const m = await arrive(d, calls, prEvent());
+      await expect(d.handle(m), code).rejects.toThrow("no capacity");
+      expect(calls.run, code).toHaveLength(1);
+      expect(jobs.job(jobId(7, "harness-untrusted", SHA1)).state).toBe("QUEUED");
+      expect(await makeHandler(deps)({ Records: [{ messageId: "m9", body: JSON.stringify(m) }] })).toEqual({ batchItemFailures: [{ itemIdentifier: "m9" }] });
+      expect(calls.run.every((r) => r.InstanceMarketOptions)).toBe(true);
+    }
+  });
+
   it("terminates the VM and reports failure when the tarball exceeds the cap (T-11)", async () => {
     const { d, calls } = setup({ tarball: 2 * 1024 * 1024 });
     expect(await d.handle(await arrive(d, calls, prEvent()))).toEqual(["failed:input-too-large"]);
@@ -260,9 +283,9 @@ describe("dispatcher", () => {
 describe("dispatcher main", () => {
   it("parses configuration", async () => {
     const env: Record<string, string> = Object.fromEntries(REQUIRED_ENV.map((k) => [k, "1"]));
-    Object.assign(env, { LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-a, subnet-b", TARBALL_MAX_MIB: "200", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40", PUSH_DEBOUNCE_SECONDS: "120" });
+    Object.assign(env, { LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-a, subnet-b", RUNNER_SECURITY_GROUP_IDS: "sg-1", TARBALL_MAX_MIB: "200", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40", PUSH_DEBOUNCE_SECONDS: "120" });
     const c = configFromEnv(env);
-    expect(c).toMatchObject({ subnets: ["subnet-a", "subnet-b"], tarballMaxBytes: 200 * 1024 * 1024, enabledJobTypes: ["harness-untrusted"], maxRunningVms: 4 });
+    expect(c).toMatchObject({ subnets: ["subnet-a", "subnet-b"], securityGroupIds: ["sg-1"],tarballMaxBytes: 200 * 1024 * 1024, enabledJobTypes: ["harness-untrusted"], maxRunningVms: 4 });
     expect(() => configFromEnv({})).toThrow(/missing env/);
   });
 });

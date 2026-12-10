@@ -6,10 +6,11 @@ import { S3ObjectStore } from "../lib/aws/s3.ts";
 import { BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient } from "../lib/github.ts";
-import type { FetchLike, FunctionInvoker, ObjectStore, ScannableTable, TokenSource } from "../lib/ports.ts";
+import type { FetchLike, FunctionInvoker, HeadableObjectStore, ScannableTable, TokenSource } from "../lib/ports.ts";
 import { DynamoJobsTable } from "../dispatcher/jobs-table.ts";
 import { makeHandler, type CollectorEvent } from "./handler.ts";
 import type { CollectorConfig, CollectorDeps } from "./ports.ts";
+import { ResultError } from "./result.ts";
 
 export const REQUIRED_ENV = [
   "AWS_REGION",
@@ -41,7 +42,7 @@ export function configFromEnv(env: Record<string, string | undefined>): Collecto
 export interface CollectorPorts {
   invoker: FunctionInvoker;
   table: ScannableTable;
-  store: ObjectStore;
+  store: HeadableObjectStore;
   tokens?: TokenSource;
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
@@ -62,9 +63,15 @@ export function makeCollectorHandler(env: Record<string, string | undefined>, po
       config,
       jobs,
       s3: {
+        // HeadObject first: an object over maxBytes is refused before any byte is buffered (the S3 event's size is
+        // only a hint). The post-GET length check stays for an object replaced between HEAD and GET.
         getObject: async (r) => {
+          const h = await ports.store.head(r.Bucket, r.Key);
+          if (!h) throw new Error("result-collector: result object missing");
+          if (h.size > r.maxBytes) throw new ResultError("too-large");
           const b = await ports.store.get(r.Bucket, r.Key);
           if (!b) throw new Error("result-collector: result object missing");
+          if (b.byteLength > r.maxBytes) throw new ResultError("too-large");
           return b;
         },
         // Content-Disposition is not exposed by ObjectStore.put; S3/CloudFront serve inline by default.
