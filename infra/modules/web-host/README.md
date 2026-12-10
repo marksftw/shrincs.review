@@ -9,6 +9,7 @@ Component A: the edge, the private API host and the site deployer (ADR 5001).
   - `/data/api/*` and `/data/api-manifest.json` (60-second cache): the same bucket with no origin path;
   - `/api/*`, `/auth/*`, `/internal/*`, `/healthz`: the API host through `aws_cloudfront_vpc_origin` (HTTP to `api_port`, default 8080, inside the VPC), caching disabled, all viewer headers except Host;
   - `/findings/FND-*`: an origin group, the static page first and the API host's intake page on 403/404 (03 §2.3 A), 60-second cache.
+  - Unknown site paths (default behaviour only): the `edge-not-found` Lambda@Edge origin-response turns S3's 403 AccessDenied / 404 for a missing key into the site's `/404.html` with status 404 and `X-Robots-Tag: noindex` (ADR 5072). There is deliberately no `custom_error_response`: it is distribution-wide and would replace the Task API's 403/404 JSON bodies.
   - Response headers: the 03 §2.3 A CSP, `nosniff`, `X-Frame-Options: DENY`, short HSTS.
 - **Artifacts distribution**: origin path `/logs`, so only the public log prefix is reachable (never `releases/`); `Content-Security-Policy: sandbox`, cookie-less.
 - **API host**: `t4g.medium`, `standard` credits, 64 GiB encrypted gp3, IMDSv2 hop 1, no key pair, SSM only, in the **private** API subnet with **no public IP**. The SG allows only `api_port` from the CloudFront origin-facing prefix list and, once its ID is known, the `CloudFront-VPCOrigins-Service-SG`; egress is the egress proxy, the S3 gateway endpoint and the resolver. Status-check auto-recover alarm; DLM daily snapshots, keep 7.

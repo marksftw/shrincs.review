@@ -7,7 +7,7 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EXPECTED_CSP, errorShapeProblem } from "../smoke/checks.ts";
+import { EXPECTED_CSP, errorShapeProblem, notFoundProblem } from "../smoke/checks.ts";
 import { parseArgs, renderHuman, runSmoke } from "../smoke/cli.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
@@ -24,6 +24,7 @@ function siteRoot(): string {
   }
   mkdirSync(join(dir, "swarm"), { recursive: true });
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>home</title>");
+  writeFileSync(join(dir, "404.html"), "<!doctype html><title>Not found</title><h1>Page not found</h1>");
   writeFileSync(join(dir, "swarm", "protocol.txt"), "protocol\n");
   return dir;
 }
@@ -62,6 +63,11 @@ beforeAll(async () => {
     const headers: Record<string, string> = { "strict-transport-security": "max-age=86400", "x-content-type-options": "nosniff" };
     if (!(state.broken && p === "/")) headers["content-security-policy"] = EXPECTED_CSP;
     if (state.broken && p === "/join") headers["set-cookie"] = "tracker=1";
+    // What staging did before ADR 5072: S3 behind OAC without ListBucket answers 403 AccessDenied XML.
+    if (state.broken && p === "/nope-404") {
+      res.writeHead(403, { ...headers, "content-type": "application/xml" }).end('<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>');
+      return;
+    }
     if (/^\/(api|auth|internal)\//.test(p) || p === "/healthz" || p.startsWith("/findings/FND-")) {
       for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
       return fakeApi(req, res);
@@ -97,6 +103,13 @@ describe("smoke runner", () => {
     expect(errorShapeProblem("<html>")).toMatch(/JSON/);
   });
 
+  it("recognises the site's 404 page and rejects S3's AccessDenied XML", () => {
+    expect(notFoundProblem(404, "text/html; charset=utf-8", "<!doctype html><h1>Page not found</h1>")).toBeNull();
+    expect(notFoundProblem(403, "application/xml", '<?xml version="1.0"?><Error><Code>AccessDenied</Code></Error>')).toMatch(/S3 error XML/);
+    expect(notFoundProblem(200, "text/html", "<!doctype html>")).toMatch(/want 404/);
+    expect(notFoundProblem(404, "application/json", '{"error":"invalid-input"}')).toMatch(/text\/html/);
+  });
+
   it("parses arguments", () => {
     expect(parseArgs(["--", "--base", "https://staging.shrincs.review"])).toMatchObject({ mode: "smoke", base: "https://staging.shrincs.review" });
     expect(parseArgs(["phase-exit", "--phase", "2", "--base", "https://staging.shrincs.review", "--json"])).toMatchObject({ mode: "phase-exit", phase: 2, json: true });
@@ -111,7 +124,7 @@ describe("smoke runner", () => {
     expect(r.results.filter((c) => !c.ok)).toEqual([]);
     expect(r.ok).toBe(true);
     const names = r.results.map((c) => c.name);
-    for (const n of ["GET /", "GET /join", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP"]) {
+    for (const n of ["GET /", "GET /nope-404", "GET /join", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP"]) {
       expect(names).toContain(n);
     }
     expect(renderHuman(r)).toMatch(/0 failed: OK/);
@@ -123,7 +136,7 @@ describe("smoke runner", () => {
       const r = await runSmoke(parseArgs(["--base", base, "--artifacts", artifactsBase, "--log-path", "/logs/job-1/log.txt"]));
       const failed = r.results.filter((c) => !c.ok).map((c) => c.name);
       expect(r.ok).toBe(false);
-      expect(failed).toEqual(expect.arrayContaining(["CSP /", "no cookies /join", "POST /internal/events unsigned", "artifacts /logs/job-1/log.txt CSP"]));
+      expect(failed).toEqual(expect.arrayContaining(["CSP /", "no cookies /join", "POST /internal/events unsigned", "artifacts /logs/job-1/log.txt CSP", "GET /nope-404"]));
     } finally {
       state.broken = false;
     }

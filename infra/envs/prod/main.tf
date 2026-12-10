@@ -66,7 +66,7 @@ resource "terraform_data" "guards" {
 
 check "lambda_zips_present" {
   assert {
-    condition = alltrue([for n in ["webhook-ingest", "hygiene", "broker", "merge-queue", "reconciler", "sweeper", "site-deployer"] :
+    condition = alltrue([for n in ["webhook-ingest", "hygiene", "broker", "merge-queue", "reconciler", "sweeper", "site-deployer", "edge-not-found"] :
     fileexists("${var.lambda_dist_dir}/${n}.zip")])
     error_message = "Lambda zips are missing under ${var.lambda_dist_dir}; build them before apply."
   }

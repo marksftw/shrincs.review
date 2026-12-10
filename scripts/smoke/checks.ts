@@ -82,7 +82,28 @@ export async function staticChecks(o: SmokeOptions, get = getter(o)): Promise<Ch
     const cookie = res.headers.get("set-cookie");
     out.push(cookie ? fail(`no cookies ${path}`, "static page sets a cookie") : pass(`no cookies ${path}`, "none"));
   }
+  out.push(await notFoundCheck(get));
   return out;
+}
+
+/** An unknown site path. Must be the site's HTML 404 page, never S3's 403 AccessDenied XML (ADR 5072). */
+export const UNKNOWN_SITE_PATH = "/nope-404";
+
+/** Problem with an unknown-path response, or null when it is the site's 404 page with status 404. */
+export function notFoundProblem(status: number, contentType: string, body: string): string | null {
+  if (/<Error>\s*<Code>/.test(body) || /AccessDenied|NoSuchKey/.test(body)) return `status ${status} with the S3 error XML (no site 404 page)`;
+  if (status !== 404) return `status ${status} (want 404)`;
+  if (!contentType.toLowerCase().includes("text/html")) return `content-type ${JSON.stringify(contentType)} (want text/html)`;
+  if (!/<html|<!doctype html/i.test(body)) return "body is not an HTML page";
+  return null;
+}
+
+async function notFoundCheck(get: Get): Promise<CheckResult> {
+  const name = `GET ${UNKNOWN_SITE_PATH}`;
+  const r = await get(UNKNOWN_SITE_PATH);
+  if ("error" in r) return fail(name, r.error);
+  const problem = notFoundProblem(r.res.status, r.res.headers.get("content-type") ?? "", r.body);
+  return problem ? fail(name, problem) : pass(name, "404 with the site's HTML 404 page");
 }
 
 export async function apiChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {

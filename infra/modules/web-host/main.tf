@@ -486,6 +486,12 @@ resource "aws_cloudfront_distribution" "site" {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.viewer_request.arn
     }
+    # Unknown site paths: the site's 404 page with status 404 (ADR 5072). Default behaviour only.
+    lambda_function_association {
+      event_type   = "origin-response"
+      lambda_arn   = aws_lambda_function.edge_not_found.qualified_arn
+      include_body = false
+    }
   }
 
   ordered_cache_behavior {
@@ -1093,4 +1099,72 @@ resource "aws_lambda_permission" "deployer_schedule" {
   function_name = aws_lambda_function.deployer.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.deployer.arn
+}
+
+# ---------------------------------------------------------------- edge-not-found (Lambda@Edge, ADR 5072)
+# Origin-response on the site distribution's DEFAULT behaviour only: S3's 403 AccessDenied / 404 NoSuchKey for a
+# missing key becomes the site's /404.html with status 404. Not a custom_error_response: those apply to every
+# behaviour and would replace the Task API's 403/404 JSON bodies. Lambda@Edge: us-east-1, x86_64, no environment,
+# a published version. Logs land in /aws/lambda/us-east-1.<name> in each edge region that ran it.
+
+locals {
+  edge_nf_fn  = "${var.name_prefix}-edge-not-found"
+  edge_nf_zip = "${var.lambda_dist_dir}/edge-not-found.zip"
+}
+
+data "aws_iam_policy_document" "edge_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com", "edgelambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "edge_not_found" {
+  name               = local.edge_nf_fn
+  assume_role_policy = data.aws_iam_policy_document.edge_assume.json
+  tags               = { "shrincs:role" = "web" }
+}
+
+data "aws_iam_policy_document" "edge_not_found" {
+  statement {
+    sid       = "ReadNotFoundPageOnly"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.site.arn}/site/404.html"]
+  }
+  statement {
+    sid       = "EdgeLogs"
+    actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["arn:aws:logs:*:${local.account_id}:log-group:/aws/lambda/us-east-1.${local.edge_nf_fn}:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "edge_not_found" {
+  name   = "edge-not-found"
+  role   = aws_iam_role.edge_not_found.id
+  policy = data.aws_iam_policy_document.edge_not_found.json
+}
+
+resource "aws_lambda_function" "edge_not_found" {
+  function_name    = local.edge_nf_fn
+  role             = aws_iam_role.edge_not_found.arn
+  filename         = local.edge_nf_zip
+  source_code_hash = fileexists(local.edge_nf_zip) ? filebase64sha256(local.edge_nf_zip) : null
+  handler          = "index.handler"
+  runtime          = "nodejs22.x"
+  architectures    = ["x86_64"] # Lambda@Edge supports x86_64 only
+  memory_size      = 256
+  timeout          = 10
+  publish          = true # CloudFront needs a numbered version
+
+  tags = { "shrincs:role" = "web" }
+
+  lifecycle {
+    precondition {
+      condition     = var.region == "us-east-1"
+      error_message = "Lambda@Edge functions must be created in us-east-1."
+    }
+  }
 }
