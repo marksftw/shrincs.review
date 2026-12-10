@@ -24,6 +24,9 @@ import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
 export const PUBLIC_BODY_LIMIT = 64 * 1024;
 export const INTERNAL_BODY_LIMIT = 512 * 1024;
 const CACHE_MS = 15_000;
+const CACHE_MAX = 2_000;
+/** Query parameters any public read uses; anything else is left out of the cache key (and ignored by handlers). */
+const CACHE_PARAMS = ["kind", "state", "after", "limit", "object", "op"];
 
 type Env = { Variables: { requestId: string; raw: string } };
 
@@ -102,16 +105,28 @@ export function createApp(deps: Deps): App {
     limiter.take(`read:${addrKey(c)}`, rates.public_burst ?? 30, (rates.public_reads_per_minute ?? 120) / 60_000, nowMs(), "public-reads");
   }
 
-  /** Public reads are served from a 15 s snapshot cache (REQ-604). */
+  /** Route path plus only the parameters handlers read, in a fixed order, so junk query strings share one entry. */
+  function cacheKey(c: Context<Env>): string {
+    const q = new URL(c.req.url).searchParams;
+    return CACHE_PARAMS.reduce((k, p) => (q.has(p) ? `${k}&${p}=${encodeURIComponent(q.get(p) ?? "")}` : k), c.req.path);
+  }
+
+  /** Public reads are served from a 15 s snapshot cache (REQ-604): bounded LRU, stale entries dropped on access. */
   function cached(c: Context<Env>, produce: () => { status: number; body: unknown }): Response {
     publicRead(c);
-    const key = c.req.url;
+    const key = cacheKey(c);
     const hit = cache.get(key);
-    if (hit && nowMs() - hit.at < CACHE_MS) return c.body(hit.body, hit.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
+    if (hit) {
+      cache.delete(key); // re-inserted below (fresh) or dropped (stale): Map order stays least-recently-used first
+      if (nowMs() - hit.at < CACHE_MS) {
+        cache.set(key, hit);
+        return c.body(hit.body, hit.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
+      }
+    }
     const r = produce();
     const body = JSON.stringify(r.body);
     cache.set(key, { at: nowMs(), status: r.status, body });
-    if (cache.size > 5000) cache.clear();
+    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
     return c.body(body, r.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
   }
 

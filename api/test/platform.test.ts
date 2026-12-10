@@ -302,3 +302,26 @@ describe("public reads", () => {
     expect(Object.keys(snap)).toEqual(["schema", "generated_at", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs"]);
   });
 });
+
+describe("bounded read cache and limiter memory", () => {
+  it("ignores unknown query parameters in the cache key", async () => {
+    const env = makeEnv();
+    const a = (await (await env.req("GET", "/api/v1/status?x=1", { headers: { "x-forwarded-for": "192.0.2.80" } })).json()) as { generated_at?: string };
+    env.clock.advance(5_000);
+    const b = (await (await env.req("GET", "/api/v1/status?x=2&y=3", { headers: { "x-forwarded-for": "192.0.2.81" } })).json()) as { generated_at?: string };
+    expect(b).toEqual(a); // same entry: served from cache despite a different junk query string
+  });
+
+  it("drops buckets once they are back to their fresh state", async () => {
+    const { RateLimiter } = await import("../src/ratelimit.ts");
+    const l = new RateLimiter();
+    for (let i = 0; i < 999; i++) l.take(`k${i}`, 30, 120 / 60_000, 0, "r");
+    expect(l.size).toBe(999);
+    l.take("late", 30, 120 / 60_000, 60_000, "r"); // 1000th write sweeps; the others refilled after 0.5 s
+    expect(l.size).toBe(1);
+    // a drained bucket is kept until it has refilled, so sweeping never resets a limit early
+    for (let i = 0; i < 31; i++) try { l.take("hot", 1, 1 / 60_000, 60_000, "r"); } catch {}
+    for (let i = 0; i < 1_000; i++) l.take(`f${i}`, 30, 120 / 60_000, 60_000 + 1_000, "r");
+    expect(() => l.take("hot", 1, 1 / 60_000, 60_000 + 1_000, "r")).toThrow();
+  });
+});
