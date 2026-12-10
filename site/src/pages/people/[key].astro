@@ -105,7 +105,7 @@ const asked = [...nodeIndex.values()].filter((n) => n.data.asker === id);
       <table>
         <thead><tr><th scope="col">Seq</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Subject</th><th scope="col">Points</th><th scope="col">Policy</th><th scope="col">Agent</th></tr></thead>
         <tbody>{ledger.map((e) => (
-          <tr><td class="mono">{e.seq}</td><td><time datetime={e.at}>{e.at}</time></td><td>{e.event}{e.reverses != null && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td>{formatPoints(e.centipoints)}</td><td class="mono text-sm">{e.policy_version}</td><td class="text-sm">{e.agent ? `${e.agent.tool} / ${e.agent.model}` : "—"}</td></tr>
+          <tr><td class="mono">{e.seq}</td><td><time datetime={e.at}>{e.at}</time></td><td>{e.event}{e.reverses !== null && e.reverses !== undefined && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td>{formatPoints(e.centipoints)}</td><td class="mono text-sm">{e.policy_version}</td><td class="text-sm">{e.agent ? `${e.agent.tool} / ${e.agent.model}` : "—"}</td></tr>
         ))}</tbody>
       </table>
     )}

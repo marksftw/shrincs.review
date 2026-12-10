@@ -446,7 +446,7 @@ const ledgerBySeq = new Map(snapshot.ledger.map((e) => [e.seq, e]));
 export function entryTrack(seq: number): TrackKey | null {
   const e = ledgerBySeq.get(seq);
   if (!e) return null;
-  if (e.event === "reversal" && e.reverses != null) {
+  if (e.event === "reversal" && e.reverses !== null && e.reverses !== undefined) {
     const orig = ledgerBySeq.get(e.reverses);
     return orig ? trackOfEvent(orig.event, orig.subject) : null;
   }

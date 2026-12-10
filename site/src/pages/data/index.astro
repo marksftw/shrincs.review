@@ -1,0 +1,18 @@
+---
+import Base from "../../layouts/Base.astro";
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import { exportFiles } from "../../lib/export.ts";
+---
+<Base title="Data export">
+  <h1>Data export</h1>
+  <p class="max-w-3xl">Everything this site shows is also available as static JSON. Each file is named by the SHA-256 of its bytes, so a file
+    never changes once published; the <a href="/data/content-manifest.json">manifest</a> points at the current set. Live task-API data
+    (audit log and ledger segments) is published separately by the API in <code>/data/api-manifest.json</code>.</p>
+  <SnapshotNote />
+  <table data-manifest>
+    <thead><tr><th scope="col">Name</th><th scope="col">What it holds</th><th scope="col">Records</th><th scope="col">Bytes</th><th scope="col">File (SHA-256)</th></tr></thead>
+    <tbody>{exportFiles.map((f) => (
+      <tr><td>{f.name}</td><td>{f.description}</td><td>{f.records}</td><td>{f.bytes}</td><td><a href={f.path} class="mono text-xs">{f.sha256}</a></td></tr>
+    ))}</tbody>
+  </table>
+</Base>
