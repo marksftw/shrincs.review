@@ -4,7 +4,7 @@ import {
   anyOf, array, bool, checkControlChars, checkFields, date, int, line, literal, maxLen, object, oneOf, opt, pattern, prob, record, req, str,
   type FieldSpec, type V, type VCtx,
 } from "./fields.ts";
-import { COV_ID, EXP_ID, HEX_OID, PIN_ID, SLUG_ID, isUrl, seqId } from "./ids.ts";
+import { COV_ID, EXP_ID, HEX_OID, PIN_ID, PIN_KEY_SRC, SLUG_ID, isUrl, seqId } from "./ids.ts";
 import { err, flag, type Issue } from "./issues.ts";
 import {
   AUTONOMY, type DecisionFrontMatter, FINDING_TYPES, GRAVEYARD_KINDS, GRAVEYARD_REASONS, REPRODUCTION, SEVERITIES, SKILL_TRACKS, TASK_KINDS, TIERS,
@@ -114,7 +114,7 @@ const FINDING: Record<string, FieldSpec> = {
   lease: req(ids("LSE")),
   links: req(array(LINK, { min: 1 })),
   co_finder_shares: opt(record(/^\d+$/, prob, "a numeric GitHub ID")),
-  upstream_status: opt(pattern(/^(?:unknown|acknowledged|disputed-by-author|fixed-at PIN-R\d+-[a-z0-9-]+)$/, "unknown, acknowledged, disputed-by-author or fixed-at <PIN>")),
+  upstream_status: opt(pattern(new RegExp(`^(?:unknown|acknowledged|disputed-by-author|fixed-at PIN-R\\d+-${PIN_KEY_SRC})$`), "unknown, acknowledged, disputed-by-author or fixed-at <PIN>")),
   author_response: opt(str),
   // ADR-1002: the finder's one pre-quorum amendment (a/<FND-id>) bumps this input from 1 to 2.
   review_round: opt(int(1, 2)),
@@ -223,13 +223,14 @@ const PIN: Record<string, FieldSpec> = {
   type: req(literal("baseline-pin")),
   title: req(line),
   summary: req(maxLen(300)),
-  key: req(pattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "a kebab-case key")),
+  key: req(pattern(new RegExp(`^${PIN_KEY_SRC}$`), "a key such as bip or famB-spec")),
   baseline: req(BASELINE),
   role: req(str),
   repo: req(pattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "owner/name")),
   commit: req(HEX),
   object_format: req(oneOf(["sha1", "sha256"])),
-  paths: req(record(/^\S.*$/, anyOf("a 40/64-hex blob or a sha256 digest", HEX, pattern(/^sha256:[0-9a-f]{64}$/, "sha256:<hex>")), "a path")),
+  // Values: blob/tree OID, sha256 digest, or the literal `unverified` where docs/02 gives none (lead decision).
+  paths: req(record(/^\S.*$/, anyOf("a 40/64-hex blob, a sha256:<hex> digest or unverified", HEX, pattern(/^sha256:[0-9a-f]{64}$/, "sha256:<hex>"), literal("unverified")), "a path")),
   license: req(str),
   family: req(oneOf(["A", "B", "C", "-"])),
   tier: opt(str),
@@ -257,13 +258,13 @@ const PROOF: Record<string, FieldSpec> = {
   statement_ref: req(str),
   kernel_type_hash: opt(pattern(/^[0-9a-f]{64}$/, "a 64-hex hash")),
   model_scope: req(oneOf(["correctness-only", "KOTS-non-adaptive", "ROM", "QROM", "conditional-on-hypotheses", "dual-verified", "stale-spec-commit"])),
-  origin: req(pattern(/^(?:original|upstream:PIN-R\d+-[a-z0-9-]+)$/, "original or upstream:<PIN>")),
+  origin: req(pattern(new RegExp(`^(?:original|upstream:PIN-R\\d+-${PIN_KEY_SRC})$`), "original or upstream:<PIN>")),
   assumptions: req(array(str)),
 };
 
 const VECTORS: Record<string, FieldSpec> = {
   ...common("test-vector-set", ids("TVS")),
-  origin: req(pattern(/^(?:project|external-pinned:PIN-R\d+-[a-z0-9-]+)$/, "project or external-pinned:<PIN>")),
+  origin: req(pattern(new RegExp(`^(?:project|external-pinned:PIN-R\\d+-${PIN_KEY_SRC})$`), "project or external-pinned:<PIN>")),
   format: req(str),
   generator: req(str),
   count: req(int(0)),
@@ -433,6 +434,11 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
       if (d.baseline !== m[1]) out.push(err(path, "pin.baseline", `baseline must be ${m[1]} to match the ID`));
       if (d.key !== m[2]) out.push(err(path, "pin.key", `key must be ${m[2]} to match the ID`));
       if (!path.startsWith(`baseline/${m[1]}/`)) out.push(err(path, "pin.location", `pin files live in baseline/${m[1]}/`));
+    }
+    if (d.paths && typeof d.paths === "object") {
+      for (const [p, v] of Object.entries(d.paths as Record<string, unknown>)) {
+        if (p.endsWith("/") && v !== "unverified") out.push(err(path, "pin.directory-path", `paths.${p}: directory entries must have the value unverified`));
+      }
     }
     const commit = String(d.commit ?? "");
     if (d.object_format === "sha1" && commit.length !== 40) out.push(err(path, "pin.object-format", "commit must be 40 hex digits for object_format sha1"));

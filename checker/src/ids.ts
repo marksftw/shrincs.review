@@ -5,7 +5,9 @@ import { NODE_TYPES, type NodeType } from "./model.ts";
 export const SEQ_ID = /^(TASK|LSE|FND|REV|DEC|LEAD|GRV|PRF|TVS|ADP|QST)-\d{6,}$/;
 /** Curated structural nodes with deterministic kebab-case slugs. */
 export const SLUG_ID = /^[A-Z]+-[a-z0-9-]+$/;
-export const PIN_ID = /^PIN-(R\d+)-([a-z0-9-]+)$/;
+/** Pin keys follow docs/02 §2.1–2.2 and may contain uppercase (`famB-spec`); the slug regex does not apply (lead decision). */
+export const PIN_KEY_SRC = "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*";
+export const PIN_ID = new RegExp(`^PIN-(R\\d+)-(${PIN_KEY_SRC})$`);
 /** Explainer modules are `EXP-<nn>-<slug>` (01 §3). */
 export const EXP_ID = /^EXP-\d{2}-[a-z0-9-]+$/;
 /** Coverage notes are `COV-<lease>`; the lease may be written with or without its `LSE-` prefix (ADR-1001). */

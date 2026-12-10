@@ -260,3 +260,29 @@ describe("governance yaml", () => {
     expect(bad.map((i) => i.rule).sort()).toEqual(["governance.conflict-party", "schema.range"]);
   });
 });
+
+describe("lead decisions on pins and governance (integration)", () => {
+  it("accepts uppercase pin keys from docs/02 but keeps slug IDs lowercase", () => {
+    expect(isValidId("PIN-R0-famB-spec")).toBe(true);
+    expect(isValidId("PIN-R0-famC-quip")).toBe(true);
+    expect(isValidId("CON-famB")).toBe(false);
+    const p = pinRec("famB-spec");
+    expect(rules("baseline-pin", p.path, p.data)).toEqual([]);
+    expect(rules("baseline-pin", p.path, { ...p.data, key: "fam_b" })).toContain("schema.format");
+  });
+  it("accepts unverified path values and directory entries only with unverified", () => {
+    const p = pinRec();
+    expect(rules("baseline-pin", p.path, { ...p.data, paths: { "SHRINCS.md": "unverified", "tests/": "unverified" } })).toEqual([]);
+    expect(rules("baseline-pin", p.path, { ...p.data, paths: { "tests/": "a".repeat(40) } })).toContain("pin.directory-path");
+  });
+  it("allows unverified: true on maintainers and badges", () => {
+    expect(
+      validateGovernance({
+        maintainers: [{ id: 1, login: "m", since: "2026-12-01", reason: "founder", granted_by: "owner", unverified: true }],
+        badges: [{ id: 2, login: "b", path: 1, reason: "r", granted_by: "m", date: "2026-12-01", unverified: true }],
+        tier_overrides: [],
+        conflicts: [],
+      }),
+    ).toEqual([]);
+  });
+});

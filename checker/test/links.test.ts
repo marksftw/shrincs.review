@@ -127,3 +127,21 @@ describe("deletions (REQ-1105) and uniqueness", () => {
     expect(validateContent(repo, policy).filter((i) => i.level === "error")).toEqual([]);
   });
 });
+
+describe("lead decisions on pins and SPC roots (integration)", () => {
+  const run = (pinPaths: Record<string, string>, ref: Record<string, unknown>) => {
+    const repo = emptyRepo({ pins: [pinRec("bip", { paths: pinPaths })], nodes: [spcRec("a", { pins: [ref] })] });
+    return checkPinCitations(repo, indexRepo(repo)).map((i) => `${i.level}:${i.rule}`);
+  };
+  it("paths under an unverified directory entry are known; blobs against unverified are flagged only", () => {
+    expect(run({ "tests/": "unverified" }, { pin: "PIN-R0-bip", path: "tests/a.py" })).toEqual([]);
+    expect(run({ "SHRINCS.md": "unverified" }, { pin: "PIN-R0-bip", path: "SHRINCS.md", blob: BLOB })).toEqual(["flag:pin.blob-unverified"]);
+  });
+  it("a root SPC with part-of its PIN- satisfies section 11.4", () => {
+    const repo = emptyRepo({ pins: [pinRec()], nodes: [spcRec("shrincs-md")] });
+    const idx = indexRepo(repo);
+    const res = checkLinks(idx, policy);
+    expect(res.issues).toEqual([]);
+    expect(checkRequiredLinks(idx, res.links)).toEqual([]);
+  });
+});

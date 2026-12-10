@@ -271,8 +271,8 @@ export interface PersonFile {
 }
 
 export interface GovernanceRoster {
-  maintainers: { id: number; login: string; since: string; reason: string; granted_by: string }[];
-  badges: { id: number; login: string; path: 1 | 2 | 3 | 4; reason: string; granted_by: string; date: string; revoked?: string }[];
+  maintainers: { id: number; login: string; since: string; reason: string; granted_by: string; unverified?: boolean }[];
+  badges: { id: number; login: string; path: 1 | 2 | 3 | 4; reason: string; granted_by: string; date: string; revoked?: string; unverified?: boolean }[];
   tier_overrides: { id: number; login: string; tier: Tier; reason: string; by: string; date: string }[];
   conflicts: { id?: number; login?: string; name?: string; relationship: string; source: string; date: string }[];
 }

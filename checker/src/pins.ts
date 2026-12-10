@@ -1,7 +1,7 @@
 // Pin citation checks (02 §7.1, §7.4; REQ-1104).
 import type { RepoIndex } from "./graph.ts";
 import { PIN_ID } from "./ids.ts";
-import { err, type Issue } from "./issues.ts";
+import { err, flag, type Issue } from "./issues.ts";
 import type { PinFrontMatter, RepoContent } from "./model.ts";
 
 /**
@@ -28,9 +28,14 @@ export function checkPinCitations(repo: RepoContent, index: RepoIndex): Issue[] 
       }
       const paths = pin.paths && typeof pin.paths === "object" ? pin.paths : {};
       if (typeof ref.path === "string" && Object.keys(paths).length > 0) {
-        const recorded = paths[ref.path];
+        const exact = paths[ref.path];
+        // Directory entries (`dir/`, value `unverified`) cover every path below them.
+        const dir = Object.keys(paths).find((k) => k.endsWith("/") && ref.path.startsWith(k));
+        const recorded = exact ?? (dir ? paths[dir] : undefined);
         if (recorded === undefined) {
           issues.push(err(n.path, "pin.path-unknown", `${where}: path ${ref.path} is not listed in ${ref.pin}`));
+        } else if (recorded === "unverified") {
+          if (ref.blob !== undefined) issues.push(flag(n.path, "pin.blob-unverified", `${where}: ${ref.pin} records no verified blob for ${ref.path}, so blob ${ref.blob} cannot be checked`));
         } else if (ref.blob !== undefined && ref.blob !== recorded) {
           issues.push(err(n.path, "pin.blob-mismatch", `${where}: blob ${ref.blob} does not match ${recorded} recorded in ${ref.pin} (02 §7.4)`));
         }
