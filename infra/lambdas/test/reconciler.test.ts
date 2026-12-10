@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
-import { failedDeliveries, parseCheckpoint, reconcile } from "../reconciler/handler.ts";
+import { ReconcilerRunError, failedDeliveries, parseCheckpoint, reconcile, reconcileOnce } from "../reconciler/handler.ts";
 import { REQUIRED_ENV, configFromEnv } from "../reconciler/main.ts";
-import type { HookDelivery, ReconcilerDeps } from "../reconciler/ports.ts";
+import { RedeliveryRefusedError, type HookDelivery, type ReconcilerDeps } from "../reconciler/ports.ts";
 import { Clock } from "./dispatcher-fakes.ts";
 
-const d = (id: number, guid: string, status: number, at: string): HookDelivery => ({ id, guid, delivered_at: at, redelivery: false, status_code: status, event: "pull_request", action: "opened" });
+const d = (id: number, guid: string, status: number, at: string): HookDelivery => ({ id: String(id), guid, delivered_at: at, redelivery: false, status_code: status, event: "pull_request", action: "opened" });
 
 function setup(deliveries: HookDelivery[], over: { reachable?: boolean; issues?: { number: number; pull_request?: unknown }[]; pageSize?: number } = {}) {
   const clock = new Clock();
   let stored: string | undefined;
-  const calls = { redelivered: [] as number[], hygiene: [] as NormalizedEvent[], pages: 0 };
+  const calls = { redelivered: [] as string[], hygiene: [] as NormalizedEvent[], pages: 0 };
   const pageSize = over.pageSize ?? 100;
   const deps: ReconcilerDeps = {
     config: { lookbackHours: 24, maxRedeliveriesPerRun: 50, maxPages: 10, maxResyncPerRun: 20, pageSize },
@@ -41,16 +41,16 @@ describe("reconciler", () => {
       d(3, "g2", 500, "2026-12-10T08:00:00Z"), d(2, "g2", 202, "2026-12-10T08:30:00Z"),
       d(1, "g3", 401, "2026-12-09T10:00:00Z"),
     ];
-    expect(failedDeliveries(ds, since)).toEqual([{ guid: "g1", id: 5 }]);
+    expect(failedDeliveries(ds, since)).toEqual([{ guid: "g1", id: "5" }]);
   });
 
   it("redelivers each failed delivery once across runs (checkpoint)", async () => {
     const { deps, calls, stored } = setup([d(2, "g1", 502, "2026-12-10T11:00:00Z"), d(1, "g2", 200, "2026-12-10T10:00:00Z")]);
     expect((await reconcile(deps)).redelivered).toEqual(["g1"]);
-    expect(calls.redelivered).toEqual([2]);
+    expect(calls.redelivered).toEqual(["2"]);
     expect(JSON.parse(stored()!).redelivered.g1).toBe("2026-12-10T12:00:00.000Z");
     expect((await reconcile(deps)).redelivered).toEqual([]);
-    expect(calls.redelivered).toEqual([2]);
+    expect(calls.redelivered).toEqual(["2"]);
   });
 
   it("pages until the window ends and bounds redeliveries per run", async () => {
@@ -70,6 +70,52 @@ describe("reconciler", () => {
     deps.broker.redeliverHookDelivery = async () => { if (++n === 2) throw new Error("502"); };
     await expect(reconcile(deps)).rejects.toThrow("502");
     expect(Object.keys(JSON.parse(stored()!).redelivered)).toEqual(["a"]);
+  });
+
+  it("logs and counts per-delivery failures, finishes the run (re-sync too) and only then fails it (ADR 5061)", async () => {
+    const ds = [d(4, "gone", 500, "2026-12-10T09:00:00Z"), d(3, "busy", 500, "2026-12-10T10:00:00Z"), d(2, "ok", 500, "2026-12-10T11:00:00Z")];
+    const { deps, calls, stored } = setup(ds, { reachable: true, issues: [{ number: 7, pull_request: {} }] });
+    const lines: { msg: string; data?: Record<string, unknown> }[] = [];
+    deps.warn = (msg, data) => void lines.push({ msg, data });
+    deps.error = (msg, data) => void lines.push({ msg, data });
+    deps.broker.redeliverHookDelivery = async (id) => {
+      if (id === "4") throw new RedeliveryRefusedError(id, 422); // too old: never again
+      if (id === "3") throw new RedeliveryRefusedError(id, 502); // transient: next run
+      calls.redelivered.push(id);
+    };
+    const r = await reconcileOnce(deps);
+    expect(r).toMatchObject({ redelivered: ["ok"], resynced: [7], redeliver_refused: 1, redeliver_failed: 1 });
+    expect(r.errors).toHaveLength(1);
+    expect(lines.map((l) => l.msg)).toEqual(["reconciler.redeliver-refused", "reconciler.redeliver-failed"]);
+    expect(Object.keys(JSON.parse(stored()!).redelivered).sort()).toEqual(["gone", "ok"]);
+    await expect(reconcile(deps)).rejects.toBeInstanceOf(ReconcilerRunError); // busy is retried and fails again
+    deps.broker.redeliverHookDelivery = async () => {};
+    expect((await reconcile(deps)).redelivered).toEqual(["busy"]);
+  });
+
+  it("stops redelivering when the broker itself fails, but still saves, re-syncs and reports", async () => {
+    const ds = [d(3, "a", 500, "2026-12-10T10:00:00Z"), d(2, "b", 500, "2026-12-10T11:00:00Z")];
+    const { deps, calls } = setup(ds, { reachable: true, issues: [{ number: 7, pull_request: {} }] });
+    let n = 0;
+    deps.broker.redeliverHookDelivery = async () => {
+      n++;
+      throw new Error("lambda broker-reconciler failed: Unhandled");
+    };
+    const err = await reconcile(deps).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReconcilerRunError);
+    expect((err as ReconcilerRunError).result).toMatchObject({ redelivered: [], resynced: [7], redeliver_failed: 1 });
+    expect(n).toBe(1);
+    expect(calls.hygiene).toHaveLength(1);
+  });
+
+  it("a failed delivery listing is reported but does not skip the re-sync", async () => {
+    const { deps, calls } = setup([], { reachable: true, issues: [{ number: 8, pull_request: {} }] });
+    deps.broker.listHookDeliveries = async () => {
+      throw new Error("boom");
+    };
+    const r = await reconcileOnce(deps);
+    expect(r.errors).toEqual(["list-deliveries: Error: boom"]);
+    expect(calls.hygiene.map((e) => e.pr?.number)).toEqual([8]);
   });
 
   it("re-runs hygiene on lease-unverified PRs only when the Task API is back (REQ-564)", async () => {

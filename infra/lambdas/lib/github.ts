@@ -151,7 +151,8 @@ export interface GhRelease {
 }
 
 export interface GhHookDelivery {
-  id: number;
+  /** Decimal digits, exactly as GitHub sent them: delivery IDs are int64 and may exceed 2^53 (see hookDeliveryId). */
+  id: string;
   guid: string;
   delivered_at: string;
   redelivery: boolean;
@@ -414,17 +415,41 @@ export class GitHubClient {
 
   // ---- App-level (JWT auth; used only inside the broker)
   async listHookDeliveries(o: { perPage?: number; cursor?: string } = {}): Promise<{ deliveries: GhHookDelivery[]; next: string | undefined }> {
-    const r = await this.request<GhHookDelivery[]>("GET", "/app/hook/deliveries", { query: { per_page: o.perPage ?? 100, cursor: o.cursor } });
+    const r = await this.request<Response>("GET", "/app/hook/deliveries", { raw: true, query: { per_page: o.perPage ?? 100, cursor: o.cursor } });
+    const deliveries = parseHookDeliveries(await r.data.text());
     const next = parseLink(r.headers.get("link")).next;
-    return { deliveries: r.data, next: next ? (new URL(next).searchParams.get("cursor") ?? undefined) : undefined };
+    return { deliveries, next: next ? (new URL(next).searchParams.get("cursor") ?? undefined) : undefined };
   }
-  async redeliverHookDelivery(id: number): Promise<void> {
-    await this.request("POST", `/app/hook/deliveries/${id}/attempts`);
+  async redeliverHookDelivery(id: string | number): Promise<void> {
+    await this.request("POST", `/app/hook/deliveries/${hookDeliveryId(id)}/attempts`);
   }
   /** `POST /app/installations/{id}/access_tokens` (JWT auth). */
   async createInstallationToken(installationId: string, body: { repositories?: string[]; permissions: Record<string, string> }): Promise<{ token: string; expires_at: string; permissions: Record<string, string> }> {
     return (await this.request<{ token: string; expires_at: string; permissions: Record<string, string> }>("POST", `/app/installations/${installationId}/access_tokens`, { body })).data;
   }
+}
+
+/** A delivery ID as canonical decimal digits (int64 range), or throws. Numbers must be safe integers. */
+export function hookDeliveryId(id: unknown): string {
+  const s = typeof id === "number" && Number.isSafeInteger(id) ? String(id) : id;
+  if (typeof s !== "string" || !/^[1-9][0-9]{0,18}$/.test(s) || BigInt(s) > 9_223_372_036_854_775_807n) throw new Error("github: hook delivery id must be a positive int64");
+  return s;
+}
+
+/**
+ * `GET /app/hook/deliveries` body with every `id` kept as its JSON source text. A plain JSON.parse rounds integers
+ * above 2^53 to the nearest double, so the ID could neither be validated nor redelivered (it would name another
+ * delivery). Uses the reviver `context.source` (Node 22 / V8 ≥ 11.4).
+ */
+export function parseHookDeliveries(text: string): GhHookDelivery[] {
+  const v = JSON.parse(text, function (this: unknown, key: string, value: unknown, ctx?: { source?: string }) {
+    if (key !== "id" || typeof value !== "number") return value;
+    if (ctx?.source !== undefined) return ctx.source;
+    if (Number.isSafeInteger(value)) return String(value);
+    throw new Error("github: hook delivery id beyond 2^53 and this runtime has no JSON source text access");
+  }) as unknown;
+  if (!Array.isArray(v)) throw new Error("github: /app/hook/deliveries did not return an array");
+  return v as GhHookDelivery[];
 }
 
 function messageOf(text: string): string {
