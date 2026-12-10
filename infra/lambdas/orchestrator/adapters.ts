@@ -8,6 +8,7 @@ import type { GhPull, GitHubClient } from "../lib/github.ts";
 import type { FetchLike } from "../lib/ports.ts";
 import type { TaskApiClient } from "../lib/task-api.ts";
 import type { PrExec } from "./executor.ts";
+import { isFindingId, isLeaseId, isNodeId, isNonNegInt, isPosInt, isTaskId } from "./ids.ts";
 import type { GithubPort, RunReport, TaskApiPort } from "./handler.ts";
 import type { GraphNodeInput, IntakeItem, OrchestratorPrStats, QueueStats, ReassignableLease, TaskStat } from "./types.ts";
 
@@ -41,7 +42,7 @@ export class TaskApiAdapter implements TaskApiPort {
   /** GET /internal/leases/reassignable (ADR 5014): expired/released slots not yet returned to the queue. */
   async reassignableLeases(): Promise<ReassignableLease[]> {
     return (await this.o.api.allReassignableLeases({ maxPages: 2 }))
-      .filter((l) => (l.state === "expired" || l.state === "released") && !l.reassigned)
+      .filter((l) => (l.state === "expired" || l.state === "released") && !l.reassigned && isLeaseId(l.id) && isTaskId(l.task) && isNonNegInt(l.slot))
       .map((l) => ({ id: l.id, task: l.task, slot: l.slot, state: l.state, reassigned: l.reassigned, release_reason: l.release_reason }));
   }
 
@@ -53,8 +54,8 @@ export class TaskApiAdapter implements TaskApiPort {
     for (const p of pulls) {
       const labels = (p.labels ?? []).map((l) => l.name);
       const b = parseBranch(p.head.ref);
-      if (!labels.includes("state:intake") || b?.kind !== "finding" || !b.finding) continue;
-      out.push({ object_id: b.finding, kind: "finding", target: { type: "pr", number: p.number }, labels, text: envelope(`${p.title}\n${p.body ?? ""}`, b.finding, p.user?.id ?? null) });
+      if (!labels.includes("state:intake") || b?.kind !== "finding" || !isFindingId(b.finding) || !isPosInt(p.number)) continue;
+      out.push({ object_id: b.finding, kind: "finding", target: { type: "pr", number: p.number }, labels, text: envelope(`${p.title}\n${p.body ?? ""}`, b.finding, isPosInt(p.user?.id) ? p.user.id : null) });
     }
     this.intakeCache = out;
     return out;
@@ -63,7 +64,7 @@ export class TaskApiAdapter implements TaskApiPort {
   async taskStats(): Promise<TaskStat[]> {
     const r = await this.o.api.publicGet<{ tasks: { id: string; kind: string; priority: number; slots: number; active: number; fulfilled: number }[] }>("/api/v1/tasks");
     // Release counts per reason are not exposed by the API yet: `releases` stays empty (task refiner idles).
-    return r.tasks.map((t) => ({ task: t.id, kind: t.kind, priority: Number(t.priority) || 0, open_slots: Math.max(0, t.slots - t.active - t.fulfilled), releases: {} }));
+    return r.tasks.filter((t) => isTaskId(t.id)).map((t) => ({ task: t.id, kind: t.kind, priority: Number(t.priority) || 0, open_slots: Math.max(0, t.slots - t.active - t.fulfilled), releases: {} }));
   }
 
   /** Public GET /api/v1/queue: open review slots per kind give the review backlog. */
@@ -143,9 +144,12 @@ export class GithubAdapter implements GithubPort {
       } catch {
         continue;
       }
-      const id = typeof data.id === "string" ? data.id : f.name.replace(/\.md$/, "");
+      // The ID must be exactly the file stem and a well-formed concept ID; anything else is dropped (REQ-578).
+      const stem = f.name.replace(/\.md$/, "");
+      const id = data.id;
+      if (id !== stem || !isNodeId(id, "concept")) continue;
       const summary = typeof data.summary === "string" ? data.summary : "";
-      const authors = Array.isArray(data.authors) && typeof data.authors[0] === "number" ? data.authors[0] : null;
+      const authors = Array.isArray(data.authors) && isPosInt(data.authors[0]) ? data.authors[0] : null;
       const links = Array.isArray(data.links) ? data.links.length : 0;
       out.push({ object_id: id, inbound_links: 0, outbound_links: links, text: envelope(summary, id, authors) });
     }

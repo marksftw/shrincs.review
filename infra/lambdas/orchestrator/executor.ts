@@ -235,10 +235,15 @@ export function proposalRecord(runId: string, a: Extract<PlannedAction, { type: 
   ].join("\n");
 }
 
-/** Invisible, bidirectional and control characters are shown as escapes so quotes can't hide text (REQ-576). */
+/**
+ * Invisible, format, bidirectional and control characters are shown as escapes so quotes can't hide text (REQ-576):
+ * all of Unicode category Cf (soft hyphen, U+180E, zero-width characters, BiDi embeddings/overrides/isolates,
+ * U+061C, U+FEFF, interlinear annotations, tag characters), the whole tag block U+E0000\u2013E007F, the line and
+ * paragraph separators U+2028/U+2029, and C0/C1 controls except tab.
+ */
+const HIDDEN = /[\p{Cf}\p{Cc}\u2028\u2029\u{E0000}-\u{E007F}]/gu;
 export function visible(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return s.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, (ch) => `\\u{${ch.codePointAt(0)?.toString(16)}}`);
+  return s.replace(HIDDEN, (ch) => (ch === "\t" ? ch : `\\u{${ch.codePointAt(0)?.toString(16)}}`));
 }
 
 /** Deterministic PR body; quotes are inserted here, after action selection (REQ-578), fenced so they can't escape. */
