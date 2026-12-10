@@ -6,7 +6,7 @@ All hosted workflows use only the read-only `GITHUB_TOKEN`. There are no Actions
 | File | Trigger | Jobs |
 |---|---|---|
 | `ci.yml` | `pull_request`, `merge_group`, `push` to `main` and `build/**` | `check` (the full suite, as in `scripts/check-all.sh`), `ci-merge-group` (fast batch verification, `merge_group` only), `infra` (`tofu fmt -check`, `init -backend=false`, `validate` for `infra/bootstrap` and `infra/envs/prod`) |
-| `site.yml` | `push` to `main` | `build` (read-only, uploads `site.tgz`), `site-publish` (runs no repo code; attests `site.tgz` and updates the rolling `site-current` release) |
+| `site.yml` | `push` to `main`; `workflow_dispatch` (both jobs refuse any ref but `main`) | `build` (read-only, uploads `site.tgz`), `site-publish` (runs no repo code; attests `site.tgz` and updates the rolling `site-current` release) |
 
 ## Rules
 
@@ -45,3 +45,11 @@ repository), and the optional `API_SNAPSHOT_URL`. They are variables, not secret
 - `site-current.json`: `{"sha": "<commit>", "run_id": <run>, "digest": "sha256:<hex of site.tgz>"}`.
 
 The `site-deployer` Lambda (`infra/lambdas/site-deployer/`) verifies the bundle before it syncs the site to S3.
+
+`site-publish` updates the pointer only when the commit is ahead of the published one, or is the same commit with a
+different `site.tgz` (a manual rebuild, e.g. after `SITE_ORIGIN` changes at launch). Behind or diverged commits are
+never published.
+
+**Private repo:** Artifact Attestations on a private repository need GitHub Enterprise Cloud. Without it
+`site-publish` fails before the public flip; use the operator-only fallback `scripts/site/deploy-manual.sh` (it skips
+attestation) until then.

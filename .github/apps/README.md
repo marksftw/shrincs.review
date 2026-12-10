@@ -2,12 +2,13 @@
 
 These files are [GitHub App manifests](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest).
 Registering the Apps is an **owner action**. The org is `shrincsnet`. `scripts/test/workflows.test.ts` checks the
-permissions and events against the table in 03 §2.3 D.
+permissions and events against the table in 03 §2.3 D. The first deployment follows
+`docs/runbooks/deploy-first-test.md` (step 2 registers the Apps; step 5.4 wires the webhook and keys).
 
 | File | App | Permissions | Webhook | User sign-in |
 |---|---|---|---|---|
 | `shrincs-review-login.json` | App 0, sign-in only | none | none | yes: callback `https://<host>/auth/github/callback` |
-| `shrincs-review-bot.json` | App 1, main automation | metadata R; contents, checks, pull requests, issues, discussions R&W; actions R; org members R | yes | **no** |
+| `shrincs-review-bot.json` | App 1, main automation | metadata R; contents, checks, pull requests, issues, discussions R&W; actions R; org members R | yes (shipped **inactive** with a placeholder URL) | **no** |
 | `shrincs-review-orchestrator.json` | App 2, meta-orchestrator | metadata R; contents, pull requests, issues, discussions R&W | none | no |
 
 No App gets Administration, Workflows, Secrets or Environments. The optional `shrincs-review-admin` App (App 3)
@@ -15,18 +16,15 @@ has no manifest here: its key stays offline and it is created by hand only if th
 
 ## Placeholders
 
-Replace these before you submit a manifest:
-
 | Placeholder | Value |
 |---|---|
 | `SITE_HOST` | `staging.shrincs.review` for the first test deploy. At launch, add `https://shrincs.review/auth/github/callback` (and `www` if it serves sign-in) to the login App's callback URLs in its settings page; a manifest only seeds the first values |
-| `WEBHOOK_URL_FROM_TOFU_OUTPUT` | The `webhook-ingest` function URL. Read it on the admin box from the sensitive OpenTofu output; it is never printed in the public repo |
+| bot `hook_attributes` | Shipped as `{"url": "https://example.invalid/", "active": false}`: the `webhook-ingest` function URL does not exist until the first apply. Set the real URL and activate the webhook later (runbook step 5.4). The URL comes from `aws lambda get-function-url-config --function-name shrincs-review-webhook-ingest --query FunctionUrl --output text`; it is not a tofu output and never goes into the repo |
 | `redirect_url` | Where GitHub sends the one-time `code` after you create the App. `http://127.0.0.1:8765/app-created` needs no server: the browser shows a connection error and you copy `code=` from the address bar. Do **not** point it at a public host, because the code can be exchanged for the App's private key and secrets. (UNVERIFIED that GitHub accepts a loopback `http` redirect here; if it doesn't, use any `https` URL you control that logs nothing.) |
 
 ## Registering an App (repeat per file)
 
-1. On your own workstation (not the admin box, no coding agent in the session), make a copy of the manifest
-   and fill in the placeholders.
+1. On your own workstation (no coding agent in the session), copy the manifest and replace `SITE_HOST`.
 2. Save this page locally as `register.html`, paste the manifest JSON into the `value` attribute (HTML-escape the
    quotes), open it in a browser signed in as an org owner, and press the button:
 
@@ -37,21 +35,45 @@ Replace these before you submit a manifest:
    </form>
    ```
 3. GitHub shows the App settings it will create. Check them against the table above, then confirm.
-4. Copy `code` (and check that `state` matches) from the redirect URL. Within one hour, on the admin box, run
-   `curl -fsS -X POST https://api.github.com/app-manifests/<code>/conversions > /dev/shm/app.json`
-   (mode 0600, tmpfs only). The response holds the App ID, `pem`, `webhook_secret`, `client_id` and
-   `client_secret`.
-5. Store the secrets as 03 §2.3 D says, then delete `/dev/shm/app.json`:
-   - `pem`: import into the App's KMS key (bot, orchestrator). The login App's key is not needed; you can delete
-     it on github.com.
-   - `webhook_secret` (bot only): the Secrets Manager secret read by `webhook-ingest`.
-   - `client_id` / `client_secret` (login only): the API host's `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`.
+4. Copy `code` (and check that `state` matches) from the redirect URL. Within one hour, on the admin box, exchange
+   it. Each App's conversion goes to **its own file** on tmpfs, created under `umask 077`:
+
+   ```sh
+   umask 077
+   curl -fsS -X POST https://api.github.com/app-manifests/<login-code>/conversions > /dev/shm/app-login.json
+   curl -fsS -X POST https://api.github.com/app-manifests/<bot-code>/conversions   > /dev/shm/app-bot.json
+   ```
+5. Extract what later steps need, still under `umask 077` (no trailing newlines in the secrets):
+
+   ```sh
+   umask 077
+   jq -j .client_secret  /dev/shm/app-login.json > /dev/shm/github-client-secret
+   jq -j .webhook_secret /dev/shm/app-bot.json   > /dev/shm/github-webhook-secret
+   jq -r .pem            /dev/shm/app-bot.json   > /dev/shm/bot.pem
+   jq '{id, slug, client_id}' /dev/shm/app-login.json /dev/shm/app-bot.json   # non-secret IDs to note
+   ```
+
+   **Keep these files until `docs/runbooks/deploy-first-test.md` step 5.4.** At registration time the KMS keys and
+   the Secrets Manager containers don't exist yet (step 4 fills the secrets; step 5.4 imports the key).
+   - `bot.pem`: this is the bot's key for the **first KMS import** (step 5.4, `infra/docs/runbooks/key-rotation.md`
+     steps 2–4). Use this pem; do not generate a second key on github.com for the first import.
+   - `github-webhook-secret`: the Secrets Manager secret read by `webhook-ingest`, and the App's webhook secret.
+   - `github-client-secret` (+ the login `client_id`): the API host's `GITHUB_CLIENT_SECRET` / `GITHUB_CLIENT_ID`.
+   - The login App's pem is not needed; delete that key on github.com.
+   After step 5.4: `shred -u /dev/shm/app-login.json /dev/shm/app-bot.json /dev/shm/*.pem` and the remaining files.
 6. Finish the settings the manifest format can't express, on the App's settings page:
    - **login:** enable **Device flow**; keep **Expire user authorization tokens** on; make sure the webhook is
      inactive.
-   - **bot:** device flow off; no callback URL; webhook active. `installation` and `installation_repositories`
-     events are delivered to every App with an active webhook, so they are not listed in `default_events`
-     (UNVERIFIED against the current GitHub UI; tick them there if they are offered).
+   - **bot:** device flow off; no callback URL; webhook stays inactive until step 5.4. `installation` and
+     `installation_repositories` events are delivered to every App with an active webhook, so they are not listed
+     in `default_events` (UNVERIFIED against the current GitHub UI; tick them there if they are offered).
    - **orchestrator:** webhook inactive; device flow off.
 7. Install: **bot** and **orchestrator** on `shrincsnet/shrincs.review` only (select repositories, not "All").
    The login App needs no installation.
+
+## Artifact Attestations need GitHub Enterprise Cloud while the repo is private
+
+`site.yml`'s `site-publish` job creates a GitHub Artifact Attestation. On a **private** repository that only works
+when the org is on GitHub Enterprise Cloud (03 §2.3 A/D assume it is). Without it, `site-publish` fails before the
+public flip, and the operator-only fallback `scripts/site/deploy-manual.sh` (no attestation) is the way to update
+the staging site until the repo is public or the plan changes.
