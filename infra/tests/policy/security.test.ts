@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import { read, rel, resources, stripComments, tfFiles, walk } from "./hcl.ts";
+
+const tf = tfFiles().map((p) => ({ path: rel(p), text: read(p), code: stripComments(read(p)) }));
+const allText = walk()
+  .filter((p) => !rel(p).startsWith("tests/policy/"))
+  .map((p) => ({ path: rel(p), text: read(p) }));
+
+describe("no secrets in IaC (03 §4.1: state holds no secret values)", () => {
+  it("never sets secret values", () => {
+    for (const f of tf) {
+      expect(f.code, f.path).not.toMatch(/secret_string|secret_binary|aws_secretsmanager_secret_version/);
+      expect(f.code, f.path).not.toMatch(/key_material_base64/);
+    }
+  });
+
+  it("contains no private key material or AWS access keys", () => {
+    for (const f of allText) {
+      expect(f.text, f.path).not.toMatch(/-----BEGIN [A-Z ]*PRIVATE KEY-----/);
+      expect(f.text, f.path).not.toMatch(/\b(AKIA|ASIA)[0-9A-Z]{16}\b/);
+      expect(f.text, f.path).not.toMatch(/aws_secret_access_key\s*=/i);
+    }
+  });
+
+  it("has no .env or tfvars files", () => {
+    for (const f of allText) expect(f.path, f.path).not.toMatch(/(^|\/)\.env|\.tfvars$/);
+  });
+});
+
+describe("IMDSv2 everywhere (03 §3.3)", () => {
+  const blocks = tf.flatMap((f) => resources(f.code, "aws_launch_template|aws_instance").map((b) => ({ ...b, path: f.path })));
+  it("finds instances and launch templates", () => {
+    expect(blocks.length).toBeGreaterThanOrEqual(4);
+  });
+  for (const b of blocks) {
+    it(`${b.path} ${b.type}.${b.name} requires IMDSv2 with hop limit 1`, () => {
+      expect(b.body).toMatch(/http_tokens\s*=\s*"required"/);
+      expect(b.body).toMatch(/http_put_response_hop_limit\s*=\s*1\b/);
+    });
+  }
+  it("account IMDS defaults require tokens", () => {
+    const boot = tf.filter((f) => f.path.startsWith("bootstrap/")).map((f) => f.code).join("\n");
+    const d = resources(boot, "aws_ec2_instance_metadata_defaults");
+    expect(d.length).toBe(1);
+    expect(d[0]?.body).toMatch(/http_tokens\s*=\s*"required"/);
+    expect(boot).toMatch(/aws_ebs_encryption_by_default[\s\S]*enabled\s*=\s*true/);
+  });
+});
+
+describe("S3 buckets block public access", () => {
+  const dirs = [...new Set(tf.map((f) => f.path.replace(/\/[^/]+$/, "")))];
+  for (const d of dirs) {
+    const code = tf.filter((f) => f.path.startsWith(d + "/") && !f.path.slice(d.length + 1).includes("/")).map((f) => f.code).join("\n");
+    const pabs = resources(code, "aws_s3_bucket_public_access_block");
+    for (const b of resources(code, "aws_s3_bucket")) {
+      it(`${d}: aws_s3_bucket.${b.name} has a full public access block`, () => {
+        const pab = pabs.find((p) => new RegExp(`aws_s3_bucket\\.${b.name}\\.(id|bucket)\\b`).test(p.body));
+        expect(pab, `no PAB for ${b.name}`).toBeDefined();
+        for (const k of ["block_public_acls", "block_public_policy", "ignore_public_acls", "restrict_public_buckets"]) {
+          expect(pab?.body).toMatch(new RegExp(`${k}\\s*=\\s*true`));
+        }
+      });
+    }
+  }
+});
+
+describe("providers pinned exactly", () => {
+  it("never uses ~> or open ranges in provider versions", () => {
+    for (const f of tf) expect(f.code, f.path).not.toMatch(/~>/);
+  });
+  for (const root of ["bootstrap/versions.tf", "envs/prod/versions.tf"]) {
+    it(`${root} pins every provider to = x.y.z`, () => {
+      const f = tf.find((t) => t.path === root);
+      expect(f).toBeDefined();
+      const versions = [...(f?.code ?? "").matchAll(/^\s*version\s*=\s*"([^"]*)"/gm)].map((m) => m[1]);
+      expect(versions.length).toBeGreaterThan(0);
+      for (const v of versions) expect(v).toMatch(/^= \d+\.\d+\.\d+$/);
+    });
+  }
+  it("modules declare no provider versions (roots own the pins)", () => {
+    for (const f of tf.filter((t) => t.path.startsWith("modules/"))) expect(f.code, f.path).not.toMatch(/^\s*version\s*=/m);
+  });
+});
+
+describe("repository slug is configuration (03 §2.3 D, ADR 0001)", () => {
+  const SLUG = "shrincs-review/shrincs.review";
+  it("appears only as variable defaults in envs/prod/variables.tf", () => {
+    for (const f of allText.filter((t) => !t.path.endsWith(".md"))) {
+      const lines = f.text.split("\n").filter((l) => l.includes(SLUG));
+      if (lines.length === 0) continue;
+      expect(f.path).toBe("envs/prod/variables.tf");
+      for (const l of lines) expect(l, f.path).toMatch(/^\s*default\s*=\s*"shrincs-review\/shrincs\.review"\s*$/);
+    }
+  });
+  it("defines content_repo and platform_repo", () => {
+    const v = tf.find((t) => t.path === "envs/prod/variables.tf")?.code ?? "";
+    expect(v).toMatch(/variable\s+"content_repo"/);
+    expect(v).toMatch(/variable\s+"platform_repo"/);
+  });
+});
+
+describe("runner isolation in IaC (03 §2.3 B, §3.1)", () => {
+  const runnerFiles = tf.filter((f) => f.path.startsWith("modules/runner-fleet/"));
+  it("runner-fleet has no 0.0.0.0/0 anywhere", () => {
+    for (const f of runnerFiles) expect(f.code, f.path).not.toMatch(/0\.0\.0\.0\/0|::\/0/);
+  });
+  it("runner SG has no ingress rules", () => {
+    for (const f of runnerFiles) {
+      expect(f.code).not.toMatch(/aws_vpc_security_group_ingress_rule/);
+      for (const sg of resources(f.code, "aws_security_group")) expect(sg.body).not.toMatch(/\bingress\b/);
+    }
+  });
+  it("runner security groups and egress rules never target 0.0.0.0/0", () => {
+    for (const f of tf) {
+      for (const b of resources(f.code, "aws_security_group|aws_vpc_security_group_egress_rule|aws_security_group_rule")) {
+        if (/runner/.test(b.name) || /aws_security_group\.runner/.test(b.body)) {
+          expect(b.body, `${f.path} ${b.name}`).not.toMatch(/0\.0\.0\.0\/0/);
+        }
+      }
+    }
+  });
+  it("runner VPC has no internet gateway, NAT or peering", () => {
+    const net = tf.find((t) => t.path === "modules/network/main.tf")?.code ?? "";
+    for (const kind of ["aws_internet_gateway", "aws_nat_gateway", "aws_vpc_peering_connection", "aws_route"]) {
+      for (const b of resources(net, kind)) expect(b.body, `${kind}.${b.name}`).not.toMatch(/aws_vpc\.runners/);
+    }
+    expect(net).not.toMatch(/aws_nat_gateway|aws_vpc_peering_connection/);
+    const rt = resources(net, "aws_route_table").find((b) => b.name === "runners");
+    expect(rt?.body).not.toMatch(/\broute\s*\{/);
+  });
+});

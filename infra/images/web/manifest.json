@@ -1,0 +1,14 @@
+{
+  "status": "placeholder - nothing baked; versions UNVERIFIED",
+  "base": { "distro": "ubuntu-26.04", "arch": ["arm64"], "canonical_owner_id": "099720109477", "ami_id": "UNVERIFIED" },
+  "components": {
+    "caddy": "UNVERIFIED",
+    "bun": "UNVERIFIED (match repo bun.lock toolchain)",
+    "litestream": "UNVERIFIED",
+    "amazon-cloudwatch-agent": "UNVERIFIED",
+    "amazon-ssm-agent": "UNVERIFIED",
+    "squid (egress-proxy variant)": "UNVERIFIED"
+  },
+  "sqlite": { "journal_mode": "WAL", "busy_timeout_ms": 5000 },
+  "backups": { "litestream_interval_s": 60, "snapshot_interval_min": 15, "snapshot_lock": "GOVERNANCE 30d" }
+}
