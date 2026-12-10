@@ -239,3 +239,4 @@ Next checkpoint tag: `ckpt-14`. Briefs: `/tmp/briefs3/*.md` (copy in `/work/brie
 | Time (UTC) | Event |
 |---|---|
 | start | Read hand-offs and both runbooks. Launched 4 worktree agents: A LAMBDAS-API (reconciler ids, refresh replay window, hygiene base-missing; ADRs 5060–5069), B HOST-EDGE (proxy readiness race, sshd, site 404; 5070–5079), C MAIL-BUDGET (budgets, MX/DMARC, mail forwarder; 5080–5089), D GITHUB-CI (bot manifest merge_group, workflows on main, rulesets checklist, creating-main runbook; 5090–5099). Lead: runbook gaps (#8), management account skip, Litestream 0.5 ADR, launch.md. |
+| +10 min | Lead: cb26842 runbook gaps (#8 except App README redirect note, owned by D until merge), ADR 0012 (management account off-limits, ACCEPTED), ADR 0013 (Litestream 0.5, PROPOSED). Policy + script tests green. Pending lead: launch.md budgets/MX after C, App README UNVERIFIED redirect note after D, infra/host/README Litestream line after B. |
