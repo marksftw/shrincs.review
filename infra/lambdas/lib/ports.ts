@@ -138,3 +138,17 @@ export const systemClock: Clock = { now: () => new Date() };
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- additive extensions (ADR 5037)
+
+/** Table with a full Scan (small tables with TTL, e.g. the runner `jobs` table). */
+export interface ScannableTable extends Table {
+  /** All items (follows LastEvaluatedKey up to `limit`, default 10 000). Eventually consistent. */
+  scan(table: string, opts?: { limit?: number }): Promise<Item[]>;
+}
+
+/** ObjectStore that can upload a stream of unknown length (S3 multipart upload). */
+export interface StreamingObjectStore extends ObjectStore {
+  /** Upload a stream; an error from the stream aborts the upload and rejects. Resolves the byte count. */
+  putStream(bucket: string, key: string, body: ReadableStream<Uint8Array>, opts?: { contentType?: string; partBytes?: number }): Promise<number>;
+}

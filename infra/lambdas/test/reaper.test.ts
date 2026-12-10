@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { instanceKey, type JobRecord } from "../dispatcher/jobs.ts";
 import { Reaper, makeHandler } from "../reaper/handler.ts";
-import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../reaper/main.ts";
+import { REQUIRED_ENV, configFromEnv } from "../reaper/main.ts";
 import type { Ec2Instance, ReaperDeps } from "../reaper/ports.ts";
 import { Clock, FakeJobsTable } from "./dispatcher-fakes.ts";
 
@@ -109,6 +109,5 @@ describe("reaper", () => {
     const { deps } = await setup([], []);
     expect(await makeHandler(deps)(sched)).toEqual({ out: [] });
     expect(configFromEnv(Object.fromEntries(REQUIRED_ENV.map((k) => [k, "4"])))).toMatchObject({ maxRunningVms: 4, resultGraceSeconds: 300 });
-    await expect(mainHandler({})).rejects.toThrow(/not wired/);
   });
 });

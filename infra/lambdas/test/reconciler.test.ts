@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { failedDeliveries, parseCheckpoint, reconcile } from "../reconciler/handler.ts";
-import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../reconciler/main.ts";
+import { REQUIRED_ENV, configFromEnv } from "../reconciler/main.ts";
 import type { HookDelivery, ReconcilerDeps } from "../reconciler/ports.ts";
 import { Clock } from "./dispatcher-fakes.ts";
 
@@ -91,8 +91,7 @@ describe("reconciler", () => {
     expect(Object.keys(JSON.parse(stored()!).redelivered)).toEqual(["recent"]);
   });
 
-  it("main parses configuration and is not wired yet", async () => {
+  it("main parses configuration", async () => {
     expect(configFromEnv(Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"])))).toMatchObject({ lookbackHours: 24, checkpointKey: "reconciler/checkpoint.json" });
-    await expect(mainHandler({})).rejects.toThrow(/not wired/);
   });
 });

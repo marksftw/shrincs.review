@@ -178,7 +178,9 @@ export function sideRoutesFor(eventName: string, action: string | null, p: Json,
   const r: SideRoute[] = [];
   const defaultBranch = str(p.repository?.default_branch) ?? "main";
   // merge-queue re-evaluates when something that gates enqueueing changes.
-  if ((eventName === "check_run" || eventName === "check_suite") && action === "completed") r.push("merge-queue");
+  // Only the required `shrincs-gate` run gates enqueueing; informational job checks (`shrincs-job/*`) do not.
+  if (eventName === "check_run" && action === "completed" && str(p.check_run?.name) === "shrincs-gate") r.push("merge-queue");
+  if (eventName === "check_suite" && action === "completed") r.push("merge-queue");
   if (eventName === "pull_request_review" && (action === "submitted" || action === "dismissed")) r.push("merge-queue");
   if (eventName === "merge_group" && action === "destroyed") r.push("merge-queue");
   if (eventName === "pull_request" && (action === "ready_for_review" || action === "labeled" || action === "unlabeled")) r.push("merge-queue");

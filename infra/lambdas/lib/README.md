@@ -8,13 +8,13 @@ bundled into each zip. Design notes: ADRs 5020–5025.
 | File | What |
 |---|---|
 | `ports.ts` | Port interfaces: `ObjectStore` (S3), `Queue` (SQS), `SecretStore`, `Signer` (KMS RS256), `FunctionInvoker` (+ `FunctionError`), `Compute` (EC2), `Table` (DynamoDB, structured `Condition`), `Cdn` (CloudFront), `TokenSource`, `Clock`, `FetchLike` |
-| `aws/s3.ts` `S3ObjectStore` | get / put / `putIfAbsent` (`If-None-Match: *`; 412/409 → `false`) / delete / list; also `VersionedObjectStore`: `getVersioned` (body + ETag) / `putIfMatch` (`If-Match`; 412/409/404 → `false`) |
+| `aws/s3.ts` `S3ObjectStore` | get / put / `putIfAbsent` (`If-None-Match: *`; 412/409 → `false`) / delete / list; `VersionedObjectStore`: `getVersioned` (body + ETag) / `putIfMatch` (`If-Match`; 412/409/404 → `false`); `StreamingObjectStore`: `putStream` (multipart for unknown length, ADR 5037) |
 | `aws/sqs.ts` `SqsQueue` | send / sendBatch (chunks of 10, failed indices) / receive / delete / deleteBatch |
 | `aws/secrets.ts` `CachedSecretStore` | `getString(arn)` with in-memory cache (TTL 5 min) and coalesced reads |
 | `aws/kms.ts` `KmsSigner` | `signRs256(keyId, msg)`: RAW, `RSASSA_PKCS1_V1_5_SHA_256` |
 | `aws/lambda.ts` `LambdaInvoker` | `invoke` (RequestResponse, JSON; throws `FunctionError`) / `invokeAsync` (Event) |
 | `aws/ec2.ts` `Ec2Compute` | `runInstance` (launch template, tags on instance + volume, spot option, shutdown = terminate) / `terminate` / `describe` |
-| `aws/dynamodb.ts` `DynamoTable` | get (consistent) / put / update (`set`, `add`, `remove`) with conditions; `false`/`undefined` when the condition fails |
+| `aws/dynamodb.ts` `DynamoTable` | get (consistent) / put / update (`set`, `add`, `remove`) with conditions; `false`/`undefined` when the condition fails; `scan` (`ScannableTable`, ADR 5037) |
 | `aws/cloudfront.ts` `CloudFrontCdn` | `invalidate(distributionId, paths)` |
 | `github.ts` `GitHubClient` | REST + GraphQL over fetch. Covers pulls, files, commits, reviews, contents (raw), tree, compare, check runs, labels, close, `enqueuePullRequest`, tarball/zipball, releases and assets, search count, plus App-level hook deliveries and installation tokens (JWT, broker only). Has retries, rate-limit waits and a per-invocation budget (`used`, `remaining`) |
 | `task-api.ts` `TaskApiClient` | `postEvent(ev, delivery?)`, `consumeQuota`, `verifyLease`, `leasesWithGrace`, `orchestratorCredential`, `publicGet`. Signed with `signInternalNow` |

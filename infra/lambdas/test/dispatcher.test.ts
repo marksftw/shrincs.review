@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { Dispatcher, limitBytes, makeHandler, parseMessage, type DispatchMessage } from "../dispatcher/handler.ts";
 import { canTransition, jobHoursUsed, jobId, jobTypesFor, sourcesOf, type JobRecord } from "../dispatcher/jobs.ts";
-import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../dispatcher/main.ts";
+import { REQUIRED_ENV, configFromEnv } from "../dispatcher/main.ts";
 import type { CompareFile, DispatcherDeps, QuotaConsumeRequest, RunInstancesRequest } from "../dispatcher/ports.ts";
 import { Clock, FakeJobsTable } from "./dispatcher-fakes.ts";
 
@@ -258,12 +258,11 @@ describe("dispatcher", () => {
 });
 
 describe("dispatcher main", () => {
-  it("parses configuration and is not wired yet", async () => {
+  it("parses configuration", async () => {
     const env: Record<string, string> = Object.fromEntries(REQUIRED_ENV.map((k) => [k, "1"]));
     Object.assign(env, { LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-a, subnet-b", TARBALL_MAX_MIB: "200", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40", PUSH_DEBOUNCE_SECONDS: "120" });
     const c = configFromEnv(env);
     expect(c).toMatchObject({ subnets: ["subnet-a", "subnet-b"], tarballMaxBytes: 200 * 1024 * 1024, enabledJobTypes: ["harness-untrusted"], maxRunningVms: 4 });
     expect(() => configFromEnv({})).toThrow(/missing env/);
-    await expect(mainHandler({ Records: [] })).rejects.toThrow(/not wired/);
   });
 });

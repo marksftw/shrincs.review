@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { isPlatformPath } from "../../../checker/src/pr.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import { MergeQueue, makeHandler, touchesPlatform } from "../merge-queue/handler.ts";
-import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../merge-queue/main.ts";
+import { REQUIRED_ENV, configFromEnv } from "../merge-queue/main.ts";
 import type { CheckRun, MergeQueueDeps, PullDetail } from "../merge-queue/ports.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
@@ -126,8 +126,7 @@ describe("merge-queue", () => {
     expect(touchesPlatform(["findings/FND-000001/finding.md", ".github/CODEOWNERS"], f)).toBe(true);
   });
 
-  it("main parses configuration and is not wired yet", async () => {
+  it("main parses configuration", async () => {
     expect(configFromEnv(Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"])))).toMatchObject({ gateCheckName: "shrincs-gate", maxEnqueuePerRun: 50 });
-    await expect(mainHandler({})).rejects.toThrow(/not wired/);
   });
 });

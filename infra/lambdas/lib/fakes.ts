@@ -3,13 +3,20 @@
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   FunctionError, type Cdn, type Compute, type Condition, type FetchLike, type FunctionInvoker, type InstanceInfo, type Item,
-  type Queue, type QueueMessage, type RunInstancesInput, type SecretStore, type Signer, type Table, type VersionedObjectStore,
+  type Queue, type QueueMessage, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type VersionedObjectStore,
 } from "./ports.ts";
 
-export class MemoryObjectStore implements VersionedObjectStore {
+export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectStore {
   readonly objects = new Map<string, { body: Buffer; contentType?: string; cacheControl?: string; etag?: string }>();
   private n = 0;
   private k = (b: string, k: string) => `${b}/${k}`;
+  async putStream(bucket: string, key: string, body: ReadableStream<Uint8Array>, opts: { contentType?: string } = {}) {
+    const chunks: Uint8Array[] = [];
+    for await (const c of body as unknown as AsyncIterable<Uint8Array>) chunks.push(c);
+    const buf = Buffer.concat(chunks);
+    this.objects.set(this.k(bucket, key), { body: buf, contentType: opts.contentType, etag: `"e${++this.n}"` });
+    return buf.length;
+  }
   async get(bucket: string, key: string) {
     return this.objects.get(this.k(bucket, key))?.body;
   }
@@ -153,7 +160,10 @@ export function holds(item: Item | undefined, cond: Condition | undefined): bool
   return true;
 }
 
-export class MemoryTable implements Table {
+export class MemoryTable implements ScannableTable {
+  async scan(table: string, opts: { limit?: number } = {}) {
+    return [...this.t(table).values()].slice(0, opts.limit ?? 10_000).map((v) => structuredClone(v));
+  }
   readonly tables = new Map<string, Map<string, Item>>();
   constructor(private readonly keyAttrs: Record<string, string[]> = {}) {}
   private t(name: string) {

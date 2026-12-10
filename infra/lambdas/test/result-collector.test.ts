@@ -2,7 +2,7 @@ import { zstdCompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { instanceKey, type JobRecord } from "../dispatcher/jobs.ts";
 import { Collector, checkOutput, makeHandler } from "../result-collector/handler.ts";
-import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../result-collector/main.ts";
+import { REQUIRED_ENV, configFromEnv } from "../result-collector/main.ts";
 import type { CollectorDeps, CreateCheckRunParams, UpdateCheckRunParams } from "../result-collector/ports.ts";
 import { parseManifest, readTar, ResultError, writeTar } from "../result-collector/result.ts";
 import { sanitizeLog, sanitizeText, wrapLog } from "../result-collector/sanitize.ts";
@@ -213,11 +213,10 @@ describe("result-collector", () => {
 });
 
 describe("result-collector main", () => {
-  it("parses configuration and is not wired yet", async () => {
+  it("parses configuration", async () => {
     const env: Record<string, string> = Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"]));
     Object.assign(env, { ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review/", RESULT_MAX_MIB: "100" });
     expect(configFromEnv(env)).toMatchObject({ artifactsBaseUrl: "https://artifacts.shrincs.review", resultMaxBytes: 100 * 1024 * 1024 });
     expect(() => configFromEnv({ ...env, ARTIFACTS_BASE_URL: "http://x" })).toThrow();
-    await expect(mainHandler({ Records: [] })).rejects.toThrow(/not wired/);
   });
 });

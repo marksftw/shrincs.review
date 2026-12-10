@@ -1,7 +1,7 @@
 // DynamoDB adapter for Table. Structured conditions (ports.ts `Condition`) are compiled to expressions with
 // placeholder names/values only, so attribute names never need escaping by callers.
-import { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import type { Condition, Item, Table } from "../ports.ts";
+import { DynamoDBClient, GetItemCommand, PutItemCommand, ScanCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import type { Condition, Item, ScannableTable } from "../ports.ts";
 import type { SdkClient } from "./sdk.ts";
 
 export type AttributeValue =
@@ -71,7 +71,7 @@ export function conditionExpression(cond: Condition | undefined, e: Expr): strin
 
 const isConditionFailed = (e: unknown) => (e as Error).name === "ConditionalCheckFailedException";
 
-export class DynamoTable implements Table {
+export class DynamoTable implements ScannableTable {
   constructor(private readonly client: SdkClient = new DynamoDBClient({})) {}
 
   async get(table: string, key: Item): Promise<Item | undefined> {
@@ -116,6 +116,19 @@ export class DynamoTable implements Table {
       if (isConditionFailed(err)) return undefined;
       throw err;
     }
+  }
+
+  /** Full Scan, following LastEvaluatedKey (additive, ADR 5037). */
+  async scan(table: string, opts: { limit?: number } = {}): Promise<Item[]> {
+    const limit = opts.limit ?? 10_000;
+    const out: Item[] = [];
+    let start: Record<string, unknown> | undefined;
+    do {
+      const r = await this.client.send(new ScanCommand({ TableName: table, ExclusiveStartKey: start as never }));
+      for (const it of (r.Items ?? []) as Record<string, Record<string, unknown>>[]) if (out.length < limit) out.push(unmarshalItem(it));
+      start = r.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (start && out.length < limit);
+    return out;
   }
 }
 
