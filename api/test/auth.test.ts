@@ -75,6 +75,63 @@ describe("device flow sign-in", () => {
     expect((await env.req("GET", "/api/v1/me", { token: t })).status).toBe(401);
   });
 
+  describe("refresh replay window and reuse detection (ADR 5060)", () => {
+    async function session() {
+      const env = makeEnv();
+      env.gh.next = env.gh.addUser(100, "alice");
+      const s = (await (await env.req("POST", "/api/v1/auth/device/start", { key: null })).json()) as { poll_token: string };
+      const ok = (await (await env.req("POST", "/api/v1/auth/device/poll", { body: { poll_token: s.poll_token }, key: null })).json()) as Record<string, string>;
+      const refresh = async (t: string) => env.req("POST", "/api/v1/auth/refresh", { body: { refresh_token: t }, key: null });
+      return { env, ok, refresh };
+    }
+    const revokes = (env: ReturnType<typeof makeEnv>) => allAudit(env.ctx.db).filter((a) => a.op === "auth.session.revoke" && a.reason === "refresh-token-reuse").length;
+
+    it("inside the window, one quick retry gets the same tokens; a second reuse revokes the session", async () => {
+      const { env, ok, refresh } = await session();
+      const r1 = (await (await refresh(ok.refresh_token!)).json()) as Record<string, string>;
+      env.clock.advance(30_000);
+      const retry = await refresh(ok.refresh_token!);
+      expect(retry.status).toBe(200);
+      expect(((await retry.json()) as Record<string, string>).refresh_token).toBe(r1.refresh_token);
+      expect((await refresh(ok.refresh_token!)).status).toBe(401);
+      expect(revokes(env)).toBe(1);
+      expect((await env.req("GET", "/api/v1/me", { token: r1.access_token })).status).toBe(401);
+    });
+
+    it("inside the window, a replay after the new refresh token was already used revokes the session", async () => {
+      const { env, ok, refresh } = await session();
+      const r1 = (await (await refresh(ok.refresh_token!)).json()) as Record<string, string>;
+      const r2 = (await (await refresh(r1.refresh_token!)).json()) as Record<string, string>;
+      expect((await refresh(ok.refresh_token!)).status).toBe(401);
+      expect((await env.req("GET", "/api/v1/me", { token: r2.access_token })).status).toBe(401);
+    });
+
+    it("just outside the window (61 s; it used to be 10 min) a reused token revokes instead of returning tokens", async () => {
+      const { env, ok, refresh } = await session();
+      const r1 = (await (await refresh(ok.refresh_token!)).json()) as Record<string, string>;
+      env.clock.advance(61_000);
+      const late = await refresh(ok.refresh_token!);
+      expect(late.status).toBe(401);
+      expect(await late.json()).toMatchObject({ reason: "refresh-token-invalid" });
+      expect(revokes(env)).toBe(1);
+      expect((await env.req("GET", "/api/v1/me", { token: r1.access_token })).status).toBe(401);
+      expect((await refresh(r1.refresh_token!)).status).toBe(401);
+    });
+
+    it("reuse of any earlier generation (not just the previous one) revokes the session", async () => {
+      const { env, ok, refresh } = await session();
+      const r1 = (await (await refresh(ok.refresh_token!)).json()) as Record<string, string>;
+      env.clock.advance(2 * MIN);
+      const r2 = (await (await refresh(r1.refresh_token!)).json()) as Record<string, string>;
+      env.clock.advance(2 * MIN);
+      const r3 = (await (await refresh(r2.refresh_token!)).json()) as Record<string, string>;
+      env.clock.advance(2 * MIN);
+      expect((await refresh(ok.refresh_token!)).status).toBe(401); // three generations back
+      expect(revokes(env)).toBe(1);
+      expect((await env.req("GET", "/api/v1/me", { token: r3.access_token })).status).toBe(401);
+    });
+  });
+
   it("recheck-tier is limited to once per UTC day and promotes when eligible", async () => {
     const env = makeEnv();
     const t = await env.signIn(103, "late", { ageDays: 89 });

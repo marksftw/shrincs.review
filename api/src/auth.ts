@@ -103,18 +103,29 @@ export function checkOriginAndCsrf(ctx: Ctx, auth: Auth, origin: string | undefi
 
 // ---- device flow -----------------------------------------------------------------------------
 
-/** Successful poll/refresh responses are kept in memory only (never persisted) so a retried call replays them. */
-const tokenReplay = new Map<string, { at: number; body: unknown }>();
-const REPLAY_MS = 10 * MIN;
+/**
+ * Successful poll/refresh responses are kept in memory only (never persisted) so a client whose response got lost
+ * can retry. ADR 5060: the window is 60 s (it used to be 10 min, during which anyone holding an already-rotated
+ * refresh token got the current tokens), and a refresh response is replayed at most once.
+ */
+const tokenReplay = new Map<string, { at: number; body: unknown; replays: number }>();
+export const REPLAY_MS = 60_000;
+/** Rotated-out refresh hashes are remembered this long (≥ REFRESH_TTL) for reuse detection. */
+export const RETIRED_KEEP_MS = REFRESH_TTL + DAY;
 
-function replayGet(key: string, now: number): unknown {
+function replayGet(key: string, now: number): { body: unknown; replays: number } | undefined {
   const r = tokenReplay.get(key);
   if (!r) return undefined;
   if (now - r.at > REPLAY_MS) {
     tokenReplay.delete(key);
     return undefined;
   }
-  return r.body;
+  return r;
+}
+
+function replaySet(key: string, now: number, body: unknown): void {
+  for (const [k, v] of tokenReplay) if (now - v.at > REPLAY_MS) tokenReplay.delete(k);
+  tokenReplay.set(key, { at: now, body, replays: 0 });
 }
 
 export async function deviceStart(ctx: Ctx, requestId: string): Promise<Record<string, unknown>> {
@@ -133,7 +144,7 @@ export async function deviceStart(ctx: Ctx, requestId: string): Promise<Record<s
 export async function devicePoll(ctx: Ctx, pollToken: string, requestId: string): Promise<{ status: number; body: Record<string, unknown> }> {
   const pollHash = sha256(pollToken);
   const replay = replayGet(`poll:${pollHash}`, ctx.now().getTime());
-  if (replay) return { status: 200, body: replay as Record<string, unknown> };
+  if (replay) return { status: 200, body: replay.body as Record<string, unknown> };
   const flow = get<{ device_code: string; interval: number; expires_at: string; done: number }>(ctx.db, "SELECT * FROM device_flows WHERE poll_hash = ?", pollHash);
   if (!flow) throw new ApiError("invalid-input", "unknown-poll-token");
   if (flow.done) throw new ApiError("invalid-input", "poll-token-already-exchanged");
@@ -149,7 +160,7 @@ export async function devicePoll(ctx: Ctx, pollToken: string, requestId: string)
     return { status: 200, body: { status: r.status } };
   }
   const body = await signIn(ctx, r.token, "device", requestId, pollHash);
-  tokenReplay.set(`poll:${pollHash}`, { at: ctx.now().getTime(), body });
+  replaySet(`poll:${pollHash}`, ctx.now().getTime(), body);
   return { status: 200, body };
 }
 
@@ -176,17 +187,39 @@ export async function signIn(ctx: Ctx, githubToken: string, channel: Channel, re
 export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string): Record<string, unknown> {
   const h = sha256(refreshToken);
   const now = ctx.now();
-  const replay = replayGet(`refresh:${h}`, now.getTime());
-  if (replay) return replay as Record<string, unknown>;
+  const key = `refresh:${h}`;
+  // Reuse of a rotated refresh token outside the one allowed quick retry: revoke the whole session, i.e. the token
+  // family (RFC 9700 §4.14.2; token theft signal). ADR 5060.
+  const revokeForReuse = (s: SessionRow | undefined) => {
+    tokenReplay.delete(key);
+    if (!s || s.revoked_at) return;
+    run(ctx.db, "UPDATE sessions SET revoked_at = ? WHERE id = ?", iso(now), s.id);
+    appendAudit(ctx.db, { at: iso(now), actor: "system:auth", op: "auth.session.revoke", object: s.id, prior_state: "active", new_state: "revoked", reason: "refresh-token-reuse", request_id: requestId });
+  };
+  const replay = replayGet(key, now.getTime());
+  if (replay) {
+    const body = replay.body as IssuedTokens;
+    const replayed = tx(ctx.db, (): IssuedTokens | null => {
+      const s = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE id = ?", body.session_id);
+      // Only once, and only while the tokens it hands back are still the session's current ones (not rotated again).
+      if (replay.replays === 0 && s && !s.revoked_at && body.refresh_token && s.refresh_hash === sha256(body.refresh_token) && s.access_hash === sha256(body.access_token)) {
+        replay.replays++;
+        return body;
+      }
+      revokeForReuse(s);
+      return null;
+    });
+    if (!replayed) throw new ApiError("unauthenticated", "refresh-token-invalid");
+    return replayed as unknown as Record<string, unknown>;
+  }
   const res = tx(ctx.db, (): Record<string, unknown> | null => {
     const s = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE refresh_hash = ?", h);
     if (!s) {
-      // Reuse of a rotated refresh token: revoke the whole session (token theft signal).
-      const stolen = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE prev_refresh_hash = ?", h);
-      if (stolen && !stolen.revoked_at) {
-        run(ctx.db, "UPDATE sessions SET revoked_at = ? WHERE id = ?", iso(now), stolen.id);
-        appendAudit(ctx.db, { at: iso(now), actor: "system:auth", op: "auth.session.revoke", object: stolen.id, prior_state: "active", new_state: "revoked", reason: "refresh-token-reuse", request_id: requestId });
-      }
+      // Any earlier generation of this session's refresh token (prev_refresh_hash: rotated before refresh_retired).
+      const retired = get<{ session: string }>(ctx.db, "SELECT session FROM refresh_retired WHERE hash = ?", h);
+      revokeForReuse(retired
+        ? get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE id = ?", retired.session)
+        : get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE prev_refresh_hash = ?", h));
       return null;
     }
     if (s.revoked_at || !s.refresh_expires || s.refresh_expires <= iso(now)) throw new ApiError("unauthenticated", "refresh-token-expired");
@@ -194,10 +227,12 @@ export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string
     const refresh = `shr_rt_${randomToken()}`;
     const accessExp = iso(addMs(now, ACCESS_TTL));
     run(ctx.db, "UPDATE sessions SET access_hash = ?, access_expires = ?, prev_refresh_hash = refresh_hash, refresh_hash = ? WHERE id = ?", sha256(access), accessExp, sha256(refresh), s.id);
+    run(ctx.db, "INSERT OR IGNORE INTO refresh_retired (hash, session, at) VALUES (?, ?, ?)", h, s.id, iso(now));
+    run(ctx.db, "DELETE FROM refresh_retired WHERE at < ?", iso(addMs(now, -RETIRED_KEEP_MS)));
     appendAudit(ctx.db, { at: iso(now), actor: `u${s.person}`, op: "auth.session.refresh", object: s.id, new_state: "active", request_id: requestId });
-    const body = { access_token: access, refresh_token: refresh, access_expires_at: accessExp, refresh_expires_at: s.refresh_expires, session_id: s.id };
-    tokenReplay.set(`refresh:${h}`, { at: now.getTime(), body });
-    return body;
+    const body: IssuedTokens = { access_token: access, refresh_token: refresh, access_expires_at: accessExp, refresh_expires_at: s.refresh_expires, session_id: s.id };
+    replaySet(key, now.getTime(), body);
+    return { ...body };
   });
   if (!res) throw new ApiError("unauthenticated", "refresh-token-invalid");
   return res;
