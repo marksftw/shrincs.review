@@ -74,8 +74,8 @@ export function safeRelative(name: string): string | undefined {
   return parts.join("/");
 }
 
-export async function extractTarGz(src: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, dest: string, limits: TarLimits = DEFAULT_TAR_LIMITS): Promise<TarResult> {
-  const input = (typeof (src as ReadableStream).getReader === "function" ? Readable.fromWeb(src as never) : Readable.from(src as AsyncIterable<Uint8Array>));
+export async function extractTarGz(src: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dest: string, limits: TarLimits = DEFAULT_TAR_LIMITS): Promise<TarResult> {
+  const input = (typeof (src as ReadableStream).getReader === "function" ? Readable.fromWeb(src as never) : Readable.from(src as AsyncIterable<Uint8Array> | Iterable<Uint8Array>));
   let compressed = 0;
   input.on("data", (c: Buffer) => {
     compressed += c.length;
