@@ -1,16 +1,27 @@
 // S3 adapter for ObjectStore. Conditional create uses `If-None-Match: *` (03 §2.3 B/D).
 import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, GetObjectCommand,
-  ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand,
+  HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand,
 } from "@aws-sdk/client-s3";
-import type { StreamingObjectStore, VersionedObjectStore } from "../ports.ts";
+import type { HeadableObjectStore, StreamingObjectStore, VersionedObjectStore } from "../ports.ts";
 import { httpStatus, type SdkClient } from "./sdk.ts";
 
 /** S3 minimum part size (all parts but the last). */
 export const MIN_PART_BYTES = 5 * 1024 * 1024;
 
-export class S3ObjectStore implements VersionedObjectStore, StreamingObjectStore {
+export class S3ObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore {
   constructor(private readonly client: SdkClient = new S3Client({})) {}
+
+  /** HeadObject: size only (additive). 404 / NotFound → undefined. */
+  async head(bucket: string, key: string): Promise<{ size: number } | undefined> {
+    try {
+      const r = await this.client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+      return { size: Number(r.ContentLength ?? 0) };
+    } catch (e) {
+      if (httpStatus(e) === 404 || (e as Error).name === "NotFound" || (e as Error).name === "NoSuchKey") return undefined;
+      throw e;
+    }
+  }
 
   /**
    * Streaming upload of unknown length (additive, ADR 5037): bodies up to one part go out as a single PutObject;

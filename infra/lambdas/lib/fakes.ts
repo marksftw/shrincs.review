@@ -3,13 +3,19 @@
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   FunctionError, type Cdn, type Compute, type Condition, type FetchLike, type FunctionInvoker, type InstanceInfo, type Item,
-  type Queue, type QueueMessage, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type VersionedObjectStore,
+  type Queue, type QueueMessage, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type HeadableObjectStore, type VersionedObjectStore,
 } from "./ports.ts";
 
-export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectStore {
+export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore {
   readonly objects = new Map<string, { body: Buffer; contentType?: string; cacheControl?: string; etag?: string }>();
   private n = 0;
   private k = (b: string, k: string) => `${b}/${k}`;
+  /** Number of `get` calls (tests assert large objects are never buffered). */
+  gets = 0;
+  async head(bucket: string, key: string) {
+    const o = this.objects.get(this.k(bucket, key));
+    return o ? { size: o.body.length } : undefined;
+  }
   async putStream(bucket: string, key: string, body: ReadableStream<Uint8Array>, opts: { contentType?: string } = {}) {
     const chunks: Uint8Array[] = [];
     for await (const c of body as unknown as AsyncIterable<Uint8Array>) chunks.push(c);
@@ -18,6 +24,7 @@ export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectS
     return buf.length;
   }
   async get(bucket: string, key: string) {
+    this.gets++;
     return this.objects.get(this.k(bucket, key))?.body;
   }
   async put(bucket: string, key: string, body: string | Buffer, opts: { contentType?: string; cacheControl?: string } = {}) {

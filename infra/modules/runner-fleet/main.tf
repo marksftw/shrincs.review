@@ -576,6 +576,10 @@ resource "aws_lambda_function" "fn" {
       CONTENT_REPO     = var.content_repo
       PLATFORM_REPO    = var.platform_repo
       TASK_API_BASE    = var.task_api_base
+
+      # RunInstances passes NetworkInterfaces (the templates define network_interfaces), which replaces the
+      # template's security groups, so the dispatcher restates the runner SG.
+      RUNNER_SECURITY_GROUP_IDS = aws_security_group.runner.id
     }, local.fn_env[each.key])
   }
 

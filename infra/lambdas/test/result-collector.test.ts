@@ -79,6 +79,11 @@ describe("log sanitizer", () => {
     // eslint-disable-next-line no-control-regex
     expect(s).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\u009f\u202a-\u202e\u2066-\u2069]/);
   });
+  it("strips every Unicode format character and the line/paragraph separators", () => {
+    const hidden = ["\u{E0049}\u{E0047}\u{E004E}", "\u2028", "\u2029", "\u00ad", "\u180e", "\u200b", "\u200c", "\u200d", "\u2060", "\u2061", "\u2064", "\ufeff", "\u061c", "\u202e", "\u2066"];
+    expect(sanitizeText(`a${hidden.join("")}b`)).toBe("ab");
+    expect(sanitizeText("café 中文 \u{1F600}")).toBe("café 中文 \u{1F600}"); // ordinary text survives
+  });
   it("cuts an unterminated OSC at the end of its line", () => {
     expect(sanitizeText("a\x1b]0;title\nb")).toBe("a\nb");
   });

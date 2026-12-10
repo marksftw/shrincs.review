@@ -1,6 +1,7 @@
 // Additive lib adapters (ADR 5037): S3 streaming multipart upload and DynamoDB Scan, against fake SDK clients.
 import { describe, expect, it } from "vitest";
 import { DynamoTable, marshalItem } from "../lib/aws/dynamodb.ts";
+import { Ec2Compute } from "../lib/aws/ec2.ts";
 import { MIN_PART_BYTES, S3ObjectStore } from "../lib/aws/s3.ts";
 import { describeCommand, type SdkClient } from "../lib/aws/sdk.ts";
 import { MemoryObjectStore, MemoryTable } from "../lib/fakes.ts";
@@ -44,6 +45,39 @@ describe("S3ObjectStore.putStream", () => {
     const m = new MemoryObjectStore();
     expect(await m.putStream("b", "k", stream([3, 4]))).toBe(7);
     expect((await m.get("b", "k"))?.length).toBe(7);
+  });
+});
+
+describe("Ec2Compute.runInstance networkInterface", () => {
+  it("sends NetworkInterfaces (device 0, SG, no public IP) and no top-level SubnetId", async () => {
+    const c = sdk(() => ({ Instances: [{ InstanceId: "i-1" }] }));
+    const ec2 = new Ec2Compute(c);
+    expect(await ec2.runInstance({ launchTemplate: { id: "lt-1" }, networkInterface: { subnetId: "subnet-1", securityGroupIds: ["sg-1"] }, market: "spot", tags: { "shrincs:role": "job" } })).toBe("i-1");
+    const input = c.seen[0]!.input;
+    expect(input.SubnetId).toBeUndefined();
+    expect(input.NetworkInterfaces).toEqual([{ DeviceIndex: 0, SubnetId: "subnet-1", Groups: ["sg-1"], AssociatePublicIpAddress: false, DeleteOnTermination: true }]);
+    await expect(ec2.runInstance({ launchTemplate: { id: "lt-1" }, subnetId: "subnet-1", networkInterface: { subnetId: "subnet-1", securityGroupIds: ["sg-1"] }, tags: {} })).rejects.toThrow(/mutually exclusive/);
+    await expect(ec2.runInstance({ launchTemplate: { id: "lt-1" }, networkInterface: { subnetId: "subnet-1", securityGroupIds: [] }, tags: {} })).rejects.toThrow(/security groups/);
+    expect(c.seen).toHaveLength(1);
+  });
+});
+
+describe("S3ObjectStore.head", () => {
+  it("returns ContentLength, undefined on 404, and rethrows other errors", async () => {
+    const c = sdk(() => ({ ContentLength: 1234 }));
+    expect(await new S3ObjectStore(c).head("b", "k")).toEqual({ size: 1234 });
+    expect(c.seen).toEqual([{ name: "HeadObjectCommand", input: { Bucket: "b", Key: "k" } }]);
+    const nf = sdk(() => { throw Object.assign(new Error("x"), { name: "NotFound", $metadata: { httpStatusCode: 404 } }); });
+    expect(await new S3ObjectStore(nf).head("b", "k")).toBeUndefined();
+    const denied = sdk(() => { throw Object.assign(new Error("denied"), { name: "AccessDenied", $metadata: { httpStatusCode: 403 } }); });
+    await expect(new S3ObjectStore(denied).head("b", "k")).rejects.toThrow("denied");
+  });
+  it("MemoryObjectStore.head reports the size without a get", async () => {
+    const m = new MemoryObjectStore();
+    await m.put("b", "k", "abc");
+    expect(await m.head("b", "k")).toEqual({ size: 3 });
+    expect(await m.head("b", "nope")).toBeUndefined();
+    expect(m.gets).toBe(0);
   });
 });
 

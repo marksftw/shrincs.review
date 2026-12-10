@@ -9,12 +9,18 @@ export class Ec2Compute implements Compute {
 
   async runInstance(input: RunInstancesInput): Promise<string> {
     if (!input.launchTemplate.id && !input.launchTemplate.name) throw new Error("ec2: launch template id or name required");
+    const ni = input.networkInterface;
+    if (ni && input.subnetId) throw new Error("ec2: subnetId and networkInterface are mutually exclusive");
+    if (ni && (!ni.subnetId || ni.securityGroupIds.length === 0)) throw new Error("ec2: networkInterface needs a subnet and security groups");
     const Tags = Object.entries(input.tags).map(([Key, Value]) => ({ Key, Value }));
     const r = await this.client.send(new RunInstancesCommand({
       MinCount: 1,
       MaxCount: 1,
       LaunchTemplate: { LaunchTemplateId: input.launchTemplate.id, LaunchTemplateName: input.launchTemplate.name, Version: input.launchTemplate.version ?? "$Default" },
       SubnetId: input.subnetId,
+      NetworkInterfaces: ni
+        ? [{ DeviceIndex: 0, SubnetId: ni.subnetId, Groups: ni.securityGroupIds, AssociatePublicIpAddress: false, DeleteOnTermination: true }]
+        : undefined,
       InstanceType: input.instanceType as _InstanceType | undefined,
       InstanceMarketOptions: input.market === "spot" ? { MarketType: "spot", SpotOptions: { SpotInstanceType: "one-time", InstanceInterruptionBehavior: "terminate" } } : undefined,
       InstanceInitiatedShutdownBehavior: "terminate",

@@ -52,7 +52,7 @@ describe("dispatcher main", () => {
     );
     const h = makeDispatcherHandler({
       ...base, BROKER_FUNCTION_NAME: "broker-dispatcher", COLLECTOR_FUNCTION_NAME: "result-collector", JOBS_TABLE: "jobs", JOB_QUEUE_URL: "https://sqs/jobs",
-      STAGING_BUCKET: "staging", LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-1", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40",
+      STAGING_BUCKET: "staging", LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-1", RUNNER_SECURITY_GROUP_IDS: "sg-runner", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40",
       PUSH_DEBOUNCE_SECONDS: "120", TARBALL_MAX_MIB: "200",
     }, { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker, table, compute, store, queue, fetch: f, sleep: async () => {}, now, logger: silentLogger });
     const ev = { kind: "pull_request.synchronize", delivery: "d-1", repo: REPO, sender: { id: 42, login: "alice" }, pr: { number: 7, head_sha: SHA, base_ref: "main", head_ref: "t/TASK-000001/3/FND-000010", head_repo: "alice/x", title: "x", author_id: 42, author_login: "alice", state: "open", merged: false, merge_commit_sha: null } };
@@ -62,6 +62,8 @@ describe("dispatcher main", () => {
     expect(await h({ Records: [{ messageId: "m2", body: delayed!.body }] })).toEqual({ batchItemFailures: [] });
     const [inst] = [...compute.instances.values()];
     expect(inst!.input).toMatchObject({ launchTemplate: { id: "lt-1" }, market: "spot", tags: { "shrincs:role": "job", "shrincs:pr": "7" } });
+    expect(inst!.input.networkInterface).toEqual({ subnetId: "subnet-1", securityGroupIds: ["sg-runner"] });
+    expect(inst!.input.subnetId).toBeUndefined();
     expect((await store.get("staging", `jobs/${inst!.id}/input.tar.gz`))?.length).toBe(4096);
     expect(invoker.calls.filter((c) => c.async)).toEqual([{ name: "result-collector", payload: { type: "job-started", instance_id: inst!.id }, async: true }]);
     expect(await table.get("jobs", { job_id: jobId(7, "harness-untrusted", SHA) })).toMatchObject({ state: "RUNNING", instance_id: inst!.id });
@@ -92,6 +94,25 @@ describe("result-collector main", () => {
     expect(log.body.toString()).not.toContain("\x1b");
     expect(patches[0]).toMatchObject({ status: "completed", conclusion: "success", details_url: `https://artifacts.shrincs.review/logs/j1/${iid}.txt` });
     expect(await table.get("jobs", { job_id: "j1" })).toMatchObject({ state: "DONE" });
+  });
+
+  it("refuses an object whose HeadObject size exceeds RESULT_MAX_MIB without ever buffering it", async () => {
+    const iid = "i-0123456789abcdef0";
+    const table = new MemoryTable({ jobs: ["job_id"] });
+    await table.put("jobs", { ...job({ instance_id: iid, check_run_id: 55 }) });
+    await table.put("jobs", { kind: "instance", job_id: instanceKey(iid), target: "j1", expires_at: 0 });
+    const store = new MemoryObjectStore();
+    await store.put("results", `results/${iid}/result.tar.zst`, Buffer.alloc(1024 * 1024 + 1));
+    store.gets = 0;
+    const patches: unknown[] = [];
+    const f = fakeFetch(gh("PATCH", `/repos/${REPO}/check-runs/55`, (r) => (patches.push(JSON.parse(r.body)), jsonResponse({ id: 55 }))));
+    const h = makeCollectorHandler({ ...base, BROKER_FUNCTION_NAME: "broker-collector", JOBS_TABLE: "jobs", RESULTS_BUCKET: "results", ARTIFACTS_BUCKET: "artifacts", ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review", RESULT_MAX_MIB: "1" },
+      { invoker: new FakeInvoker({ "broker-collector": brokerToken }), table, store, fetch: f, sleep: async () => {}, now, logger: silentLogger });
+    // The event claims a small size; only HeadObject reveals the real one.
+    expect(await h({ Records: [{ s3: { bucket: { name: "results" }, object: { key: `results/${iid}/result.tar.zst`, size: 10 } } }] })).toEqual({ out: ["result-too-large:j1"] });
+    expect(store.gets).toBe(0);
+    expect(patches[0]).toMatchObject({ status: "completed", conclusion: "failure" });
+    expect(await table.get("jobs", { job_id: "j1" })).toMatchObject({ state: "FAILED", reason: "result-too-large" });
   });
 });
 
