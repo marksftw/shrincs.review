@@ -122,6 +122,13 @@ describe("deletions (REQ-1105) and uniqueness", () => {
     const repo = emptyRepo({ nodes: [conRec("a"), { ...conRec("a"), path: "graph/concepts/x/CON-a.md" }] });
     expect(indexRepo(repo).issues.map((i) => i.rule)).toEqual(["id.duplicate"]);
   });
+  it("high claims by a T1 finder need operator review (OQ-15)", () => {
+    const f = findingData("FND-000001", { claimed_severity: "high", agent: { tool: "t", model: "m", autonomy: "autopilot", operator_reviewed: false, protocol_version: "0.1.0" } });
+    const repo = emptyRepo({ pins: [pinRec()], nodes: [spcRec("root")], findings: [bundle(f)] });
+    expect(validateContent(repo, policy).map((i) => i.rule)).toContain("finding.operator-review");
+    const t2 = { ...repo, governance: { ...repo.governance, tier_overrides: [{ id: 1, login: "a", tier: "T2" as const, reason: "r", by: "m", date: "2026-12-01" }] } };
+    expect(validateContent(t2, policy).map((i) => i.rule)).not.toContain("finding.operator-review");
+  });
   it("validateContent on a small consistent repo has no errors", () => {
     const repo = emptyRepo({ pins: [pinRec()], nodes: [spcRec("root"), conRec("a")], findings: [bundle(findingData("FND-000001"), [reviewRec("FND-000001", 2, "valid")])] });
     expect(validateContent(repo, policy).filter((i) => i.level === "error")).toEqual([]);

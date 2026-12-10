@@ -52,6 +52,16 @@ export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
       issues.push(err(d.path, "decision.subject-dir", "finding decisions live in findings/<FND-id>/decisions/"));
     }
   }
+  // OQ-15 (§3.4.2): high/critical claims by a T1 finder need operator_reviewed: yes. Tiers come from
+  // governance tier overrides here (default T1); the gate re-checks with live API tiers.
+  const tierOf = new Map(repo.governance.tier_overrides.map((t) => [t.id, t.tier]));
+  for (const b of repo.findings) {
+    const f = b.finding.data;
+    const finder = f.authors?.[0];
+    if ((f.claimed_severity === "high" || f.claimed_severity === "critical") && finder !== undefined && (tierOf.get(finder) ?? "T1") === "T1" && f.agent?.operator_reviewed !== true) {
+      issues.push(err(b.finding.path, "finding.operator-review", "high/critical claims by a T1 finder need agent.operator_reviewed: true (OQ-15)"));
+    }
+  }
   issues.push(...validateGovernance(repo.governance));
   issues.push(...checkBaselineCurrent(repo));
   const index = indexRepo(repo);
