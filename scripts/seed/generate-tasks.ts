@@ -3,6 +3,7 @@
 // Usage: bun scripts/seed/generate-tasks.ts [repoRoot]
 // Writes tasks/TASK-000001.md ... and removes stale *seed-pack* files beyond the generated range (other tasks are kept).
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mayWrite } from "./guard.ts";
 import { join, resolve } from "node:path";
 import { AGENT, AUTHORS, allNodes } from "./generate-graph.ts";
 import { CONCEPTS, IMPLEMENTATIONS, SPC_SECTIONS } from "./graph-data.ts";
@@ -270,6 +271,6 @@ if (import.meta.main) {
   const files = taskFiles();
   const ids = new Set(files.map((f) => `${f.id}.md`));
   if (existsSync(dir)) for (const name of readdirSync(dir)) if (/^TASK-\d+\.md$/.test(name) && !ids.has(name) && /^source: "seed-pack"$/m.test(readFileSync(join(dir, name), "utf8"))) unlinkSync(join(dir, name));
-  for (const f of files) writeFileSync(join(dir, `${f.id}.md`), f.text);
+  for (const f of files) if (mayWrite(root, join(dir, `${f.id}.md`))) writeFileSync(join(dir, `${f.id}.md`), f.text);
   console.log(`wrote ${files.length} tasks, ${files.reduce((a, f) => a + f.slots, 0)} slots`);
 }

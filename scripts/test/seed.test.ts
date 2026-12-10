@@ -14,6 +14,11 @@ const root = resolve(import.meta.dirname, "../..");
 const repo = loadRepo(root);
 const nodeIds = new Set([...repo.nodes.map((n) => n.data.id), ...repo.pins.map((p) => p.data.id)]);
 const pinById = new Map(repo.pins.map((p) => [p.data.id, p.data]));
+// ADR 0014: the generators are bootstrap tools. Their output is compared with the frozen digests of the R0 seed
+// (scripts/seed/SEED-R0.sha256), not with the live files, which graph-curation, triage and baseline-update PRs edit.
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const SEED = new Map(readFileSync(join(root, "scripts/seed/SEED-R0.sha256"), "utf8").trim().split("\n").map((l) => [l.slice(66), l.slice(0, 64)] as const));
+const seedMatches = (path: string, text: string) => expect(sha(text), `${path}: generator output differs from the frozen R0 seed`).toBe(SEED.get(path));
 
 describe("baseline R0", () => {
   it("has one pin per docs/02 key with full hex commits", () => {
@@ -27,16 +32,18 @@ describe("baseline R0", () => {
     expect(pinById.get("PIN-R0-bip-impl")?.constant_time_claim).toBe(false);
     expect(pinById.get("PIN-R0-csm")?.object_format).toBe("sha256");
   });
-  it("committed pin files match the generator", () => {
-    for (const p of PINS) expect(readFileSync(join(root, "baseline/R0", `PIN-R0-${p.key}.md`), "utf8")).toBe(pinFile(p));
+  it("the generator still produces the frozen R0 seed pins", () => {
+    for (const p of PINS) seedMatches(`baseline/R0/PIN-R0-${p.key}.md`, pinFile(p));
   });
 });
 
 describe("graph seed", () => {
-  it("committed nodes match the generator, links resolve, summaries short", () => {
-    for (const n of allNodes()) {
-      expect(readFileSync(join(root, n.dir, `${n.id}.md`), "utf8")).toBe(record(n.front, n.body));
-    }
+  it("the generator still produces the frozen R0 seed nodes", () => {
+    const nodes = allNodes();
+    for (const n of nodes) seedMatches(`${n.dir}/${n.id}.md`, record(n.front, n.body));
+    expect([...SEED.keys()].filter((k) => k.startsWith("graph/")).length).toBe(nodes.length);
+  });
+  it("live nodes (seed or curated) have their file names, links resolve, summaries short", () => {
     for (const n of repo.nodes) {
       expect(n.path.endsWith(`/${n.data.id}.md`)).toBe(true);
       expect(n.data.summary.length).toBeLessThanOrEqual(300);
@@ -80,8 +87,8 @@ describe("Day-1 seed task pack", () => {
     for (const id of ["SPC-checksigmux-0xc2", "SPC-docs-state-md", "CON-qrom", "CON-buff-security", "IMP-bip-impl", "IMP-impl-appliedpqc", "IMP-impl-yuvadm", "IMP-libshrincs", "PIN-R0-sa-lean-1", "PIN-R0-sa-lean-2"]) expect(all).toContain(id);
     expect(tasks.filter((t) => t.data.skill_track === "general" && t.data.kind === "graph-curation").length).toBeGreaterThanOrEqual(30);
   });
-  it("committed files match the generator", () => {
-    for (const f of taskFiles()) expect(readFileSync(join(root, "tasks", `${f.id}.md`), "utf8")).toBe(f.text);
+  it("the generator still produces the frozen R0 seed tasks", () => {
+    for (const f of taskFiles()) seedMatches(`tasks/${f.id}.md`, f.text);
   });
 });
 
