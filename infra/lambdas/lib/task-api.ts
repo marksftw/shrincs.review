@@ -59,6 +59,44 @@ export interface QuotaResult {
   replayed?: boolean;
 }
 
+export interface ApproverInvolvementRequest {
+  pr: number;
+  author: number;
+  approvers: number[];
+  co_authors?: number[];
+}
+
+export interface ApproverInvolvement {
+  user_id: number;
+  known: boolean;
+  tier: string;
+  maintainer: boolean;
+  involved: boolean;
+  reasons: string[];
+}
+
+export interface ApproverInvolvementResult {
+  pr: number;
+  authors: number[];
+  approvers: ApproverInvolvement[];
+}
+
+export interface ReassignableLeaseInfo {
+  id: string;
+  task: string;
+  slot: number;
+  kind: string;
+  state: "expired" | "released";
+  reassigned: boolean;
+  release_reason: string | null;
+  ended_at: string | null;
+}
+
+export interface ReassignablePage {
+  leases: ReassignableLeaseInfo[];
+  next_after: string | null;
+}
+
 export class TaskApiClient {
   private readonly base: string;
   private readonly fetchFn: FetchLike;
@@ -141,6 +179,32 @@ export class TaskApiClient {
   /** GET /api/v1/leases?include_grace=1 (HMAC-signed read: active leases plus those inside the grace period). */
   async leasesWithGrace(): Promise<{ leases: Record<string, unknown>[] }> {
     return (await this.call<{ leases: Record<string, unknown>[] }>("GET", "/api/v1/leases", { query: { include_grace: 1 }, idempotent: true })).data;
+  }
+
+  /**
+   * POST /internal/approvals/involvement (ADR 5014): tier and REQ-813 involvement per approver. Read-only on the
+   * server (no delivery dedupe), so it is retried.
+   */
+  async approverInvolvement(q: ApproverInvolvementRequest): Promise<ApproverInvolvementResult> {
+    return (await this.call<ApproverInvolvementResult>("POST", "/internal/approvals/involvement", { body: q, idempotent: true })).data;
+  }
+
+  /** GET /internal/leases/reassignable (ADR 5014): one page of expired/released, not-yet-reassigned leases. */
+  async reassignableLeases(q: { after?: string; limit?: number } = {}): Promise<ReassignablePage> {
+    return (await this.call<ReassignablePage>("GET", "/internal/leases/reassignable", { query: { after: q.after, limit: q.limit }, idempotent: true })).data;
+  }
+
+  /** All pages of reassignable leases, bounded by `maxPages` (default 10 × 500). */
+  async allReassignableLeases(o: { limit?: number; maxPages?: number } = {}): Promise<ReassignableLeaseInfo[]> {
+    const out: ReassignableLeaseInfo[] = [];
+    let after: string | undefined;
+    for (let i = 0; i < (o.maxPages ?? 10); i++) {
+      const page = await this.reassignableLeases({ after, limit: o.limit ?? 500 });
+      out.push(...page.leases);
+      if (!page.next_after) break;
+      after = page.next_after;
+    }
+    return out;
   }
 
   /** POST /internal/orchestrator/credential. Not retried: a lost response cannot be recovered. */
