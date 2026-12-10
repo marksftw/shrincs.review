@@ -387,6 +387,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
       kind: t.kind,
       title: t.scope_by_maintainer ? t.title : envelope(t.title, t.id, null, boundary),
       scope,
+      scope_trusted: t.scope_by_maintainer === 1,
       targets: parseJson<string[]>(t.targets, []),
       baseline: t.baseline,
       pins: parseJson<string[]>(t.pins, []),

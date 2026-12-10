@@ -1,0 +1,257 @@
+// ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { renderMarkdown, type ApiSnapshot, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { allAudit, auditTail, suppressed, verifyChain, type AuditEntry } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { mode, pauses } from "./controls.ts";
+import { all, run, tx } from "./db.ts";
+import { leasePublic, type LeaseRow } from "./leases.ts";
+import { publicPerson, type PersonRow } from "./people.ts";
+import { importRepo, taskPublic, type TaskRow } from "./tasks.ts";
+import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
+
+export function protocolInfo(ctx: Ctx, version: string): { version: string; text: string; sha256: string; minisign_signature: string | null; url: string } | null {
+  const current = version === "latest" || version === ctx.config.protocolVersion;
+  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/${version}/protocol.txt`, `protocol/protocol-v${version}.txt`];
+  if (!/^[0-9A-Za-z.-]+$/.test(version)) return null;
+  for (const rel of candidates) {
+    const abs = join(ctx.repoRoot, rel);
+    if (!existsSync(abs)) continue;
+    const text = readFileSync(abs, "utf8");
+    const sig = existsSync(`${abs}.minisig`) ? readFileSync(`${abs}.minisig`, "utf8") : null;
+    const v = current ? ctx.config.protocolVersion : version;
+    return { version: v, text, sha256: sha256(text), minisign_signature: sig, url: `https://github.com/${ctx.config.contentRepo}/blob/protocol-v${v}/protocol/protocol.txt` };
+  }
+  return null;
+}
+
+export function statusObject(ctx: Ctx): ApiSnapshot["status"] {
+  const now = iso(ctx.now());
+  const m = mode(ctx);
+  const proto = protocolInfo(ctx, "latest");
+  return {
+    generated_at: now,
+    components: [
+      { name: "task-api", state: m === "normal" ? "ok" : m === "paused" ? "paused" : "degraded" },
+      { name: "leasing", state: m === "paused" ? "paused" : m === "degraded-no-leases" ? "degraded" : "ok" },
+    ],
+    mode: m,
+    pauses: pauses(ctx),
+    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "" },
+    limits: { tiers: ctx.policy.tiers.tiers, rates: ctx.policy.rates, leases: { ttl_hours: ctx.policy.leases.ttl_hours, max_extensions: ctx.policy.leases.max_extensions, grace_minutes: ctx.policy.leases.grace_minutes, hoarding: ctx.policy.leases.hoarding } },
+    budget: { github_api: {}, llm_month_usd: 0, llm_cap_usd: 1000, job_hours_today: 0, job_hours_cap: 40 },
+    repo: { size_mb: null, commits_per_day: null, open_prs: all<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM prs WHERE state = 'open'")[0]?.n ?? 0 },
+    incidents: [],
+  };
+}
+
+export function snapshotLeases(ctx: Ctx, where = "state = 'active'"): SnapshotLease[] {
+  return all<LeaseRow>(ctx.db, `SELECT * FROM leases WHERE ${where} ORDER BY id`).map((l) => {
+    const pub = leasePublic(ctx, l) as unknown as SnapshotLease;
+    pub.notes = all<{ type: string; at: string; content: string }>(ctx.db, "SELECT type, at, content FROM notes WHERE lease = ? ORDER BY seq", l.id);
+    return pub;
+  });
+}
+
+export function ledgerEntries(ctx: Ctx): SnapshotLedgerEntry[] {
+  return all<SnapshotLedgerEntry & { agent: string | null }>(ctx.db, "SELECT * FROM ledger ORDER BY seq").map((e) => ({ ...e, agent: parseJson(e.agent as unknown as string, null) }));
+}
+
+export function intakeItems(ctx: Ctx): SnapshotIntake[] {
+  return all<SnapshotIntake & { body: string; redaction: string | null }>(ctx.db, "SELECT * FROM intake WHERE state IN ('intake','intake-rejected','withdrawn','redacted') ORDER BY id")
+    .map(({ body: _b, redaction: _r, ...rest }) => rest);
+}
+
+export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
+  const now = iso(ctx.now());
+  return {
+    schema: "shrincs-api-snapshot/1",
+    generated_at: now,
+    status: statusObject(ctx),
+    tasks: all<TaskRow>(ctx.db, "SELECT * FROM tasks ORDER BY id").map((t) => {
+      const p = taskPublic(ctx, t);
+      return { id: p.id, state: p.state as ApiSnapshot["tasks"][number]["state"], slots: p.slots, active: p.active, fulfilled: p.fulfilled, holders: p.holders, flagged: p.flagged };
+    }),
+    leases: snapshotLeases(ctx, "state = 'active' OR ended_at >= '" + iso(new Date(ctx.now().getTime() - 7 * 86_400_000)) + "'"),
+    audit: auditTail(ctx.db, auditTailSize),
+    ledger: ledgerEntries(ctx),
+    people: all<PersonRow>(ctx.db, "SELECT * FROM people ORDER BY id").map((p) => publicPerson(ctx, p)),
+    intake: intakeItems(ctx),
+    orchestrator_runs: all<{ data: string }>(ctx.db, "SELECT data FROM orchestrator_runs ORDER BY at").map((r) => JSON.parse(r.data) as ApiSnapshot["orchestrator_runs"][number]),
+  };
+}
+
+export interface ManifestFile {
+  kind: string;
+  path: string;
+  sha256: string;
+  bytes: number;
+  first_seq?: number;
+  last_seq?: number;
+}
+
+/** Write data/api-manifest.json + content-addressed segments (REQ-612, REQ-1303). */
+export function exportData(ctx: Ctx, dir: string, segmentSize = 1000): { manifest: string; files: ManifestFile[] } {
+  mkdirSync(join(dir, "api"), { recursive: true });
+  const files: ManifestFile[] = [];
+  const put = (kind: string, value: unknown, extra: Partial<ManifestFile> = {}) => {
+    const text = `${JSON.stringify(value)}\n`;
+    const h = sha256(text);
+    const path = `api/${kind}-${h}.json`;
+    if (!existsSync(join(dir, path))) writeFileSync(join(dir, path), text);
+    files.push({ kind, path, sha256: h, bytes: Buffer.byteLength(text), ...extra });
+  };
+  const audit = allAudit(ctx.db);
+  for (let i = 0; i < audit.length; i += segmentSize) {
+    const seg = audit.slice(i, i + segmentSize);
+    put("audit", seg, { first_seq: seg[0]?.seq, last_seq: seg[seg.length - 1]?.seq });
+  }
+  const snap = buildSnapshot(ctx, 0);
+  put("ledger", snap.ledger);
+  put("leases", snapshotLeases(ctx, "1 = 1"));
+  put("tasks", snap.tasks);
+  put("people", snap.people);
+  put("intake", snap.intake);
+  put("status", snap.status);
+  const chain = verifyChain(audit);
+  const manifest = { schema: "shrincs-api-manifest/1", generated_at: iso(ctx.now()), audit_head: chain.head, audit_entries: audit.length, chain_ok: chain.ok, files };
+  writeFileSync(join(dir, "api-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  return { manifest: join(dir, "api-manifest.json"), files };
+}
+
+/**
+ * REQ-614: rebuild a fresh DB from the repo (task definitions) plus the audit export.
+ * Restores leases (incl. checkpointed expires_at), reserved IDs, submissions, notes, ledger, people tiers/profiles.
+ */
+export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean; replayed: number } {
+  const chain = verifyChain(entries);
+  if (!chain.ok) throw new Error(`audit chain broken at seq ${chain.bad_seq}`);
+  const db = ctx.db;
+  suppressed.add(db);
+  try {
+    importRepo(ctx, "rebuild", "system:rebuild");
+  } finally {
+    suppressed.delete(db);
+  }
+  let replayed = 0;
+  tx(db, () => {
+    for (const e of entries) {
+      run(db, "INSERT INTO audit (seq, at, actor, op, object, prior_state, new_state, reason, request_id, data, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        e.seq, e.at, e.actor, e.op, e.object, e.prior_state, e.new_state, e.reason, e.request_id, e.data ? JSON.stringify(e.data) : null, e.prev_hash, e.hash);
+      const d = (e.data ?? {}) as Record<string, unknown>;
+      const s = (k: string): string | null => (d[k] === undefined || d[k] === null ? null : String(d[k]));
+      switch (e.op) {
+        case "task.synthesize":
+          if (d.available_at) run(db, "UPDATE tasks SET available_at = ? WHERE id = ?", s("available_at"), e.object);
+          break;
+        case "lease.issue":
+          run(db, `INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, points_locked, state, last_checkpoint_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active', ?)`, e.object, s("task"), Number(d.slot), Number(d.holder), s("kind"), JSON.stringify(d.agent ?? {}),
+            s("issued_at"), s("issued_at"), s("expires_at"), s("hard_deadline"), d.points_locked === null ? null : Number(d.points_locked), s("issued_at"));
+          for (const rid of (d.reserved_ids as string[]) ?? []) run(db, "INSERT INTO lease_ids (id, lease, prefix, person, at, preallocated) VALUES (?,?,?,?,?,1)", rid, e.object, rid.split("-")[0] as string, Number(d.holder), e.at);
+          break;
+        case "lease.checkpoint":
+          run(db, "UPDATE leases SET expires_at = ?, last_heartbeat_at = ?, hb_seq = ?, last_checkpoint_at = ? WHERE id = ?", s("expires_at"), s("last_heartbeat_at"), Number(d.hb_seq ?? 0), e.at, e.object);
+          break;
+        case "lease.extend":
+          run(db, "UPDATE leases SET hard_deadline = ?, extensions_used = ?, ext_seq = ? WHERE id = ?", s("hard_deadline"), Number(d.extensions_used), Number(d.ext_seq ?? 0), e.object);
+          break;
+        case "lease.release":
+          run(db, "UPDATE leases SET state = 'released', release_reason = ?, ended_at = ? WHERE id = ?", s("release_reason"), s("ended_at"), e.object);
+          break;
+        case "lease.expire":
+          run(db, "UPDATE leases SET state = 'expired', ended_at = ? WHERE id = ?", s("ended_at"), e.object);
+          break;
+        case "lease.fulfill":
+          run(db, "UPDATE leases SET state = 'fulfilled', ended_at = COALESCE(ended_at, ?) WHERE id = ?", e.at, e.object);
+          break;
+        case "lease.revoke":
+          run(db, "UPDATE leases SET state = 'revoked', ended_at = ?, public_reason = ? WHERE id = ?", s("ended_at"), e.reason, e.object);
+          break;
+        case "lease.reassign":
+          run(db, "UPDATE leases SET reassigned_at = ? WHERE id = ?", e.at, e.object);
+          break;
+        case "lease.submission":
+          run(db, `INSERT INTO submissions (lease, pr, pr_url, claim_hash, receipt_time, closing, finding_id, at) VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(lease, pr) DO UPDATE SET claim_hash = excluded.claim_hash, receipt_time = excluded.receipt_time, closing = excluded.closing`,
+            e.object, Number(d.pr), s("pr_url"), s("claim_hash"), s("receipt_time"), d.closing ? 1 : 0, s("finding_id"), e.at);
+          break;
+        case "lease.note":
+          run(db, "INSERT INTO notes (seq, lease, task, author, type, content, flags, at) VALUES (?,?,?,?,?,?,?,?)", Number(d.seq), e.object, s("task"), Number(e.actor.slice(1)), s("type"), s("content"), JSON.stringify(d.flags ?? []), e.at);
+          break;
+        case "id.reserve":
+          for (const rid of (d.ids as string[]) ?? []) run(db, "INSERT INTO lease_ids (id, lease, prefix, person, at) VALUES (?,?,?,?,?)", rid, s("lease"), s("prefix"), Number(d.person), e.at);
+          break;
+        case "ledger.post":
+          run(db, "INSERT INTO ledger (seq, person, centipoints, event, subject, policy_version, at, agent, reverses) VALUES (?,?,?,?,?,?,?,?,?)",
+            Number(d.seq), Number(d.person), Number(d.centipoints), s("event"), s("subject"), s("policy_version"), s("at"), d.agent ? JSON.stringify(d.agent) : null, d.reverses === null || d.reverses === undefined ? null : Number(d.reverses));
+          break;
+        case "person.tier": {
+          const id = Number(e.object.slice(1));
+          run(db, "INSERT INTO people (id, login, created_at, tier, tier_inputs, updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET tier = excluded.tier, tier_inputs = excluded.tier_inputs",
+            id, s("login") ?? "", "", e.new_state ?? "T0", JSON.stringify(d.inputs ?? {}), e.at);
+          if (d.login) run(db, "UPDATE people SET login = ? WHERE id = ?", s("login"), id);
+          break;
+        }
+        case "person.profile":
+          run(db, "UPDATE people SET employers = ?, funders = ?, author_ties = ?, capability = ?, profile_declared = 1 WHERE id = ?",
+            JSON.stringify(d.employers ?? []), JSON.stringify(d.funders ?? []), s("shrincs_author_ties"), JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
+          break;
+        case "person.cooldown":
+          run(db, "UPDATE people SET cooldown_until = ? WHERE id = ?", s("cooldown_until"), Number(e.object.slice(1)));
+          break;
+        case "task.flag":
+          run(db, "UPDATE tasks SET flagged = 1 WHERE id = ?", e.object);
+          break;
+        default:
+          continue;
+      }
+      replayed++;
+    }
+    // Counters: never re-issue an ID that appears anywhere in the replayed state.
+    const ids = [
+      ...all<{ id: string }>(db, "SELECT id FROM leases"), ...all<{ id: string }>(db, "SELECT id FROM lease_ids"), ...all<{ id: string }>(db, "SELECT id FROM tasks"),
+    ];
+    for (const { id } of ids) {
+      const n = parseIdNumber(id);
+      if (n === null) continue;
+      const prefix = id.split("-")[0] as string;
+      run(db, "INSERT INTO counters (prefix, next) VALUES (?, ?) ON CONFLICT(prefix) DO UPDATE SET next = MAX(next, excluded.next)", prefix, n + 1);
+    }
+  });
+  return { ok: true, replayed };
+}
+
+// ---- intake HTML fallback (REQ-1211, REQ-579) ----------------------------------------------------------
+
+export const INTAKE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+
+export function renderIntake(ctx: Ctx, id: string): { status: number; html: string } {
+  const row = /^FND-\d{6,}$/.test(id)
+    ? all<{ id: string; pr_url: string; title: string; claim: string; body: string; finding_type: string; claimed_severity: string; author: number; author_login: string; received_at: string; state: string; redaction: string | null }>(ctx.db, "SELECT * FROM intake WHERE id = ?", id)[0]
+    : undefined;
+  const page = (title: string, main: string) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title></head>
+<body><header><a href="/">shrincs.review</a> · <a href="/findings">Findings</a></header><main>${main}</main>
+<footer><p>Contributor content is untrusted data. Licensed MIT.</p></footer></body></html>`;
+  if (!row || row.state === "merged") return { status: 404, html: page("Not found", `<h1>Not found</h1><p>No intake item ${esc(id)}. Merged findings are on the static site.</p>`) };
+  if (row.state === "redacted") {
+    const r = parseJson<{ category: string; content_sha256: string; reason: string }>(row.redaction, { category: "", content_sha256: "", reason: "" });
+    return { status: 200, html: page(`${row.id} (redacted)`, `<h1>${esc(row.id)}: redacted</h1><p>Category: ${esc(r.category)}</p><p>Content SHA-256: <code>${esc(r.content_sha256)}</code></p><p>Reason: ${esc(r.reason)}</p>`) };
+  }
+  const main = `<article>
+<p><strong>State:</strong> ${esc(row.state)} (unmerged pull request; not reviewed)</p>
+<h1>[UNVERIFIED CLAIM] ${esc(row.id)}: ${esc(row.title)}</h1>
+<dl><dt>Type</dt><dd>${esc(row.finding_type)}</dd><dt>Claimed severity</dt><dd>[UNVERIFIED CLAIM] claimed ${esc(row.claimed_severity)}</dd>
+<dt>Author</dt><dd><a href="/people/u${row.author}">${esc(row.author_login || `u${row.author}`)}</a></dd><dt>Received</dt><dd>${esc(row.received_at)}</dd>
+<dt>Pull request</dt><dd><a href="${esc(row.pr_url)}" rel="ugc nofollow noopener">${esc(row.pr_url)}</a></dd></dl>
+<section><h2>Claim</h2>${renderMarkdown(row.claim)}</section>
+<section><h2>Body</h2>${renderMarkdown(row.body)}</section></article>`;
+  return { status: 200, html: page(`[UNVERIFIED CLAIM] ${row.id}`, main) };
+}
+
+export const canonicalJson = canonical;

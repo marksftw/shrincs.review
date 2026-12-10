@@ -52,8 +52,12 @@ interface Row {
 
 const fromRow = (r: Row): AuditEntry => ({ ...r, data: r.data ? (JSON.parse(r.data) as Record<string, unknown>) : null });
 
+/** Databases being rebuilt from an audit export: state replays must not write new entries. */
+export const suppressed = new WeakSet<Db>();
+
 /** Append one entry. Call inside the mutation's transaction so state and log commit together. */
 export function appendAudit(db: Db, input: AuditInput): AuditEntry {
+  if (suppressed.has(db)) return { ...input, seq: 0, prior_state: null, new_state: null, reason: null, data: null, prev_hash: GENESIS, hash: GENESIS };
   const last = get<{ seq: number; hash: string }>(db, "SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1");
   const data = input.data ? (scrub(input.data) as Record<string, unknown>) : null;
   const base = {

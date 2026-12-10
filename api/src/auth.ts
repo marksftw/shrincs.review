@@ -178,7 +178,7 @@ export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string
   const now = ctx.now();
   const replay = replayGet(`refresh:${h}`, now.getTime());
   if (replay) return replay as Record<string, unknown>;
-  return tx(ctx.db, () => {
+  const res = tx(ctx.db, (): Record<string, unknown> | null => {
     const s = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE refresh_hash = ?", h);
     if (!s) {
       // Reuse of a rotated refresh token: revoke the whole session (token theft signal).
@@ -187,7 +187,7 @@ export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string
         run(ctx.db, "UPDATE sessions SET revoked_at = ? WHERE id = ?", iso(now), stolen.id);
         appendAudit(ctx.db, { at: iso(now), actor: "system:auth", op: "auth.session.revoke", object: stolen.id, prior_state: "active", new_state: "revoked", reason: "refresh-token-reuse", request_id: requestId });
       }
-      throw new ApiError("unauthenticated", "refresh-token-invalid");
+      return null;
     }
     if (s.revoked_at || !s.refresh_expires || s.refresh_expires <= iso(now)) throw new ApiError("unauthenticated", "refresh-token-expired");
     const access = `shr_at_${randomToken()}`;
@@ -199,6 +199,8 @@ export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string
     tokenReplay.set(`refresh:${h}`, { at: now.getTime(), body });
     return body;
   });
+  if (!res) throw new ApiError("unauthenticated", "refresh-token-invalid");
+  return res;
 }
 
 export function listSessions(ctx: Ctx, person: number): Record<string, unknown>[] {
