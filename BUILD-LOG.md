@@ -32,4 +32,5 @@ Read this first after a restart, then PLAN.md, `git status`, `git worktree list`
 - 0005 policy as YAML.
 
 ## Problems hit
+- 09:12 Committed agent worktree dirs (`.claude/worktrees/*`) as gitlinks on the build branch and advanced it without a fresh-clone check. Fixed forward (f1ac164 removes them, `.claude/` ignored); f1ac164 then verified green in a fresh clone. No rewrite. **Process from now on:** work on local branch `integration`; advance `build/2026-12-10` only by `git merge --ff-only integration` after `scripts/checkpoint-verify.sh` passes.
 - `astro` not on PATH inside nested `cd site &&` script → use `bun run --cwd site <script>`.
