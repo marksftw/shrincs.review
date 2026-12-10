@@ -1,4 +1,5 @@
 // Task API (01 §6) as a Hono app. createApp(deps) wires routes to the service modules.
+import type { OrchestratorCredentialResponse } from "@shrincs/checker/internal-dto";
 import { Hono, type Context } from "hono";
 import { listAudit, verifyDbChain } from "./audit.ts";
 import {
@@ -11,7 +12,7 @@ import {
   attention, claimTask, extend, heartbeat, leasePublic, leaseRow, linkSubmission, nextTask, postNote, release, reserveIds, sweep, type LeaseRow,
 } from "./leases.ts";
 import {
-  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, report, revoke, updateProfile,
+  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, recordDelivery, report, revoke, updateProfile,
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
@@ -82,9 +83,7 @@ export function createApp(deps: Deps): App {
     if (Buffer.byteLength(text) > limit) throw new ApiError("invalid-input", `body larger than ${limit} bytes`, undefined, 413);
     return text;
   }
-  async function json(c: Context<Env>, limit = PUBLIC_BODY_LIMIT): Promise<Record<string, unknown>> {
-    const text = await readBody(c, limit);
-    c.set("raw", text);
+  function parseJsonObject(text: string): Record<string, unknown> {
     if (!text.trim()) return {};
     try {
       const v = JSON.parse(text) as unknown;
@@ -93,6 +92,11 @@ export function createApp(deps: Deps): App {
     } catch {
       throw new ApiError("invalid-input", "body must be a JSON object");
     }
+  }
+  async function json(c: Context<Env>, limit = PUBLIC_BODY_LIMIT): Promise<Record<string, unknown>> {
+    const text = await readBody(c, limit);
+    c.set("raw", text);
+    return parseJsonObject(text);
   }
 
   function requireAuth(c: Context<Env>): Auth {
@@ -212,8 +216,10 @@ export function createApp(deps: Deps): App {
     return cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), leases: snapshotLeases(ctx) } }));
   });
   app.get("/api/v1/audit", (c) => cached(c, () => {
-    const after = Number(c.req.query("after") ?? 0) || 0;
-    const limit = Math.min(500, Number(c.req.query("limit") ?? 100) || 100);
+    const rawAfter = Number(c.req.query("after") ?? 0);
+    const after = Number.isFinite(rawAfter) && rawAfter > 0 ? Math.floor(rawAfter) : 0;
+    const rawLimit = Number(c.req.query("limit") ?? 100);
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(500, Math.floor(rawLimit)) : 100;
     const entries = listAudit(ctx.db, { after, limit, object: c.req.query("object"), op: c.req.query("op") });
     return { status: 200, body: { entries, next_after: entries.length === limit ? entries[entries.length - 1]?.seq ?? null : null } };
   }));
@@ -311,7 +317,11 @@ export function createApp(deps: Deps): App {
     if (a.session.channel !== "browser") throw new ApiError("not-eligible", "browser-confirmation-required");
     return confirmHuman(ctx, a.person, c.req.param("id"), c.get("requestId"));
   }));
-  app.post("/api/v1/questions/:n/accept-answer", (c) => mutate(c, (a, b) => acceptAnswer(ctx, a.person, Number(c.req.param("n")), b, c.get("requestId"))));
+  app.post("/api/v1/questions/:n/accept-answer", (c) => mutate(c, (a, b) => {
+    const rawN = c.req.param("n");
+    const n = /^[1-9]\d*$/.test(rawN) ? Number(rawN) : Number.NaN;
+    return acceptAnswer(ctx, a.person, n, b, c.get("requestId"));
+  }));
   app.post("/api/v1/reports/prior-work", (c) => mutate(c, (a, b) => report(ctx, a.person, "prior-work", b, c.get("requestId"))));
   app.post("/api/v1/reports/content-concern", (c) => mutate(c, (a, b) => report(ctx, a.person, "content-concern", b, c.get("requestId"))));
 
@@ -325,19 +335,17 @@ export function createApp(deps: Deps): App {
   const hmacHeaders = (c: Context<Env>) => ({ timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") });
   app.post("/internal/events", async (c) => {
     const raw = await readBody(c, INTERNAL_BODY_LIMIT);
-    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
-    let ev: Record<string, unknown>;
-    try {
-      ev = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      throw new ApiError("invalid-input", "body must be JSON");
-    }
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    const ev = parseJsonObject(raw);
+    recordDelivery(ctx, delivery);
     return c.json({ delivery, result: handleEvent(ctx, ev, `delivery:${delivery}`) });
   });
   app.post("/internal/quotas/consume", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
-    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
-    return c.json(consumeQuota(ctx, JSON.parse(raw || "{}") as Record<string, unknown>, `delivery:${delivery}`));
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    const body = parseJsonObject(raw);
+    recordDelivery(ctx, delivery);
+    return c.json(consumeQuota(ctx, body, `delivery:${delivery}`));
   });
   app.get("/internal/leases/verify", (c) => {
     verifyHmac(ctx, hmacHeaders(c), "", { dedupe: false });
@@ -348,13 +356,7 @@ export function createApp(deps: Deps): App {
   app.post("/internal/approvals/involvement", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
     verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
-    let body: Record<string, unknown>;
-    try {
-      body = JSON.parse(raw || "{}") as Record<string, unknown>;
-    } catch {
-      throw new ApiError("invalid-input", "body must be JSON");
-    }
-    return c.json(approverInvolvement(ctx, body));
+    return c.json(approverInvolvement(ctx, parseJsonObject(raw)));
   });
   // orchestrator lease steward (01 §8.4): expired/released, not yet reassigned; paged by lease ID.
   app.get("/internal/leases/reassignable", (c) => {
@@ -364,8 +366,9 @@ export function createApp(deps: Deps): App {
   });
   app.post("/internal/orchestrator/credential", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
-    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
-    const body = JSON.parse(raw || "{}") as { run_id?: string };
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    const body = parseJsonObject(raw);
+    recordDelivery(ctx, delivery);
     if (typeof body.run_id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(body.run_id)) throw new ApiError("invalid-input", "run_id");
     // One credential per run (01 §6.1 "issued per run"), and at most 60 runs per rolling 24 h (03 §2.3 C: ≤48 passes/day).
     const since = iso(new Date(ctx.now().getTime() - 24 * 60 * MIN));
@@ -374,7 +377,8 @@ export function createApp(deps: Deps): App {
     const ins = run(ctx.db, "INSERT OR IGNORE INTO orchestrator_credentials (run_id, at) VALUES (?, ?)", body.run_id, iso(ctx.now()));
     if (Number(ins.changes) === 0) throw new ApiError("idempotency-conflict", "credential-already-issued-for-run", undefined, 409);
     const t = createSession(ctx, 0, "orchestrator", "run", { runId: body.run_id, ttlMs: ctx.config.orchestratorRunMinutes * MIN });
-    return c.json({ delivery, access_token: t.access_token, expires_at: t.access_expires_at, session_id: t.session_id });
+    const out: OrchestratorCredentialResponse = { delivery, access_token: t.access_token, expires_at: t.access_expires_at, session_id: t.session_id };
+    return c.json(out);
   });
 
   // ---- intake HTML fallback (REQ-1211) ---------------------------------------------------------------

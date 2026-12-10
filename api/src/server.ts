@@ -37,9 +37,9 @@ const { app, sweep, ctx } = createApp({
   secrets: { internalHmacKey: need("INTERNAL_HMAC_KEY"), addressHashKey: need("ADDRESS_HASH_KEY"), botRequestKey: need("BOT_REQUEST_KEY") },
 });
 
-setInterval(() => sweep(), 30_000);
+const sweepTimer = setInterval(() => sweep(), 30_000);
 const exportDir = process.env.EXPORT_DIR;
-if (exportDir) setInterval(() => exportData(ctx, exportDir), 15 * 60_000);
+const exportTimer = exportDir ? setInterval(() => exportData(ctx, exportDir), 15 * 60_000) : null;
 
 // The API host listens on 0.0.0.0:${API_PORT:-8080} in the private subnet; CloudFront reaches it through a VPC origin
 // (infra/host/README.md). /healthz is answered here, outside the app's rate limits.
@@ -56,7 +56,38 @@ const healthz = (): Response => {
 };
 const fetchHandler = (r: Request): Response | Promise<Response> =>
   new URL(r.url).pathname === "/healthz" && (r.method === "GET" || r.method === "HEAD") ? healthz() : app.fetch(r);
-Bun.serve({ port, hostname, fetch: fetchHandler, maxRequestBodySize: 512 * 1024 });
+// Keep idleTimeout above two sequential GitHub calls (2 × GITHUB_TIMEOUT_MS) so Bun doesn't drop sockets before 503.
+const server = Bun.serve({ port, hostname, fetch: fetchHandler, maxRequestBodySize: 512 * 1024, idleTimeout: 30 });
 console.log(`task api listening on ${hostname}:${port}`);
 
-declare const Bun: { serve(o: { port: number; hostname: string; fetch: (r: Request) => Response | Promise<Response>; maxRequestBodySize: number }): unknown };
+const SHUTDOWN_DRAIN_MS = 15_000;
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`task api shutting down (${signal})`);
+  clearInterval(sweepTimer);
+  if (exportTimer) clearInterval(exportTimer);
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const drained = await Promise.race([
+      Promise.resolve(server.stop()).then(() => true),
+      new Promise<boolean>((r) => { drainTimer = setTimeout(() => r(false), SHUTDOWN_DRAIN_MS); }),
+    ]);
+    if (!drained) await server.stop(true);
+  } catch {
+    // ignore stop errors on already-closing server
+  } finally {
+    if (drainTimer) clearTimeout(drainTimer);
+  }
+  try {
+    db.close();
+  } catch {
+    // ignore close errors on already-closed db
+  }
+  process.exit(0);
+}
+process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+process.once("SIGINT", () => { void shutdown("SIGINT"); });
+
+declare const Bun: { serve(o: { port: number; hostname: string; fetch: (r: Request) => Response | Promise<Response>; maxRequestBodySize: number; idleTimeout?: number }): { stop(closeActiveConnections?: boolean): void | Promise<void> } };

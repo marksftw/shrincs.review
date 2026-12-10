@@ -5,6 +5,16 @@
 // retry re-sends the SAME signed request (same timestamp + delivery); a 409 `duplicate-delivery` on a retry means the
 // earlier attempt was applied.
 import { randomUUID } from "node:crypto";
+import type {
+  ApproverInvolvementRequest,
+  ApproverInvolvementResult,
+  LeaseVerifyResult,
+  OrchestratorCredentialResponse,
+  QuotaRequest,
+  QuotaResult,
+  ReassignableLeaseInfo,
+  ReassignablePage,
+} from "../../../checker/src/internal-dto.ts";
 import { signInternalNow } from "../../../checker/src/internal-hmac.ts";
 import { realSleep, type FetchLike, type Sleep } from "./ports.ts";
 
@@ -30,71 +40,6 @@ export interface TaskApiClientOptions {
   timeoutMs?: number;
   retries?: number;
   now?: () => Date;
-}
-
-export interface LeaseVerifyResult {
-  lease: string;
-  valid: boolean;
-  reason: string;
-  in_grace?: boolean;
-  holder_tier?: string;
-  kind?: string;
-  reserved_ids?: string[];
-  [k: string]: unknown;
-}
-
-export interface QuotaRequest {
-  job_id: string;
-  person: number;
-  job_type?: string;
-  pr?: number;
-  head_sha?: string;
-}
-
-export interface QuotaResult {
-  job_id: string;
-  allowed: boolean;
-  reason: string;
-  remaining: number;
-  replayed?: boolean;
-}
-
-export interface ApproverInvolvementRequest {
-  pr: number;
-  author: number;
-  approvers: number[];
-  co_authors?: number[];
-}
-
-export interface ApproverInvolvement {
-  user_id: number;
-  known: boolean;
-  tier: string;
-  maintainer: boolean;
-  involved: boolean;
-  reasons: string[];
-}
-
-export interface ApproverInvolvementResult {
-  pr: number;
-  authors: number[];
-  approvers: ApproverInvolvement[];
-}
-
-export interface ReassignableLeaseInfo {
-  id: string;
-  task: string;
-  slot: number;
-  kind: string;
-  state: "expired" | "released";
-  reassigned: boolean;
-  release_reason: string | null;
-  ended_at: string | null;
-}
-
-export interface ReassignablePage {
-  leases: ReassignableLeaseInfo[];
-  next_after: string | null;
 }
 
 export class TaskApiClient {
@@ -210,8 +155,8 @@ export class TaskApiClient {
   }
 
   /** POST /internal/orchestrator/credential. Not retried: a lost response cannot be recovered. */
-  async orchestratorCredential(runId: string): Promise<{ access_token: string; expires_at: string; session_id: string }> {
-    return (await this.call<{ access_token: string; expires_at: string; session_id: string }>("POST", "/internal/orchestrator/credential", { body: { run_id: runId }, idempotent: false })).data;
+  async orchestratorCredential(runId: string): Promise<OrchestratorCredentialResponse> {
+    return (await this.call<OrchestratorCredentialResponse>("POST", "/internal/orchestrator/credential", { body: { run_id: runId }, idempotent: false })).data;
   }
 
   /** Public, unsigned read (e.g. `/api/v1/snapshot`). */

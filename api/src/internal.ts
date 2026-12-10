@@ -1,6 +1,7 @@
 // Public queue snapshot and HMAC internal reads for hygiene (approver involvement, REQ-813/REQ-755) and the
 // orchestrator (reassignable leases, 01 §8.4). Also the sweeper-driven lease release on `pr.closed` (§7.5).
 // Route wiring is in app.ts; shapes are documented in docs/adr/5014-internal-approvals-reassignable-queue.md.
+import type { ApproverInvolvement, ApproverInvolvementResult, ReassignableLeaseInfo, ReassignablePage } from "@shrincs/checker/internal-dto";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { clusters, mode } from "./controls.ts";
@@ -43,15 +44,6 @@ export function queueSnapshot(ctx: Ctx): { generated_at: string; mode: string; o
 
 // ---- POST /internal/approvals/involvement -------------------------------------------------------------
 
-export interface Involvement {
-  user_id: number;
-  known: boolean;
-  tier: string;
-  maintainer: boolean;
-  involved: boolean;
-  reasons: string[];
-}
-
 const ints = (v: unknown, field: string, max: number, min = 0): number[] => {
   if (v === undefined && min === 0) return [];
   if (!Array.isArray(v) || v.length < min || v.length > max || !v.every((x) => Number.isInteger(x) && x > 0)) throw new ApiError("invalid-input", `${field} must be 1..${max} positive integers`);
@@ -62,7 +54,7 @@ const ints = (v: unknown, field: string, max: number, min = 0): number[] => {
  * For each approver: effective tier and whether they are involved in the PR (REQ-203 own/co-authored work, REQ-593
  * exclusions applied to the PR's authors). Unknown people are T0 and not involved (they cannot count anyway).
  */
-export function approverInvolvement(ctx: Ctx, body: Record<string, unknown>): { pr: number; authors: number[]; approvers: Involvement[] } {
+export function approverInvolvement(ctx: Ctx, body: Record<string, unknown>): ApproverInvolvementResult {
   const pr = body.pr;
   const author = body.author;
   if (!Number.isInteger(pr) || (pr as number) <= 0) throw new ApiError("invalid-input", "pr");
@@ -78,7 +70,7 @@ export function approverInvolvement(ctx: Ctx, body: Record<string, unknown>): { 
   const authorSlugs = new Set(authorRows.flatMap((a) => [...parseJson<string[]>(a.employers, []), ...parseJson<string[]>(a.funders, [])]));
   const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
   const flagged = clusters(ctx);
-  const out = approvers.map((id): Involvement => {
+  const out = approvers.map((id): ApproverInvolvement => {
     const p = get<PersonRow>(ctx.db, "SELECT * FROM people WHERE id = ?", id);
     const reasons: string[] = [];
     if (authors.includes(id)) reasons.push("author");
@@ -107,7 +99,7 @@ export function approverInvolvement(ctx: Ctx, body: Record<string, unknown>): { 
 
 export const REASSIGNABLE_MAX = 500;
 
-export function reassignableLeases(ctx: Ctx, q: { after?: string; limit?: string }): { leases: Record<string, unknown>[]; next_after: string | null } {
+export function reassignableLeases(ctx: Ctx, q: { after?: string; limit?: string }): ReassignablePage {
   const limit = q.limit === undefined ? 100 : Number(q.limit);
   if (!Number.isInteger(limit) || limit < 1 || limit > REASSIGNABLE_MAX) throw new ApiError("invalid-input", `limit must be 1..${REASSIGNABLE_MAX}`);
   const after = q.after ?? "";
@@ -116,7 +108,7 @@ export function reassignableLeases(ctx: Ctx, q: { after?: string; limit?: string
     "SELECT * FROM leases WHERE state IN ('expired','released') AND reassigned_at IS NULL AND id > ? ORDER BY id LIMIT ?", after, limit + 1);
   const page = rows.slice(0, limit);
   return {
-    leases: page.map((l) => ({ id: l.id, task: l.task, slot: l.slot, kind: l.kind, state: l.state, reassigned: false, release_reason: l.release_reason, ended_at: l.ended_at })),
+    leases: page.map((l): ReassignableLeaseInfo => ({ id: l.id, task: l.task, slot: l.slot, kind: l.kind, state: l.state as "expired" | "released", reassigned: false, release_reason: l.release_reason, ended_at: l.ended_at })),
     next_after: rows.length > limit ? (page[page.length - 1]?.id ?? null) : null,
   };
 }

@@ -1,0 +1,76 @@
+// Shared internal Task API DTOs (api/src/{app,ops,internal}.ts <-> infra/lambdas/lib/task-api.ts).
+// Single source of truth for the /internal/* wire shapes (ADR 5014, ADR 5022).
+
+export interface LeaseVerifyResult {
+  lease: string;
+  valid: boolean;
+  reason: string;
+  state?: string;
+  in_grace?: boolean;
+  holder?: number;
+  holder_tier?: string;
+  kind?: string;
+  task?: string;
+  reserved_ids?: string[];
+}
+
+export interface QuotaRequest {
+  job_id: string;
+  person: number;
+  job_type?: string;
+  pr?: number;
+  head_sha?: string;
+}
+
+export interface QuotaResult {
+  job_id: string;
+  allowed: boolean;
+  reason: string;
+  remaining: number;
+  replayed?: boolean;
+}
+
+export interface ApproverInvolvementRequest {
+  pr: number;
+  author: number;
+  approvers: number[];
+  co_authors?: number[];
+}
+
+export interface ApproverInvolvement {
+  user_id: number;
+  known: boolean;
+  tier: string;
+  maintainer: boolean;
+  involved: boolean;
+  reasons: string[];
+}
+
+export interface ApproverInvolvementResult {
+  pr: number;
+  authors: number[];
+  approvers: ApproverInvolvement[];
+}
+
+export interface ReassignableLeaseInfo {
+  id: string;
+  task: string;
+  slot: number;
+  kind: string;
+  state: "expired" | "released";
+  reassigned: boolean;
+  release_reason: string | null;
+  ended_at: string | null;
+}
+
+export interface ReassignablePage {
+  leases: ReassignableLeaseInfo[];
+  next_after: string | null;
+}
+
+export interface OrchestratorCredentialResponse {
+  delivery?: string;
+  access_token: string;
+  expires_at: string;
+  session_id: string;
+}

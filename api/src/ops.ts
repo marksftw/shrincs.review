@@ -1,5 +1,6 @@
 // Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations.
 import type { Tier } from "@shrincs/checker";
+import type { LeaseVerifyResult, QuotaResult } from "@shrincs/checker/internal-dto";
 import { verifyInternal } from "@shrincs/checker/internal-hmac";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
@@ -155,6 +156,7 @@ export function confirmHuman(ctx: Ctx, person: number, review: string, requestId
 
 export function acceptAnswer(ctx: Ctx, person: number, discussion: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
   if (!isBadge(ctx, person)) throw new ApiError("not-eligible", "badge-required");
+  if (!Number.isSafeInteger(discussion) || discussion < 1) throw new ApiError("invalid-input", "discussion");
   const comment = body.comment_id;
   if (typeof comment !== "string" || !comment) throw new ApiError("invalid-input", "comment_id");
   const id = `BOT-${sha256(`${discussion}:${comment}`).slice(0, 16)}`;
@@ -308,14 +310,16 @@ export interface HmacHeaders {
   signature: string | undefined;
 }
 
+export function recordDelivery(ctx: Ctx, delivery: string): void {
+  const ins = run(ctx.db, "INSERT OR IGNORE INTO deliveries (id, at) VALUES (?, ?)", delivery, iso(ctx.now()));
+  if (Number(ins.changes) === 0) throw new ApiError("idempotency-conflict", "duplicate-delivery", undefined, 409);
+}
+
 /** Verify the internal HMAC headers with the shared implementation (`@shrincs/checker/internal-hmac`, ADR 0007/4002). */
 export function verifyHmac(ctx: Ctx, h: HmacHeaders, body: string, opts: { dedupe: boolean }): string {
   const r = verifyInternal(ctx.secrets.internalHmacKey, h, body, ctx.now());
   if (!r.ok) throw new ApiError("unauthenticated", r.reason);
-  if (opts.dedupe) {
-    const ins = run(ctx.db, "INSERT OR IGNORE INTO deliveries (id, at) VALUES (?, ?)", r.delivery, iso(ctx.now()));
-    if (Number(ins.changes) === 0) throw new ApiError("idempotency-conflict", "duplicate-delivery", undefined, 409);
-  }
+  if (opts.dedupe) recordDelivery(ctx, r.delivery);
   return r.delivery;
 }
 
@@ -434,7 +438,7 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
   }
 }
 
-export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId: string): QuotaResult {
   const jobId = body.job_id;
   const person = body.person;
   if (typeof jobId !== "string" || !jobId || typeof person !== "number") throw new ApiError("invalid-input", "job_id, person");
@@ -460,7 +464,7 @@ export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId:
   });
 }
 
-export function verifyLease(ctx: Ctx, q: { lease?: string; holder?: string; finding?: string }): Record<string, unknown> {
+export function verifyLease(ctx: Ctx, q: { lease?: string; holder?: string; finding?: string }): LeaseVerifyResult {
   if (!q.lease) throw new ApiError("invalid-input", "lease");
   const l = leaseRow(ctx, q.lease);
   if (!l) return { lease: q.lease, valid: false, reason: "unknown-lease" };
