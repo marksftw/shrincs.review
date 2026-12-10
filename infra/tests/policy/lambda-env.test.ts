@@ -66,3 +66,30 @@ describe("Lambda environment matches each REQUIRED_ENV", () => {
     });
   }
 });
+
+function optionalEnv(name: string): string[] {
+  const src = readFileSync(join(LAMBDAS, name, name === "orchestrator" ? "config.ts" : "main.ts"), "utf8");
+  const m = /export const OPTIONAL_ENV\s*=\s*\[([\s\S]*?)\]/.exec(src);
+  return [...(m?.[1] ?? "").matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map((x) => x[1] ?? "");
+}
+
+describe("no feature silently off", () => {
+  // An optional *_FUNCTION_NAME is a feature switch that stays off (with a log line every run) unless the HCL sets
+  // it; staging ran with the reconciler re-sync disabled that way (ADR 5061). Either require it or wire it.
+  for (const [name, body] of Object.entries(sources)) {
+    it(`${name}: every optional *_FUNCTION_NAME is set in HCL`, () => {
+      const text = body();
+      for (const k of optionalEnv(name).filter((k) => k.endsWith("_FUNCTION_NAME"))) expect(text, `${name}: ${k}`).toMatch(new RegExp(`(^|[\\s{,])${k}\\s+=`));
+    });
+  }
+
+  it("reconciler: all GitHub access (deliveries and the lease-unverified re-sync) goes through broker-reconciler", () => {
+    expect(optionalEnv("reconciler")).not.toContain("RESYNC_BROKER_FUNCTION_NAME");
+    const env = entry(hcl(GAB), "fn_env", "reconciler");
+    expect(env).toMatch(/BROKER_FUNCTION_NAME\s+=\s+"\$\{var\.name_prefix\}-broker-reconciler"/);
+    const def = /\n\s+reconciler\s+= \{[^\n]*\}/.exec(hcl(GAB))?.[0] ?? "";
+    expect(def).toMatch(/mode = "reconciler"/);
+    expect(def).toMatch(/caller = aws_iam_role\.fn\["reconciler"\]\.arn/);
+    expect(hcl(GAB)).toMatch(/resource "aws_lambda_function_event_invoke_config" "reconciler" \{[^}]*maximum_retry_attempts = 0/);
+  });
+});

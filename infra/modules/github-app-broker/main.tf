@@ -519,6 +519,13 @@ resource "aws_cloudwatch_event_target" "scheduled" {
   arn      = aws_lambda_function.fn[each.key].arn
 }
 
+# A failed reconciler run has already saved its checkpoint and ends with one summarised error (ADR 5061); the next
+# scheduled run is the retry, so the two default async retries would only multiply broker calls and alarm noise.
+resource "aws_lambda_function_event_invoke_config" "reconciler" {
+  function_name          = aws_lambda_function.fn["reconciler"].function_name
+  maximum_retry_attempts = 0
+}
+
 resource "aws_lambda_permission" "scheduled" {
   for_each      = aws_cloudwatch_event_rule.scheduled
   statement_id  = "events-schedule"
