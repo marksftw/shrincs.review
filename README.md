@@ -54,7 +54,7 @@ bash scripts/check-all.sh # full suite: lint, typecheck, validate, unit tests, b
 ```
 
 Seed content is generated deterministically: `bun scripts/seed/generate-baseline.ts`,
-`bun scripts/seed/generate-graph.ts`, `bun scripts/seed/generate-tasks.ts`.
+`bun scripts/seed/generate-graph.ts`, `bun scripts/seed/generate-tasks.ts`, `bun scripts/seed/generate-templates.ts`.
 
 ## More
 
