@@ -43,7 +43,9 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 11. [ ] `tofu plan -var-file=launch.tfvars -out launch.plan`. Review the plan:
     - The ACM certificate is replaced create-before-destroy and covers apex, `www`, `staging` and `artifacts`.
     - Records **added**: apex A/AAAA aliases, `www` CNAME to the distribution (UPSERT over the Squarespace CNAME), apex CAA (`0 issue "amazon.com"`, `0 issuewild ";"`,
-      `0 iodef "mailto:ops+caa@shrincs.review"`), `_dmarc` TXT. **No MX record** appears in the plan: the apex MX
+      `0 iodef "mailto:ops+caa@shrincs.review"`), `_dmarc` TXT
+      `v=DMARC1; p=reject; adkim=s; rua=mailto:ops+dmarc@shrincs.review;` (ADR 5081; DMARC passes on the aligned
+      SES Easy DKIM signature of the mail forwarder). **No MX record** appears in the plan: the apex MX
       `10 inbound-smtp.us-east-1.amazonaws.com` (Amazon SES inbound, operator-created) and the SES DKIM CNAMEs are
       left alone. Stop if the plan touches any `MX` record or a `._domainkey` name.
     - Before planning, list what is at the apex today:
@@ -51,6 +53,9 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
       The apply overwrites an existing apex CAA (`allow_overwrite`); it never touches the apex MX. Save the current
       CAA and MX values in the infra PR, so the rollback (step 15) can restore the CAA and you can confirm the MX is
       unchanged afterwards.
+    - `_dmarc` is created **without** overwrite. If `dig +short TXT _dmarc.shrincs.review` already returns a record
+      (for example one added during the SES setup), the apply fails on it: compare it with the value above, and either
+      delete it by hand (saved in the PR) or `tofu import` it, before planning.
     - The apex TXT `v=spf1 -all` stays. Nothing else in the zone changes, and `dev` is not recreated.
     - The CloudFront aliases are updated, and the `www` → apex redirect function is attached.
 12. [ ] **OWNER** approves the plan in the infra PR. Then `tofu apply launch.plan`.

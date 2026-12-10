@@ -22,6 +22,7 @@ pricing, guarded gateway), `reader.ts`, `planner.ts`, `executor.ts`, `passes.ts`
 |---|---|---|---|
 | `ORCHESTRATOR_ENABLED` | yes | — | Kill switch. Only the exact value `true` runs a pass. |
 | `ORCHESTRATOR_DRY_RUN` | no | `true` | Only `false` executes actions. Otherwise they are planned and reported. |
+| `ORCHESTRATOR_MONTHLY_CAP_USD` | no | policy `budget.monthly_cap_usd` | Monthly LLM cap in USD. Set by OpenTofu from the root variable `llm_monthly_cap_usd`, the same value as the Bedrock budget (ADR 5080). |
 | `ORCHESTRATOR_PROVIDERS` | no | `["bedrock"]` | JSON list, in order of use. Only `bedrock` is implemented. `openai` and `anthropic` fail with "not configured". |
 | `BEDROCK_MODEL_ID` | no | `us.anthropic.claude-opus-5-5` | Inference profile ID for Converse. |
 | `BUDGET_TABLE` | yes | — | DynamoDB table (string keys `pk`, `sk`) for the budget and pass ledger. |
