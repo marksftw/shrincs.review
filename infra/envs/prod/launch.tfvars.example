@@ -1,6 +1,7 @@
 # Launch (phase 3 cutover): the apex becomes canonical, www redirects to it, staging keeps working.
-# launch = true creates the apex alias, the www CNAME, and apex CAA, DMARC and null MX. The apex CAA and MX use
-# allow_overwrite: they replace whatever records exist there.
+# launch = true creates the apex alias, the www CNAME, apex CAA and _dmarc. The apex CAA uses allow_overwrite: it
+# replaces whatever CAA exists there. The apex MX (SES inbound), the DKIM CNAMEs and the apex SPF TXT are never
+# touched (ADR 5081): mail to the domain keeps working through the launch.
 # The API host is NOT replaced: update SITE_ORIGIN/API_BASE in /etc/shrincs/api.env in place over SSM
 # (docs/runbooks/launch.md step 12a). -replace is only for rebuilds.
 
@@ -13,7 +14,7 @@ enable_runner_fleet = false
 enable_orchestrator = false
 enable_github       = false
 
-alert_email = "ops@example.invalid"
+alert_email = "ops+alerts@shrincs.review"
 
 api_release_version = "0.1.0"
 api_release_sha256  = "0000000000000000000000000000000000000000000000000000000000000000"

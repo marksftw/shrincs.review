@@ -222,6 +222,7 @@ resource "aws_cloudwatch_event_target" "sensitive_changes" {
 }
 
 # ---------------------------------------------------------------- LLM (Bedrock share) budget
+# Alerts only (ADR 5080): no Budgets action. The orchestrator enforces the same cap in code (ADR 5040).
 
 resource "aws_budgets_budget" "bedrock" {
   name         = "${var.name_prefix}-bedrock"

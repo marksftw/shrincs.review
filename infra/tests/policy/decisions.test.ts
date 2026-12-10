@@ -210,9 +210,9 @@ describe("DNS: nothing at the apex or www unless launch (ADR 5003)", () => {
     for (const f of tf) expect(f.code, f.path).not.toMatch(/resource\s+"aws_route53_zone"/);
     expect(code("envs/prod/main.tf")).toMatch(/data\s+"aws_route53_zone"/);
   });
-  it("apex alias, www, DMARC and null MX exist only with launch", () => {
+  it("apex alias, www and DMARC exist only with launch", () => {
     expect(code(dns)).toMatch(/var\.launch \? \{ \(var\.apex_domain\) = var\.site_distribution_domain \} : \{\}/);
-    for (const n of ["www", "dmarc", "null_mx"]) expect(block(dns, "aws_route53_record", n)).toMatch(/count\s*=\s*var\.launch \? 1 : 0/);
+    for (const n of ["www", "dmarc"]) expect(block(dns, "aws_route53_record", n)).toMatch(/count\s*=\s*var\.launch \? 1 : 0/);
     expect(code(dns)).toMatch(/caa_names\s*=\s*concat\([^)]*var\.launch \? \[var\.apex_domain\] : \[\]\)/);
     expect(code(dns)).toMatch(/site_names\s*=\s*\[for h in var\.site_hostnames : h if h != var\.apex_domain && h != local\.www\]/);
   });
@@ -408,9 +408,8 @@ describe("review fixes (boot order, least privilege)", () => {
     expect(block("modules/github/main.tf", "github_repository_ruleset", "site_current_tag")).toMatch(/refs\/tags\/site-current[\s\S]*actor_type\s+= "Integration"/);
     expect(g).not.toMatch(/"refs\/tags\/protocol-v\*", "refs\/tags\/site-current"/);
   });
-  it("the API origin gets CloudFront-Viewer-Address; apex CAA and null MX may overwrite at launch", () => {
+  it("the API origin gets CloudFront-Viewer-Address; apex CAA may overwrite at launch", () => {
     expect(block(web, "aws_cloudfront_origin_request_policy", "api")).toMatch(/"CloudFront-Viewer-Address"/);
-    expect(block("modules/dns/main.tf", "aws_route53_record", "null_mx")).toMatch(/allow_overwrite = true/);
     expect(block("modules/dns/main.tf", "aws_route53_record", "caa")).toMatch(/allow_overwrite = each\.value == var\.apex_domain/);
   });
   it("apt pins and the API subnet AZ are root variables; rejected site releases alarm", () => {

@@ -245,12 +245,14 @@ resource "aws_lambda_function" "orchestrator" {
       BEDROCK_MODEL_ID         = var.bedrock_inference_profile_id
       PROVIDER_KEY_SECRET_ARNS = jsonencode({ for k, s in aws_secretsmanager_secret.provider_key : k => s.arn })
       BUDGET_TABLE             = aws_dynamodb_table.budget.name
-      EVENTS_QUEUE_URL         = aws_sqs_queue.events.url
-      EXECUTOR_POLICY_PARAM    = aws_ssm_parameter.executor_policy.name
-      EVENT_DEBOUNCE_MINUTES   = tostring(var.event_debounce_minutes)
-      MAX_EVENT_PASSES_PER_DAY = tostring(var.max_event_passes_per_day)
-      MAX_TOTAL_PASSES_PER_DAY = tostring(var.max_total_passes_per_day)
-      PAUSED                   = var.schedule_enabled ? "false" : "true"
+      # Same number as the Bedrock AWS Budget (root llm_monthly_cap_usd); the in-code guard is the hard stop (ADR 5040).
+      ORCHESTRATOR_MONTHLY_CAP_USD = tostring(var.monthly_cap_usd)
+      EVENTS_QUEUE_URL             = aws_sqs_queue.events.url
+      EXECUTOR_POLICY_PARAM        = aws_ssm_parameter.executor_policy.name
+      EVENT_DEBOUNCE_MINUTES       = tostring(var.event_debounce_minutes)
+      MAX_EVENT_PASSES_PER_DAY     = tostring(var.max_event_passes_per_day)
+      MAX_TOTAL_PASSES_PER_DAY     = tostring(var.max_total_passes_per_day)
+      PAUSED                       = var.schedule_enabled ? "false" : "true"
     }
   }
 

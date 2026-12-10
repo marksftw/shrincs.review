@@ -10,7 +10,7 @@ enable_runner_fleet = false
 enable_orchestrator = false
 enable_github       = false
 
-alert_email = "ops@example.invalid" # owner-chosen address (03 §5.1 action 12)
+alert_email = "ops+alerts@shrincs.review" # owner decision; received by SES and forwarded (infra/docs/runbooks/mail.md)
 
 # Upload the release first: s3://shrincs-review-artifacts-<account>/releases/api-host/<version>.tar.gz
 api_release_version = "0.1.0"

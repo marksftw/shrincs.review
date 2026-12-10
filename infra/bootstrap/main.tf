@@ -172,6 +172,9 @@ resource "aws_cloudtrail" "management" {
 }
 
 # ---------------------------------------------------------------- monthly budget alerts (03 §2.3 H)
+# ALERTS ONLY (owner decision, ADR 5080): this budget has no aws_budgets_budget_action. The website must never
+# go down for budget reasons; the only budget-driven action is the runner-fleet hard ceiling, which denies
+# ec2:RunInstances to the job dispatcher role and nothing else.
 
 resource "aws_budgets_budget" "monthly" {
   name         = "shrincs-review-monthly"

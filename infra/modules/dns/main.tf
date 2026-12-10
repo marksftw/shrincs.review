@@ -3,7 +3,7 @@
 #
 # Owner decision: with launch = false NOTHING at the apex or `www` is created or changed (the apex serves
 # another site until cutover). CAA goes on the managed names instead. launch = true adds the apex alias,
-# the `www` CNAME (CloudFront redirects www -> apex), and apex CAA, DMARC and null MX.
+# the `www` CNAME (CloudFront redirects www -> apex), apex CAA and DMARC. Mail records are never managed (ADR 5081).
 
 terraform {
   required_providers {
@@ -71,25 +71,24 @@ resource "aws_route53_record" "caa" {
   allow_overwrite = each.value == var.apex_domain
 }
 
-# The domain sends no mail (03 §2.3 F step 3). The existing apex `v=spf1 -all` TXT is left as it is.
+# Mail (ADR 5081). The domain RECEIVES mail through Amazon SES (operator-created: apex MX
+# `10 inbound-smtp.us-east-1.amazonaws.com`, Easy DKIM CNAMEs) and sends only through SES (the mail forwarder,
+# infra/envs/mail). None of those records is managed here: no MX, no `_domainkey` record and no apex TXT is ever
+# created or overwritten by OpenTofu, so the launch cannot break inbound mail. The null MX of 03 §2.3 F step 3 is
+# withdrawn. The apex `v=spf1 -all` TXT stays as it is: SES sends with its own MAIL FROM domain (amazonses.com),
+# and DMARC passes on the aligned Easy DKIM signature (d=shrincs.review).
+# No allow_overwrite: an existing _dmarc record makes the apply fail instead of being replaced silently.
 resource "aws_route53_record" "dmarc" {
   count   = var.launch ? 1 : 0
   zone_id = var.zone_id
   name    = "_dmarc.${var.apex_domain}"
   type    = "TXT"
   ttl     = var.ttl
-  records = ["v=DMARC1; p=reject;"]
+  records = [local.dmarc_value]
 }
 
-resource "aws_route53_record" "null_mx" {
-  count   = var.launch ? 1 : 0
-  zone_id = var.zone_id
-  name    = var.apex_domain
-  type    = "MX"
-  ttl     = var.ttl
-  records = ["0 ."]
-  # Launch replaces any existing apex MX with the null MX.
-  allow_overwrite = true
+locals {
+  dmarc_value = var.dmarc_rua_email == "" ? "v=DMARC1; p=reject; adkim=s;" : "v=DMARC1; p=reject; adkim=s; rua=mailto:${var.dmarc_rua_email};"
 }
 
 resource "aws_route53_health_check" "https" {

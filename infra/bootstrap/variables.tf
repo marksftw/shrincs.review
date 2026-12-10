@@ -28,18 +28,23 @@ variable "trail_lock_days" {
 }
 
 variable "monthly_budget_usd" {
-  description = "Owner sets the amount (03 §5.1 action 2)."
+  description = "Account budget (owner decision, session 3: $3,000/month, ADR 5080). Alerts only: no Budgets action is attached."
   type        = number
-  default     = 1000 # UNVERIFIED: amount is an owner decision
+  default     = 3000
+  validation {
+    condition     = var.monthly_budget_usd > 0
+    error_message = "monthly_budget_usd must be positive."
+  }
 }
 
 variable "budget_alert_thresholds_usd" {
-  description = "03 §2.3 H: alerts at $200, $500 and $1,000 a month."
+  description = "Email alerts on actual spend (owner decision, session 3: $500, $1,000, $2,000 and $3,000 a month; ADR 5080)."
   type        = list(number)
-  default     = [200, 500, 1000]
+  default     = [500, 1000, 2000, 3000]
 }
 
 variable "alert_email" {
-  description = "Budget alert address (03 §5.1 action 12). No default."
+  description = "Budget alert address (03 §5.1 action 12). Mail to the domain is received by SES (ADR 5081)."
   type        = string
+  default     = "ops+alerts@shrincs.review"
 }

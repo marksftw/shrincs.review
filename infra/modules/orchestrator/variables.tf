@@ -150,3 +150,14 @@ variable "internal_hmac_secret_arn" {
   description = "The shared internal HMAC secret (modules/github-app-broker) for /internal/* calls to the API."
   type        = string
 }
+
+variable "monthly_cap_usd" {
+  description = "Monthly LLM cap enforced in code by the budget ledger (ORCHESTRATOR_MONTHLY_CAP_USD, ADR 5040). Root variable llm_monthly_cap_usd."
+  type        = number
+  default     = 1000
+  validation {
+    # The policy's daily allowance is $33 (policy/orchestrator.yaml); the function refuses a monthly cap below it.
+    condition     = var.monthly_cap_usd >= 33
+    error_message = "monthly_cap_usd must be at least the $33 daily allowance."
+  }
+}

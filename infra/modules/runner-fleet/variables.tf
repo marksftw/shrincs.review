@@ -198,8 +198,12 @@ variable "results_retention_days" {
 # ---- Budgets action (03 §2.3 H) ----
 
 variable "budget_hard_ceiling_usd" {
-  description = "Monthly hard ceiling set by the owner. At 100% actual, a Budgets action denies ec2:RunInstances to the dispatcher role."
+  description = "Monthly hard ceiling (owner decision: $3,000, root default). At 100% of actual account spend a Budgets action denies ec2:RunInstances to the job dispatcher role only (ADR 5080)."
   type        = number
+  validation {
+    condition     = var.budget_hard_ceiling_usd > 0
+    error_message = "budget_hard_ceiling_usd must be positive."
+  }
 }
 
 variable "alert_email" {
