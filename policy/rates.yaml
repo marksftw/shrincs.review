@@ -6,6 +6,8 @@ next_task_min_interval_seconds: 10
 heartbeat_min_interval_seconds: 300
 signin_start_per_hour_per_address: 30
 signin_start_global_per_hour: 300
+oauth_start_per_minute_per_address: 10
+internal_per_minute_per_address: 600
 orchestrator_mutations_per_run: 100
 idempotency_window_hours: 24
 backoff: { first_seconds: 30, factor: 2, cap_seconds: 900, max_attempts: 6, jitter: true }

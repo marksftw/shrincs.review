@@ -109,6 +109,12 @@ export function createApp(deps: Deps): App {
     limiter.take(`read:${addrKey(c)}`, rates.public_burst ?? 30, (rates.public_reads_per_minute ?? 120) / 60_000, nowMs(), "public-reads");
   }
 
+  /** Unauthenticated routes outside publicRead (OAuth start, HMAC-gated internal calls): per-address bucket. */
+  function unauthCall(c: Context<Env>, kind: string): void {
+    const perMin = rates[`${kind}_per_minute_per_address`] ?? 60;
+    limiter.take(`${kind}:${addrKey(c)}`, perMin, perMin / 60_000, nowMs(), `${kind.replace(/_/g, "-")}-per-address`);
+  }
+
   /** Route path plus only the parameters handlers read, in a fixed order, so junk query strings share one entry. */
   function cacheKey(c: Context<Env>): string {
     const q = new URL(c.req.url).searchParams;
@@ -208,6 +214,7 @@ export function createApp(deps: Deps): App {
   }));
   app.get("/api/v1/leases", (c) => {
     if (c.req.query("include_grace") === "1") {
+      unauthCall(c, "internal");
       // Grace-period leases are for internal hygiene checks: HMAC-authenticated, never cached.
       verifyHmac(ctx, { timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") }, "", { dedupe: false });
       const since = iso(new Date(nowMs() - ctx.policy.leases.grace_minutes * MIN));
@@ -258,7 +265,11 @@ export function createApp(deps: Deps): App {
 
   // Browser web flow (maintainers, badge confirmations). GitHub interaction is behind GitHubClient.
   app.get("/auth/github/login", (c) => {
+    unauthCall(c, "oauth_start");
     const state = randomToken(18);
+    // States are only deleted by a successful callback; drop abandoned ones past the 10-minute window so the meta
+    // table can't grow without bound.
+    run(ctx.db, "DELETE FROM meta WHERE key LIKE 'oauth-state:%' AND value < ?", iso(new Date(nowMs() - 10 * MIN)));
     run(ctx.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `oauth-state:${sha256(state)}`, iso(ctx.now()));
     c.header("Set-Cookie", `__Host-shrincs_oauth=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`);
     return c.redirect(ctx.github.webAuthorizeUrl(state), 302);
@@ -332,6 +343,11 @@ export function createApp(deps: Deps): App {
   app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
 
   // ---- internal (HMAC) -------------------------------------------------------------------------------
+  // Rate-limit before any body read or signature check, so unsigned floods cost one map lookup each.
+  app.use("/internal/*", async (c, next) => {
+    unauthCall(c, "internal");
+    await next();
+  });
   const hmacHeaders = (c: Context<Env>) => ({ timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") });
   app.post("/internal/events", async (c) => {
     const raw = await readBody(c, INTERNAL_BODY_LIMIT);

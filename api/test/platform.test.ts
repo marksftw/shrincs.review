@@ -325,3 +325,25 @@ describe("bounded read cache and limiter memory", () => {
     expect(() => l.take("hot", 1, 1 / 60_000, 60_000 + 1_000, "r")).toThrow();
   });
 });
+
+describe("unauthenticated surface limits", () => {
+  it("rate-limits OAuth start, sweeps stale states, rate-limits /internal before HMAC, and integer-clamps audit limit", async () => {
+    const env = makeEnv();
+    const states = () => (env.ctx.db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'oauth-state:%'").get() as { n: number }).n;
+    let loginLimited = false;
+    for (let i = 0; i < 15; i++) if ((await env.req("GET", "/auth/github/login", { headers: { "x-forwarded-for": "192.0.2.50" } })).status === 429) loginLimited = true;
+    expect(loginLimited).toBe(true);
+    expect(states()).toBe(POLICY.rates.oauth_start_per_minute_per_address);
+    env.clock.advance(11 * MIN);
+    expect((await env.req("GET", "/auth/github/login", { headers: { "x-forwarded-for": "192.0.2.50" } })).status).toBe(302);
+    expect(states()).toBe(1); // abandoned states past the 10-minute window are swept
+    let internalLimited = false;
+    for (let i = 0; i < 700 && !internalLimited; i++) {
+      if ((await env.req("GET", "/internal/leases/verify", { headers: { "x-forwarded-for": "192.0.2.60" } })).status === 429) internalLimited = true;
+    }
+    expect(internalLimited).toBe(true);
+    for (const l of ["1.5", "2.5", "-3", "1e9"]) {
+      expect((await env.req("GET", `/api/v1/audit?limit=${l}`, { headers: { "x-forwarded-for": `192.0.2.7${l.length}` } })).status).toBe(200);
+    }
+  });
+});
