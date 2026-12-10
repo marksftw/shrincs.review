@@ -17,6 +17,16 @@ variable "platform_repo" {
   type        = string
 }
 
+variable "task_api_base" {
+  description = "https origin of the Task API, reached through CloudFront (https://<canonical hostname>)."
+  type        = string
+}
+
+variable "lambda_dist_dir" {
+  description = "Directory holding <name>.zip for each Lambda (relative to the root module directory)."
+  type        = string
+}
+
 variable "app_keys" {
   description = "KMS keys for imported GitHub App private keys (RSA_2048, SIGN_VERIFY, no key material in IaC). Add a new entry to rotate (03 §2.3 D step 5)."
   type        = map(object({ app = string }))
@@ -35,25 +45,53 @@ variable "active_keys" {
   }
 }
 
-variable "external_callers" {
-  description = "Caller role ARN for brokers whose caller lives in another module. Unused entries may be empty (backup when disabled, webhost after launch)."
+variable "bot_app_id" {
+  description = "shrincs-review-bot App ID (not secret; known after registration)."
+  type        = string
+  default     = ""
+}
+
+variable "bot_installation_id" {
+  description = "Installation ID of shrincs-review-bot on the org (not secret)."
+  type        = string
+  default     = ""
+}
+
+variable "orchestrator_app_id" {
+  type    = string
+  default = ""
+}
+
+variable "orchestrator_installation_id" {
+  type    = string
+  default = ""
+}
+
+variable "callers" {
+  description = "Caller role ARN for brokers whose caller lives in another module. null when that caller is disabled."
   type = object({
-    dispatcher   = string
-    collector    = string
-    orchestrator = string
-    webhost      = string
-    backup       = string
+    dispatcher   = optional(string)
+    collector    = optional(string)
+    orchestrator = optional(string)
+    webhost      = optional(string)
+    deployer     = optional(string)
   })
 }
 
-variable "prelaunch" {
-  description = "broker-webhost exists only pre-launch (C32); deleted at the phase 5b public flip."
+variable "enable_prelaunch_brokers" {
+  description = "broker-webhost and broker-deployer exist only pre-launch (C32); deleted at the phase 5b public flip."
   type        = bool
   default     = true
 }
 
-variable "enable_backup_broker" {
-  description = "broker-backup needs a caller (the nightly git/GraphQL backup task, 03 §2.3 G), which no module defines yet."
+variable "enable_runner_fleet" {
+  description = "Creates broker-dispatcher and broker-collector."
+  type        = bool
+  default     = false
+}
+
+variable "enable_orchestrator" {
+  description = "Creates broker-orchestrator."
   type        = bool
   default     = false
 }
@@ -64,25 +102,30 @@ variable "token_cache_seconds" {
   default     = 3000
 }
 
+variable "broker_reserved_concurrency" {
+  description = "-1 = unreserved."
+  type        = number
+  default     = -1
+}
+
 variable "jobs_queue_arn" {
-  type = string
+  type    = string
+  default = null
 }
 
 variable "jobs_queue_url" {
-  type = string
+  type    = string
+  default = null
 }
 
 variable "orchestrator_events_queue_arn" {
-  type = string
+  type    = string
+  default = null
 }
 
 variable "orchestrator_events_queue_url" {
-  type = string
-}
-
-variable "task_api_base" {
   type    = string
-  default = "https://shrincs.review"
+  default = null
 }
 
 variable "webhook_reserved_concurrency" {
@@ -130,23 +173,18 @@ variable "bot_sender_logins" {
   default     = ["shrincs-review-bot[bot]", "shrincs-review-orchestrator[bot]"]
 }
 
-variable "lambda_zips" {
-  type = map(string)
-  default = {
-    "webhook-ingest" = "../../lambdas/dist/webhook-ingest.zip" # UNVERIFIED: build output path not defined yet
-    hygiene          = "../../lambdas/dist/hygiene.zip"        # UNVERIFIED
-    "merge-queue"    = "../../lambdas/dist/merge-queue.zip"    # UNVERIFIED
-    reconciler       = "../../lambdas/dist/reconciler.zip"     # UNVERIFIED
-    broker           = "../../lambdas/dist/broker.zip"         # UNVERIFIED
-  }
-}
-
-variable "lambda_runtime" {
-  type    = string
-  default = "nodejs22.x"
-}
-
 variable "lambda_log_retention_days" {
   type    = number
   default = 30
+}
+
+variable "sweeper_schedule" {
+  description = "Stale-PR sweeper schedule (03 §3.2)."
+  type        = string
+  default     = "rate(1 hour)"
+}
+
+variable "site_deployer_function_name" {
+  description = "The site-deployer Lambda (modules/web-host) that webhook-ingest invokes on site-relevant pushes."
+  type        = string
 }

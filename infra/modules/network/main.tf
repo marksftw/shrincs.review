@@ -1,5 +1,7 @@
 # network: main VPC (10.42.0.0/16) + separate runner VPC (10.43.0.0/16), no peering, no NAT.
 # 03 §2.1 principles 3 and 5, §2.3 B (Network & DNS Firewall), §3.1. Threats T-16, A-04.
+# Owner decision (session 2): the API host sits in a PRIVATE subnet. Private subnets reach S3 and DynamoDB
+# through gateway endpoints and everything else only through the egress proxy. There is no NAT gateway.
 
 terraform {
   required_providers {
@@ -7,11 +9,15 @@ terraform {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
 locals {
+  account_id         = data.aws_caller_identity.current.account_id
   runner_bucket_arns = flatten([for b in var.runner_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
   main_bucket_arns   = flatten([for b in var.main_vpc_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
   # 03 §2.3 B: DNS Firewall allows only the exact bucket FQDNs.
   runner_allowed_fqdns = [for b in var.runner_bucket_names : "${b}.s3.${var.region}.amazonaws.com."]
+  private_route_tables = { api = aws_route_table.api.id, orchestrator = aws_route_table.orchestrator.id }
 }
 
 # ---------------------------------------------------------------- main VPC
@@ -20,7 +26,7 @@ resource "aws_vpc" "main" {
   cidr_block           = var.main_vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
-  tags                 = { Name = "${var.name_prefix}", "shrincs:role" = "network" }
+  tags                 = { Name = var.name_prefix, "shrincs:role" = "network" }
 }
 
 # Lock down the default SG so nothing lands in an open group by accident.
@@ -29,6 +35,8 @@ resource "aws_default_security_group" "main" {
   tags   = { Name = "${var.name_prefix}-default-unused", "shrincs:role" = "network" }
 }
 
+# The internet gateway serves the public subnets (egress proxy, bake VM). CloudFront VPC origins also
+# require the VPC to have an internet gateway, even though the API host itself has no public address.
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
   tags   = { Name = "${var.name_prefix}-igw", "shrincs:role" = "network" }
@@ -39,8 +47,17 @@ resource "aws_subnet" "public" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = var.public_subnet_cidrs[count.index]
   availability_zone       = var.azs[count.index]
-  map_public_ip_on_launch = false # EIPs are attached explicitly
+  map_public_ip_on_launch = false # public addresses are requested per instance
   tags                    = { Name = "${var.name_prefix}-public-${count.index}", "shrincs:role" = "public" }
+}
+
+# API host: private, no public IP, reached only by CloudFront through a VPC origin.
+resource "aws_subnet" "api" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = var.api_subnet_cidr
+  availability_zone       = var.azs[0]
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${var.name_prefix}-api", "shrincs:role" = "web" }
 }
 
 resource "aws_subnet" "orchestrator" {
@@ -61,11 +78,13 @@ resource "aws_subnet" "bake" {
 
 resource "aws_route_table" "public" {
   vpc_id = aws_vpc.main.id
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.main.id
-  }
-  tags = { Name = "${var.name_prefix}-public", "shrincs:role" = "public" }
+  tags   = { Name = "${var.name_prefix}-public", "shrincs:role" = "public" }
+}
+
+resource "aws_route" "public_default" {
+  route_table_id         = aws_route_table.public.id
+  destination_cidr_block = "0.0.0.0/0"
+  gateway_id             = aws_internet_gateway.main.id
 }
 
 resource "aws_route_table_association" "public" {
@@ -79,7 +98,17 @@ resource "aws_route_table_association" "bake" {
   route_table_id = aws_route_table.public.id
 }
 
-# Orchestrator: local + S3 gateway endpoint only. Internet only via the egress proxy.
+# Private route tables: only `local` plus the gateway-endpoint routes. No 0.0.0.0/0 route exists.
+resource "aws_route_table" "api" {
+  vpc_id = aws_vpc.main.id
+  tags   = { Name = "${var.name_prefix}-api", "shrincs:role" = "web" }
+}
+
+resource "aws_route_table_association" "api" {
+  subnet_id      = aws_subnet.api.id
+  route_table_id = aws_route_table.api.id
+}
+
 resource "aws_route_table" "orchestrator" {
   vpc_id = aws_vpc.main.id
   tags   = { Name = "${var.name_prefix}-orchestrator", "shrincs:role" = "orchestrator" }
@@ -94,18 +123,36 @@ resource "aws_vpc_endpoint" "main_s3" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.${var.region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.orchestrator.id]
+  route_table_ids   = values(local.private_route_tables)
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Sid       = "ProjectBucketsOnly"
       Effect    = "Allow"
       Principal = "*"
-      Action    = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
+      Action    = ["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention", "s3:DeleteObject", "s3:ListBucket", "s3:GetBucketLocation"]
       Resource  = local.main_bucket_arns
     }]
   })
   tags = { Name = "${var.name_prefix}-s3", "shrincs:role" = "network" }
+}
+
+resource "aws_vpc_endpoint" "main_dynamodb" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${var.region}.dynamodb"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = values(local.private_route_tables)
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "ProjectTablesOnly"
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "dynamodb:*"
+      Resource  = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.name_prefix}-*"]
+    }]
+  })
+  tags = { Name = "${var.name_prefix}-dynamodb", "shrincs:role" = "network" }
 }
 
 # ---------------------------------------------------------------- runner VPC (no IGW, no NAT, no peering)
@@ -161,8 +208,8 @@ resource "aws_vpc_endpoint" "runner_s3" {
   tags = { Name = "shrincs-runners-s3", "shrincs:role" = "runner-network" }
 }
 
-# Explicit deny-all NACL egress outside the VPC except S3 is not expressible by prefix list in NACLs,
-# so the controls are: no route, SG egress to the S3 prefix list only, and DNS Firewall.
+# NACLs can't express "S3 only" by prefix list, so the controls are: no route, SG egress to the S3 prefix
+# list only, and the DNS Firewall below.
 
 # ---------------------------------------------------------------- Route 53 Resolver DNS Firewall (runner VPC)
 

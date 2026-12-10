@@ -1,6 +1,13 @@
-output "broker_function_arns" {
-  description = "Broker ARN per caller. Callers get invoke rights on their own broker only."
-  value       = { for k, f in aws_lambda_function.broker : k => f.arn }
+output "broker_function_names" {
+  description = "Deterministic broker name per possible caller (the function exists only when its caller is enabled)."
+  value = { for k in ["hygiene", "merge", "reconciler", "sweeper", "dispatcher", "collector", "webhost", "deployer", "orchestrator"] :
+    k => "${var.name_prefix}-broker-${k}"
+  }
+}
+
+output "brokers" {
+  description = "Deployed brokers: name => fixed scope."
+  value       = { for k, b in local.brokers : aws_lambda_function.broker[k].function_name => b.permissions }
 }
 
 output "app_key_aliases" {
@@ -22,6 +29,11 @@ output "internal_hmac_secret_arn" {
 
 output "function_names" {
   value = { for k, f in aws_lambda_function.fn : k => f.function_name }
+}
+
+output "all_function_names" {
+  description = "Every Lambda in this module (for the error alarms)."
+  value       = concat([for f in aws_lambda_function.fn : f.function_name], [for f in aws_lambda_function.broker : f.function_name])
 }
 
 output "audit_bucket" {

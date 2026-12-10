@@ -1,4 +1,4 @@
-# observability: alarms, SNS, LLM budget, GuardDuty, Access Analyzer, CloudTrail change alerts.
+# observability: alarms, SNS, LLM budget, CloudTrail change alerts.
 # 03 §2.3 G (Monitoring, Threat detection), §2.3 H (cost-exhaustion paths), §7.3 mitigation (6).
 # Threats T-09, T-10, T-28, T-30, A-10.
 
@@ -29,16 +29,7 @@ resource "aws_sns_topic_policy" "alerts" {
   })
 }
 
-# ---------------------------------------------------------------- threat detection
-
-resource "aws_guardduty_detector" "this" {
-  enable = true
-}
-
-resource "aws_accessanalyzer_analyzer" "account" {
-  analyzer_name = "${var.name_prefix}-account"
-  type          = "ACCOUNT"
-}
+# GuardDuty and IAM Access Analyzer are phase-0 controls in infra/bootstrap (owner decision).
 
 # ---------------------------------------------------------------- Lambda / SQS alarms
 
@@ -75,7 +66,7 @@ resource "aws_cloudwatch_metric_alarm" "webhook_throttles" {
 resource "aws_cloudwatch_log_metric_filter" "webhook_bad_signature" {
   name           = "${var.name_prefix}-webhook-bad-signature"
   log_group_name = "/aws/lambda/${var.webhook_function_name}"
-  pattern        = "\"bad-signature\"" # UNVERIFIED: must match the outcome string webhook-ingest logs
+  pattern        = "\"bad-signature\"" # outcome string logged by webhook-ingest
   metric_transformation {
     name      = "WebhookBadSignature"
     namespace = "Shrincs/Webhook"
@@ -90,7 +81,7 @@ resource "aws_cloudwatch_metric_alarm" "webhook_bad_signature" {
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1
-  threshold           = 10 # UNVERIFIED
+  threshold           = 10
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
@@ -112,6 +103,7 @@ resource "aws_cloudwatch_metric_alarm" "sqs_age" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "orchestrator_passes" {
+  count               = var.orchestrator_function_name == null ? 0 : 1
   alarm_name          = "${var.name_prefix}-orchestrator-passes-per-day"
   namespace           = "AWS/Lambda"
   metric_name         = "Invocations"
@@ -128,9 +120,10 @@ resource "aws_cloudwatch_metric_alarm" "orchestrator_passes" {
 # ---------------------------------------------------------------- runner caps (metrics published by the reaper)
 
 resource "aws_cloudwatch_metric_alarm" "running_vms_over_cap" {
+  count               = var.runner_alarms_enabled ? 1 : 0
   alarm_name          = "${var.name_prefix}-job-vms-over-cap"
   namespace           = "Shrincs/Runners"
-  metric_name         = "RunningVMs" # UNVERIFIED: metric name is defined by the reaper implementation
+  metric_name         = "RunningVMs" # published by the reaper (interface: Shrincs/Runners RunningVMs)
   statistic           = "Maximum"
   period              = 60
   evaluation_periods  = 1
@@ -141,9 +134,10 @@ resource "aws_cloudwatch_metric_alarm" "running_vms_over_cap" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "oldest_vm" {
+  count               = var.runner_alarms_enabled ? 1 : 0
   alarm_name          = "${var.name_prefix}-job-vm-too-old"
   namespace           = "Shrincs/Runners"
-  metric_name         = "OldestVmAgeMinutes" # UNVERIFIED
+  metric_name         = "OldestVmAgeMinutes" # published by the reaper
   statistic           = "Maximum"
   period              = 300
   evaluation_periods  = 1
@@ -238,12 +232,12 @@ resource "aws_budgets_budget" "bedrock" {
 
   cost_filter {
     name   = "Service"
-    values = ["Amazon Bedrock"] # UNVERIFIED: exact Cost Explorer service name
+    values = ["Amazon Bedrock"]
   }
 
   notification {
     comparison_operator       = "GREATER_THAN"
-    threshold                 = 80 # UNVERIFIED
+    threshold                 = 80
     threshold_type            = "PERCENTAGE"
     notification_type         = "ACTUAL"
     subscriber_sns_topic_arns = [aws_sns_topic.alerts.arn]

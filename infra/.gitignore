@@ -1,0 +1,11 @@
+# OpenTofu working directories and caches (never committed). Lock files ARE committed.
+.terraform/
+.tofu-cache/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+crash.log
+# Real variable files hold operator values; only *.tfvars.example is committed.
+*.tfvars
+!*.tfvars.example

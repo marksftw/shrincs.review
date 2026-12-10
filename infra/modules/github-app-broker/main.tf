@@ -1,5 +1,5 @@
 # github-app-broker: KMS-held GitHub App keys, one broker per caller with a fixed scope,
-# webhook-ingest (function URL), reconciler, hygiene, merge-queue.
+# webhook-ingest (function URL), reconciler, hygiene, merge-queue, and the shared internal HMAC secret.
 # 03 §2.3 D ("Where private keys live", "Webhook flow"), §2.3 E, §3.2. REQ-751, REQ-1306, REQ-1308.
 # Threats T-08, T-09, T-14, T-15, T-31, A-05.
 
@@ -13,29 +13,79 @@ data "aws_caller_identity" "current" {}
 
 locals {
   account_id = data.aws_caller_identity.current.account_id
+  lambda_arn = "arn:aws:lambda:${var.region}:${local.account_id}:function"
 
-  # Fixed scope per broker. The broker never trusts a scope requested in the caller's event.
+  # Fixed scope per broker; the broker never trusts a scope requested in the caller's event.
   # `enabled` uses only plan-time-known values; caller ARNs may be unknown until apply.
   broker_defs = {
-    dispatcher   = { enabled = true, app = "bot", caller = var.external_callers.dispatcher, mode = "installation-token", permissions = { contents = "read" } }
-    collector    = { enabled = true, app = "bot", caller = var.external_callers.collector, mode = "installation-token", permissions = { checks = "write" } }
     hygiene      = { enabled = true, app = "bot", caller = aws_iam_role.fn["hygiene"].arn, mode = "installation-token", permissions = { contents = "read", checks = "write", issues = "write", pull_requests = "write", discussions = "write" } }
     merge        = { enabled = true, app = "bot", caller = aws_iam_role.fn["merge-queue"].arn, mode = "installation-token", permissions = { contents = "write", pull_requests = "write" } }
-    backup       = { enabled = var.enable_backup_broker, app = "bot", caller = var.external_callers.backup, mode = "installation-token", permissions = { contents = "read", issues = "read", discussions = "read" } }
-    webhost      = { enabled = var.prelaunch, app = "bot", caller = var.external_callers.webhost, mode = "installation-token", permissions = { contents = "read" } }
-    orchestrator = { enabled = true, app = "orchestrator", caller = var.external_callers.orchestrator, mode = "installation-token", permissions = { contents = "write", pull_requests = "write", issues = "write", discussions = "write" } }
-    # Executes GET /app/hook/deliveries and POST .../attempts itself; never returns the App JWT.
-    reconciler = { enabled = true, app = "bot", caller = aws_iam_role.fn["reconciler"].arn, mode = "hook-deliveries", permissions = {} }
+    reconciler   = { enabled = true, app = "bot", caller = aws_iam_role.fn["reconciler"].arn, mode = "reconciler", permissions = {} }
+    sweeper      = { enabled = true, app = "bot", caller = aws_iam_role.fn["sweeper"].arn, mode = "installation-token", permissions = { pull_requests = "write", issues = "write", discussions = "write", checks = "read", contents = "read" } }
+    dispatcher   = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.dispatcher, mode = "installation-token", permissions = { contents = "read" } }
+    collector    = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.collector, mode = "installation-token", permissions = { checks = "write" } }
+    webhost      = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.webhost, mode = "installation-token", permissions = { contents = "read" } }
+    deployer     = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.deployer, mode = "installation-token", permissions = { contents = "read" } }
+    orchestrator = { enabled = var.enable_orchestrator, app = "orchestrator", caller = var.callers.orchestrator, mode = "installation-token", permissions = { contents = "write", pull_requests = "write", issues = "write", discussions = "write" } }
+    # broker-backup is disabled (owner decision): no caller exists.
   }
   brokers = { for k, v in local.broker_defs : k => v if v.enabled }
 
-  fn_names = toset(["webhook-ingest", "hygiene", "merge-queue", "reconciler"])
+  app_ids = {
+    bot          = { app_id = var.bot_app_id, installation_id = var.bot_installation_id }
+    orchestrator = { app_id = var.orchestrator_app_id, installation_id = var.orchestrator_installation_id }
+  }
+
+  fn_names = toset(["webhook-ingest", "hygiene", "merge-queue", "reconciler", "sweeper"])
+  zips     = merge({ for n in local.fn_names : n => "${var.lambda_dist_dir}/${n}.zip" }, { broker = "${var.lambda_dist_dir}/broker.zip" })
+
+  queue_arns = [for a in [var.jobs_queue_arn, var.orchestrator_events_queue_arn] : a if a != null && a != ""]
+
+  # Exactly the REQUIRED_ENV of each infra/lambdas/<name>/main.ts (AWS_REGION is set by Lambda itself),
+  # plus the common env on aws_lambda_function.fn. A queue that does not exist yet is "disabled".
+  fn_env = {
+    "webhook-ingest" = {
+      WEBHOOK_SECRET_ARN          = aws_secretsmanager_secret.webhook.arn
+      AUDIT_BUCKET                = aws_s3_bucket.audit.bucket
+      JOB_QUEUE_URL               = var.jobs_queue_url == null ? "disabled" : var.jobs_queue_url
+      ORCHESTRATOR_QUEUE_URL      = var.orchestrator_events_queue_url == null ? "disabled" : var.orchestrator_events_queue_url
+      HYGIENE_FUNCTION_NAME       = "${var.name_prefix}-hygiene"
+      MERGE_QUEUE_FUNCTION_NAME   = "${var.name_prefix}-merge-queue"
+      SITE_DEPLOYER_FUNCTION_NAME = var.site_deployer_function_name
+      MAX_BODY_BYTES              = tostring(var.webhook_max_body_bytes)
+      BOT_SENDER_LOGINS           = join(",", var.bot_sender_logins)
+    }
+    hygiene = {
+      BROKER_FUNCTION_NAME       = "${var.name_prefix}-broker-hygiene"
+      DISCUSSION_QUEUE_URL       = aws_sqs_queue.discussions.url
+      DISCUSSION_RATE_PER_MINUTE = tostring(var.discussion_rate_per_minute)
+      DISCUSSION_RATE_PER_HOUR   = tostring(var.discussion_rate_per_hour)
+    }
+    "merge-queue" = {
+      BROKER_FUNCTION_NAME = "${var.name_prefix}-broker-merge"
+    }
+    reconciler = {
+      BROKER_FUNCTION_NAME  = "${var.name_prefix}-broker-reconciler"
+      HYGIENE_FUNCTION_NAME = "${var.name_prefix}-hygiene"
+      CHECKPOINT_BUCKET     = aws_s3_bucket.audit.bucket
+    }
+    sweeper = {
+      BROKER_FUNCTION_NAME = "${var.name_prefix}-broker-sweeper"
+      CHECKPOINT_BUCKET    = aws_s3_bucket.audit.bucket
+    }
+  }
+  fn_settings = {
+    "webhook-ingest" = { memory = 256, timeout = 30, reserved = var.webhook_reserved_concurrency }
+    hygiene          = { memory = 512, timeout = 60, reserved = -1 }
+    "merge-queue"    = { memory = 256, timeout = 120, reserved = 1 }
+    reconciler       = { memory = 256, timeout = 120, reserved = 1 }
+    sweeper          = { memory = 256, timeout = 300, reserved = 1 }
+  }
 }
 
 # ---------------------------------------------------------------- KMS: imported App keys (no key material here)
 
 # The owner imports key material from /dev/shm on the admin box (runbook key-rotation.md). IaC never sees it.
-# UNVERIFIED: aws_kms_external_key support for asymmetric key_spec/key_usage in the pinned provider version.
 resource "aws_kms_external_key" "app" {
   for_each    = var.app_keys
   description = "${var.name_prefix} GitHub App ${each.value.app} key (${each.key}), imported, non-exportable"
@@ -50,13 +100,6 @@ resource "aws_kms_external_key" "app" {
         Effect    = "Allow"
         Principal = { AWS = "arn:aws:iam::${local.account_id}:root" }
         Action    = "kms:*"
-        Resource  = "*"
-      },
-      {
-        Sid       = "BrokersSign"
-        Effect    = "Allow"
-        Principal = { AWS = [for k, b in local.brokers : aws_iam_role.broker[k].arn if b.app == each.value.app] }
-        Action    = ["kms:Sign", "kms:DescribeKey"]
         Resource  = "*"
       }
     ]
@@ -79,11 +122,12 @@ resource "aws_secretsmanager_secret" "webhook" {
   tags                    = { "shrincs:role" = "webhook-ingest" }
 }
 
+# The ONE internal HMAC key (checker/src/internal-hmac.ts) shared by the API host and the internal callers.
 resource "aws_secretsmanager_secret" "internal_hmac" {
-  name                    = "${var.name_prefix}/internal-events-hmac"
-  description             = "HMAC key for /internal/events and internal quota endpoints. Same value is placed on the web host out of band."
+  name                    = "${var.name_prefix}/internal-hmac"
+  description             = "Shared internal HMAC key for /internal/* (checker/src/internal-hmac.ts). Value set from the admin box."
   recovery_window_in_days = 7
-  tags                    = { "shrincs:role" = "hygiene" }
+  tags                    = { "shrincs:role" = "internal-hmac" }
 }
 
 # ---------------------------------------------------------------- audit bucket (webhook payloads, dedup)
@@ -128,7 +172,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit" {
 
 resource "aws_sqs_queue" "discussions" {
   name                       = "${var.name_prefix}-discussions"
-  visibility_timeout_seconds = 180
+  visibility_timeout_seconds = 360 # 6x the hygiene timeout
   sqs_managed_sse_enabled    = true
 }
 
@@ -184,6 +228,7 @@ resource "aws_iam_role_policy" "broker" {
         Resource = [for k, key in aws_kms_external_key.app : key.arn if var.app_keys[k].app == each.value.app]
       },
       {
+        Sid      = "Logs"
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = "${aws_cloudwatch_log_group.broker[each.key].arn}:*"
@@ -192,28 +237,40 @@ resource "aws_iam_role_policy" "broker" {
   })
 }
 
+# One broker.zip, deployed once per caller with a fixed-scope configuration.
 resource "aws_lambda_function" "broker" {
-  for_each         = local.brokers
-  function_name    = "${var.name_prefix}-broker-${each.key}"
-  role             = aws_iam_role.broker[each.key].arn
-  filename         = var.lambda_zips["broker"]
-  source_code_hash = filebase64sha256(var.lambda_zips["broker"])
-  handler          = "index.handler" # UNVERIFIED
-  runtime          = var.lambda_runtime
-  architectures    = ["arm64"]
-  memory_size      = 256
-  timeout          = 30
+  for_each                       = local.brokers
+  function_name                  = "${var.name_prefix}-broker-${each.key}"
+  role                           = aws_iam_role.broker[each.key].arn
+  filename                       = local.zips.broker
+  source_code_hash               = fileexists(local.zips.broker) ? filebase64sha256(local.zips.broker) : null
+  handler                        = "index.handler"
+  runtime                        = "nodejs22.x"
+  architectures                  = ["arm64"]
+  memory_size                    = 256
+  timeout                        = 30
+  reserved_concurrent_executions = var.broker_reserved_concurrency
+
   environment {
-    variables = {
-      BROKER_NAME         = each.key
-      BROKER_MODE         = each.value.mode
-      APP                 = each.value.app
-      APP_KEY_ALIAS       = aws_kms_alias.app[each.value.app].name
-      FIXED_PERMISSIONS   = jsonencode(each.value.permissions)
-      REPOSITORY          = var.content_repo
-      PLATFORM_REPO       = var.platform_repo
-      TOKEN_CACHE_SECONDS = tostring(var.token_cache_seconds)
-      # App IDs and installation IDs are not secret; they are set via SSM parameters by the owner after registration.
+    # infra/lambdas/broker/main.ts: BROKER_SCOPE is required unless BROKER_MODE=reconciler.
+    variables = merge(
+      {
+        BROKER_NAME            = each.key
+        BROKER_MODE            = each.value.mode
+        BROKER_APP             = each.value.app
+        KMS_KEY_ID             = aws_kms_alias.app[each.value.app].name
+        GITHUB_APP_ID          = local.app_ids[each.value.app].app_id
+        GITHUB_INSTALLATION_ID = local.app_ids[each.value.app].installation_id
+        CONTENT_REPO           = var.content_repo
+        TOKEN_CACHE_SECONDS    = tostring(var.token_cache_seconds)
+      },
+      each.value.mode == "reconciler" ? {} : { BROKER_SCOPE = jsonencode(each.value.permissions) },
+    )
+  }
+  lifecycle {
+    precondition {
+      condition     = local.app_ids[each.value.app].app_id != "" && local.app_ids[each.value.app].installation_id != ""
+      error_message = "broker-${each.key} needs the ${each.value.app} App ID and installation ID (register the App first; its webhook can be set later)."
     }
   }
   depends_on = [aws_cloudwatch_log_group.broker]
@@ -236,13 +293,15 @@ resource "aws_iam_role_policy" "webhook_ingest" {
   role = aws_iam_role.fn["webhook-ingest"].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      { Sid = "Secrets", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [aws_secretsmanager_secret.webhook.arn, aws_secretsmanager_secret.internal_hmac.arn] },
-      { Sid = "Queues", Effect = "Allow", Action = "sqs:SendMessage", Resource = [var.jobs_queue_arn, var.orchestrator_events_queue_arn] },
-      { Sid = "AuditDedup", Effect = "Allow", Action = "s3:PutObject", Resource = "${aws_s3_bucket.audit.arn}/audit/*" },
-      { Sid = "FanOut", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = [aws_lambda_function.fn["hygiene"].arn, aws_lambda_function.fn["merge-queue"].arn] },
-      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["webhook-ingest"].arn}:*" }
-    ]
+    Statement = concat(
+      [
+        { Sid = "Secrets", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [aws_secretsmanager_secret.webhook.arn, aws_secretsmanager_secret.internal_hmac.arn] },
+        { Sid = "AuditDedup", Effect = "Allow", Action = ["s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.audit.arn}/audit/*" },
+        { Sid = "FanOut", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = [aws_lambda_function.fn["hygiene"].arn, aws_lambda_function.fn["merge-queue"].arn, "${local.lambda_arn}:${var.site_deployer_function_name}"] },
+        { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["webhook-ingest"].arn}:*" },
+      ],
+      length(local.queue_arns) == 0 ? [] : [{ Sid = "Queues", Effect = "Allow", Action = "sqs:SendMessage", Resource = local.queue_arns }],
+    )
   })
 }
 
@@ -253,9 +312,9 @@ resource "aws_iam_role_policy" "hygiene" {
     Version = "2012-10-17"
     Statement = [
       { Sid = "BrokerHygieneOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.broker["hygiene"].arn },
-      { Sid = "EventHmac", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = aws_secretsmanager_secret.internal_hmac.arn },
+      { Sid = "InternalHmac", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = aws_secretsmanager_secret.internal_hmac.arn },
       { Sid = "DiscussionBucket", Effect = "Allow", Action = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"], Resource = aws_sqs_queue.discussions.arn },
-      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["hygiene"].arn}:*" }
+      { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["hygiene"].arn}:*" }
     ]
   })
 }
@@ -267,7 +326,7 @@ resource "aws_iam_role_policy" "merge_queue" {
     Version = "2012-10-17"
     Statement = [
       { Sid = "BrokerMergeOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.broker["merge"].arn },
-      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["merge-queue"].arn}:*" }
+      { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["merge-queue"].arn}:*" }
     ]
   })
 }
@@ -279,47 +338,54 @@ resource "aws_iam_role_policy" "reconciler" {
     Version = "2012-10-17"
     Statement = [
       { Sid = "BrokerReconcilerOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.broker["reconciler"].arn },
-      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["reconciler"].arn}:*" }
+      { Sid = "ResyncViaHygiene", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.fn["hygiene"].arn },
+      { Sid = "InternalHmac", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = aws_secretsmanager_secret.internal_hmac.arn },
+      { Sid = "Checkpoint", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = "${aws_s3_bucket.audit.arn}/reconciler/*" },
+      { Sid = "CheckpointList", Effect = "Allow", Action = "s3:ListBucket", Resource = aws_s3_bucket.audit.arn, Condition = { StringLike = { "s3:prefix" = ["reconciler/*"] } } },
+      { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["reconciler"].arn}:*" }
+    ]
+  })
+}
+
+# The stale-PR sweeper (03 §3.2): part of the base deploy, its own broker-sweeper, hourly.
+resource "aws_iam_role_policy" "sweeper" {
+  name = "sweeper"
+  role = aws_iam_role.fn["sweeper"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "BrokerSweeperOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.broker["sweeper"].arn },
+      { Sid = "InternalHmac", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = aws_secretsmanager_secret.internal_hmac.arn },
+      { Sid = "Checkpoint", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = "${aws_s3_bucket.audit.arn}/sweeper/*" },
+      { Sid = "CheckpointList", Effect = "Allow", Action = "s3:ListBucket", Resource = aws_s3_bucket.audit.arn, Condition = { StringLike = { "s3:prefix" = ["sweeper/*"] } } },
+      { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["sweeper"].arn}:*" }
     ]
   })
 }
 
 resource "aws_lambda_function" "fn" {
-  for_each         = local.fn_names
-  function_name    = "${var.name_prefix}-${each.key}"
-  role             = aws_iam_role.fn[each.key].arn
-  filename         = var.lambda_zips[each.key]
-  source_code_hash = filebase64sha256(var.lambda_zips[each.key])
-  handler          = "index.handler" # UNVERIFIED
-  runtime          = var.lambda_runtime
-  architectures    = ["arm64"]
-  memory_size      = 256 # UNVERIFIED
-  timeout          = each.key == "merge-queue" ? 120 : 30 # UNVERIFIED
-  reserved_concurrent_executions = lookup({
-    "webhook-ingest" = var.webhook_reserved_concurrency
-    "merge-queue"    = 1
-    reconciler       = 1
-  }, each.key, -1)
+  for_each                       = local.fn_names
+  function_name                  = "${var.name_prefix}-${each.key}"
+  role                           = aws_iam_role.fn[each.key].arn
+  filename                       = local.zips[each.key]
+  source_code_hash               = fileexists(local.zips[each.key]) ? filebase64sha256(local.zips[each.key]) : null
+  handler                        = "index.handler"
+  runtime                        = "nodejs22.x"
+  architectures                  = ["arm64"]
+  memory_size                    = local.fn_settings[each.key].memory
+  timeout                        = local.fn_settings[each.key].timeout
+  reserved_concurrent_executions = local.fn_settings[each.key].reserved
 
   environment {
-    variables = {
-      CONTENT_REPO                  = var.content_repo
-      PLATFORM_REPO                 = var.platform_repo
-      TASK_API_BASE                 = var.task_api_base
-      WEBHOOK_SECRET_ARN            = aws_secretsmanager_secret.webhook.arn
-      INTERNAL_HMAC_SECRET_ARN      = aws_secretsmanager_secret.internal_hmac.arn
-      MAX_BODY_BYTES                = tostring(var.webhook_max_body_bytes)
-      JOBS_QUEUE_URL                = var.jobs_queue_url
-      ORCHESTRATOR_EVENTS_QUEUE_URL = var.orchestrator_events_queue_url
-      AUDIT_BUCKET                  = aws_s3_bucket.audit.bucket
-      DISCUSSIONS_QUEUE_URL         = aws_sqs_queue.discussions.url
-      DISCUSSION_RATE_PER_MINUTE    = tostring(var.discussion_rate_per_minute)
-      DISCUSSION_RATE_PER_HOUR      = tostring(var.discussion_rate_per_hour)
-      BOT_SENDER_LOGINS             = join(",", var.bot_sender_logins)
-      HYGIENE_FUNCTION              = "${var.name_prefix}-hygiene"
-      MERGE_QUEUE_FUNCTION          = "${var.name_prefix}-merge-queue"
-      BROKER_FUNCTION               = lookup({ hygiene = "${var.name_prefix}-broker-hygiene", "merge-queue" = "${var.name_prefix}-broker-merge", reconciler = "${var.name_prefix}-broker-reconciler" }, each.key, "")
-    }
+    variables = merge(
+      {
+        CONTENT_REPO             = var.content_repo
+        PLATFORM_REPO            = var.platform_repo
+        TASK_API_BASE            = var.task_api_base
+        INTERNAL_HMAC_SECRET_ARN = aws_secretsmanager_secret.internal_hmac.arn
+      },
+      local.fn_env[each.key],
+    )
   }
 
   depends_on = [aws_cloudwatch_log_group.fn]
@@ -334,6 +400,23 @@ resource "aws_lambda_function_url" "webhook" {
   authorization_type = "NONE"
 }
 
+resource "aws_lambda_permission" "webhook_url" {
+  statement_id           = "public-function-url"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.fn["webhook-ingest"].function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+# Invocation through the function URL only (never a direct Invoke by another account).
+resource "aws_lambda_permission" "webhook_url_invoke" {
+  statement_id             = "public-function-url-invoke"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.fn["webhook-ingest"].function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}
+
 resource "aws_lambda_event_source_mapping" "discussions" {
   event_source_arn = aws_sqs_queue.discussions.arn
   function_name    = aws_lambda_function.fn["hygiene"].arn
@@ -343,33 +426,23 @@ resource "aws_lambda_event_source_mapping" "discussions" {
   }
 }
 
-resource "aws_cloudwatch_event_rule" "merge_queue" {
-  name                = "${var.name_prefix}-merge-queue"
-  schedule_expression = var.merge_queue_schedule
-}
-
-resource "aws_cloudwatch_event_rule" "reconciler" {
-  name                = "${var.name_prefix}-reconciler"
-  schedule_expression = var.reconciler_schedule
+resource "aws_cloudwatch_event_rule" "scheduled" {
+  for_each            = { "merge-queue" = var.merge_queue_schedule, reconciler = var.reconciler_schedule, sweeper = var.sweeper_schedule }
+  name                = "${var.name_prefix}-${each.key}"
+  schedule_expression = each.value
 }
 
 resource "aws_cloudwatch_event_target" "scheduled" {
-  for_each = {
-    "merge-queue" = aws_cloudwatch_event_rule.merge_queue.name
-    reconciler    = aws_cloudwatch_event_rule.reconciler.name
-  }
-  rule = each.value
-  arn  = aws_lambda_function.fn[each.key].arn
+  for_each = aws_cloudwatch_event_rule.scheduled
+  rule     = each.value.name
+  arn      = aws_lambda_function.fn[each.key].arn
 }
 
 resource "aws_lambda_permission" "scheduled" {
-  for_each = {
-    "merge-queue" = aws_cloudwatch_event_rule.merge_queue.arn
-    reconciler    = aws_cloudwatch_event_rule.reconciler.arn
-  }
+  for_each      = aws_cloudwatch_event_rule.scheduled
   statement_id  = "events-schedule"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.fn[each.key].function_name
   principal     = "events.amazonaws.com"
-  source_arn    = each.value
+  source_arn    = each.value.arn
 }

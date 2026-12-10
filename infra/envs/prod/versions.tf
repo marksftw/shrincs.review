@@ -1,14 +1,15 @@
 terraform {
-  required_version = ">= 1.10.0"
+  # OpenTofu 1.13 (S3 native locking via `use_lockfile` needs >= 1.10).
+  required_version = ">= 1.13.0, < 1.14.0"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "= 6.20.0" # UNVERIFIED: chosen without registry access; lock with hashes
+      version = "= 6.75.0"
     }
     github = {
       source  = "integrations/github"
-      version = "= 6.7.0" # UNVERIFIED: chosen without registry access; lock with hashes
+      version = "= 6.13.0"
     }
   }
 }
@@ -21,9 +22,17 @@ provider "aws" {
   }
 }
 
-# Used only when enable_github = true, from the admin box, with the offline-key admin App.
-# Credentials come from GITHUB_APP_ID / GITHUB_APP_INSTALLATION_ID / GITHUB_APP_PEM_FILE in that session.
+# Used only when enable_github = true, from the admin box, with the offline-key admin App. The key is read
+# from a tmpfs path given for that one session (-var github_admin_app_pem_file=/dev/shm/...); the file
+# content is read by the provider at runtime and is never a variable value.
 provider "github" {
-  owner = split("/", var.content_repo)[0]
-  app_auth {}
+  owner = var.github_owner
+  dynamic "app_auth" {
+    for_each = var.enable_github ? [1] : []
+    content {
+      id              = var.github_admin_app_id
+      installation_id = var.github_admin_installation_id
+      pem_file        = file(var.github_admin_app_pem_file)
+    }
+  }
 }

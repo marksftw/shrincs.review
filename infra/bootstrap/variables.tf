@@ -1,7 +1,7 @@
 variable "account_id" {
   description = "Target account (03 §1.1). A dedicated member account in o-tgrpltm4zn is preferred (Q-I1)."
   type        = string
-  default     = "097610387654" # UNVERIFIED: changes if the dedicated member account is used
+  default     = "097610387654" # UNVERIFIED: operator confirms the account (changes if a dedicated member account is used)
 }
 
 variable "region" {
@@ -10,13 +10,15 @@ variable "region" {
 }
 
 variable "state_bucket_name" {
-  type    = string
-  default = "shrincs-review-tofu-state-097610387654" # UNVERIFIED: naming is a design choice
+  description = "Defaults to shrincs-review-tofu-state-<account_id>. Must equal the bucket in envs/prod/backend.tf."
+  type        = string
+  default     = null
 }
 
 variable "trail_bucket_name" {
-  type    = string
-  default = "shrincs-review-cloudtrail-097610387654" # UNVERIFIED: naming is a design choice
+  description = "Defaults to shrincs-review-cloudtrail-<account_id>."
+  type        = string
+  default     = null
 }
 
 variable "trail_lock_days" {
@@ -28,7 +30,7 @@ variable "trail_lock_days" {
 variable "monthly_budget_usd" {
   description = "Owner sets the amount (03 §5.1 action 2)."
   type        = number
-  default     = 1000 # UNVERIFIED: owner decision
+  default     = 1000 # UNVERIFIED: amount is an owner decision
 }
 
 variable "budget_alert_thresholds_usd" {

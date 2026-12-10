@@ -10,9 +10,9 @@ variable "region" {
 }
 
 variable "azs" {
-  description = "Two availability zones for the public and runner subnets (03 §3.1: two AZs)."
+  description = "Two availability zones for the public and runner subnets (03 §3.1: two AZs). Index 0 hosts the API, orchestrator and bake subnets."
   type        = list(string)
-  default     = ["us-east-1a", "us-east-1b"] # UNVERIFIED: AZ choice not in spec
+  default     = ["us-east-1a", "us-east-1b"]
 }
 
 variable "main_vpc_cidr" {
@@ -22,21 +22,27 @@ variable "main_vpc_cidr" {
 }
 
 variable "public_subnet_cidrs" {
-  description = "Two /24 public subnets: web host and egress proxy (03 §3.1)."
+  description = "Two /24 public subnets (03 §3.1). Index 0 hosts the egress proxy."
   type        = list(string)
-  default     = ["10.42.0.0/24", "10.42.1.0/24"] # UNVERIFIED: exact /24 offsets not in spec
+  default     = ["10.42.0.0/24", "10.42.1.0/24"]
+}
+
+variable "api_subnet_cidr" {
+  description = "Private /24 for the API host (owner decision: no public IP, CloudFront VPC origin only)."
+  type        = string
+  default     = "10.42.2.0/24"
 }
 
 variable "orchestrator_subnet_cidr" {
-  description = "One /24 private orchestrator subnet, no internet route (03 §3.1)."
+  description = "Private /24 orchestrator subnet, no internet route (03 §3.1)."
   type        = string
-  default     = "10.42.10.0/24" # UNVERIFIED: exact /24 offset not in spec
+  default     = "10.42.10.0/24"
 }
 
 variable "bake_subnet_cidr" {
   description = "One /24 public subnet used only while an image bake runs (03 §3.1)."
   type        = string
-  default     = "10.42.20.0/24" # UNVERIFIED: exact /24 offset not in spec
+  default     = "10.42.20.0/24"
 }
 
 variable "runner_vpc_cidr" {
@@ -52,11 +58,11 @@ variable "runner_subnet_cidrs" {
 }
 
 variable "runner_bucket_names" {
-  description = "Names of the project buckets runners may reach (staging + results). Used by the S3 endpoint policy and the DNS Firewall allow-list (03 §2.3 B)."
+  description = "Project buckets runners may reach (staging + results). Used by the runner S3 endpoint policy and the DNS Firewall allow-list (03 §2.3 B)."
   type        = list(string)
 }
 
 variable "main_vpc_bucket_names" {
-  description = "Project buckets reachable through the main-VPC S3 gateway endpoint (orchestrator subnet)."
+  description = "Project buckets reachable through the main-VPC S3 gateway endpoint (API host and orchestrator subnets)."
   type        = list(string)
 }

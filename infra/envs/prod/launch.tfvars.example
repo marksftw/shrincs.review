@@ -1,0 +1,22 @@
+# Launch (phase 3 cutover): the apex becomes canonical, www redirects to it, staging keeps working.
+# launch = true creates the apex alias, the www CNAME, and apex CAA, DMARC and null MX.
+# Replace the API host afterwards so api.env picks up the new canonical name (infra/README.md).
+
+site_hostnames     = ["shrincs.review", "staging.shrincs.review"]
+artifacts_hostname = "artifacts.shrincs.review"
+launch             = true
+enable_prelaunch_brokers          = true # set false at the phase 5b public flip (removes broker-webhost and broker-deployer)
+
+enable_runner_fleet = false
+enable_orchestrator = false
+enable_github       = false
+
+alert_email = "ops@example.invalid"
+
+api_release_version = "0.1.0"
+api_release_sha256  = "0000000000000000000000000000000000000000000000000000000000000000"
+
+github_login_client_id   = ""
+bot_app_id               = ""
+bot_installation_id      = ""
+vpc_origin_service_sg_id = ""

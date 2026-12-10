@@ -10,8 +10,20 @@ output "public_subnet_ids" {
   value = aws_subnet.public[*].id
 }
 
+output "api_subnet_id" {
+  value = aws_subnet.api.id
+}
+
+output "api_subnet_cidr" {
+  value = aws_subnet.api.cidr_block
+}
+
 output "orchestrator_subnet_id" {
   value = aws_subnet.orchestrator.id
+}
+
+output "orchestrator_subnet_cidr" {
+  value = aws_subnet.orchestrator.cidr_block
 }
 
 output "bake_subnet_id" {
@@ -37,6 +49,10 @@ output "runner_s3_endpoint_id" {
 
 output "main_s3_endpoint_id" {
   value = aws_vpc_endpoint.main_s3.id
+}
+
+output "main_dynamodb_endpoint_id" {
+  value = aws_vpc_endpoint.main_dynamodb.id
 }
 
 # The Amazon-provided resolver is at the VPC base + 2.

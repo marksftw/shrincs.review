@@ -1,0 +1,47 @@
+#cloud-config
+# API host boot (modules/web-host; ADR 5001). Stock Ubuntu 24.04 LTS arm64.
+# Only NON-SECRET configuration is written here. The release reads secret values from Secrets Manager at
+# runtime (through the egress proxy) using the ARNs in /etc/shrincs/api.env.
+apt:
+  proxy: ${jsonencode(proxy_url)}
+  primary:
+    - arches: [default]
+      uri: http://ports.ubuntu.com/ubuntu-ports
+  security:
+    - arches: [default]
+      uri: http://ports.ubuntu.com/ubuntu-ports
+package_update: true
+package_upgrade: false
+packages:
+%{ for name, version in packages ~}
+  - [${jsonencode(name)}, ${jsonencode(version)}]
+%{ endfor ~}
+write_files:
+  # Every systemd service (including the release's units) inherits the proxy settings.
+  - path: /etc/systemd/system.conf.d/10-shrincs-proxy.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Manager]
+      DefaultEnvironment="HTTPS_PROXY=${proxy_url}" "HTTP_PROXY=${proxy_url}" "https_proxy=${proxy_url}" "http_proxy=${proxy_url}" "NO_PROXY=${no_proxy}" "no_proxy=${no_proxy}"
+  # The SSM agent ships as a snap on Ubuntu; it reaches ssm/ssmmessages/ec2messages through the proxy.
+  - path: /etc/systemd/system/snap.amazon-ssm-agent.amazon-ssm-agent.service.d/10-shrincs-proxy.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Service]
+      Environment="HTTPS_PROXY=${proxy_url}" "HTTP_PROXY=${proxy_url}" "https_proxy=${proxy_url}" "http_proxy=${proxy_url}" "NO_PROXY=${no_proxy}" "no_proxy=${no_proxy}"
+  # install.sh changes this to root:shrincs 0640 once it has created the service user.
+  - path: /etc/shrincs/api.env
+    owner: root:root
+    permissions: "0640"
+    content: ${jsonencode(api_env)}
+  - path: /usr/local/sbin/shrincs-install-release
+    owner: root:root
+    permissions: "0755"
+    content: ${jsonencode(install_script)}
+runcmd:
+  - [systemctl, daemon-reload]
+  - [systemctl, daemon-reexec]
+  - [systemctl, restart, snap.amazon-ssm-agent.amazon-ssm-agent.service]
+  - [/usr/local/sbin/shrincs-install-release, ${jsonencode(release_version)}, ${jsonencode(release_sha256)}]

@@ -1,6 +1,7 @@
-# web-host: component A. CloudFront + ACM + S3 edge, and the API host (Hono + SQLite behind Caddy).
-# 03 §2.3 A, §2.3 G, §3.2 (web host row). REQ-1306, REQ-1321, REQ-1303. Threats T-02..T-07, T-28.
-# The host holds no AWS power and no GitHub write power (03 §2.1 principle 2).
+# web-host: component A. CloudFront + ACM + S3 edge, the private API host behind a CloudFront VPC origin,
+# and the site-deployer Lambda.
+# 03 §2.3 A, §2.3 G, §3.2 (web host row). REQ-1306, REQ-1321, REQ-1303. Threats T-02..T-07, T-25, T-28.
+# The host holds no AWS power and no GitHub write power (03 §2.1 principle 2). ADR 5001.
 
 terraform {
   required_providers {
@@ -11,16 +12,73 @@ terraform {
 data "aws_caller_identity" "current" {}
 
 locals {
-  buckets = {
-    site      = "${var.name_prefix}-site-${data.aws_caller_identity.current.account_id}"
-    artifacts = "${var.name_prefix}-artifacts-${data.aws_caller_identity.current.account_id}"
-    backups   = "${var.name_prefix}-backups-${data.aws_caller_identity.current.account_id}"
-  }
-  all_aliases = concat(flatten([for d in var.distributions : d.aliases]), [var.artifacts_domain])
-  # 03 §2.3 A: dynamic routes go to the API host.
-  api_paths = ["/api/*", "/auth/*", "/internal/*", "/findings/FND-*"]
+  account_id = data.aws_caller_identity.current.account_id
+  buckets    = var.bucket_names
+  canonical  = var.site_hostnames[0]
+  # 03 §2.3 A: dynamic routes go to the API host. /findings/FND-* is a fallback (origin group, below).
+  api_paths = ["/api/*", "/auth/*", "/internal/*", "/healthz"]
   # 03 §2.3 A: content security policy for the site.
   site_csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+  lambda_arn          = "arn:aws:lambda:${var.region}:${local.account_id}:function"
+  deployer_fn         = "${var.name_prefix}-site-deployer"
+  deployer_zip        = "${var.lambda_dist_dir}/site-deployer.zip"
+  broker_webhost_arn  = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_webhost_function_name}" : null
+  broker_deployer_arn = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_deployer_function_name}" : null
+
+  # NO_PROXY must contain IMDS and the S3 gateway endpoint names (infra/host/install.sh checks it).
+  no_proxy = join(",", ["169.254.169.254", "169.254.169.123", "localhost", "127.0.0.1", ".s3.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", "dynamodb.${var.region}.amazonaws.com"])
+
+  # The API host's own secrets (empty containers). The fourth key, INTERNAL_HMAC_KEY, is the shared
+  # internal-hmac secret from modules/github-app-broker.
+  host_secrets = {
+    github-client-secret = "Client secret of the shrincs-review-login GitHub App (identity only)."
+    address-hash-key     = "Keyed-hash key for sign-in source addresses (01 REQ-1318)."
+    bot-request-key      = "Key for bot-originated requests to the Task API."
+  }
+  secret_arns = {
+    GITHUB_CLIENT_SECRET = aws_secretsmanager_secret.host["github-client-secret"].arn
+    INTERNAL_HMAC_KEY    = var.internal_hmac_secret_arn
+    ADDRESS_HASH_KEY     = aws_secretsmanager_secret.host["address-hash-key"].arn
+    BOT_REQUEST_KEY      = aws_secretsmanager_secret.host["bot-request-key"].arn
+  }
+
+  # Exactly the /etc/shrincs/api.env contract of infra/host/README.md: non-secret KEY=VALUE lines only.
+  # The secret names themselves never appear as keys (install.sh refuses them); SECRET_ARNS carries ARNs.
+  api_env_map = {
+    API_PORT           = tostring(var.api_port)
+    SITE_ORIGIN        = "https://${local.canonical}"
+    API_BASE           = "https://${local.canonical}/api/v1"
+    CONTENT_REPO       = var.content_repo
+    PLATFORM_REPO      = var.platform_repo
+    AWS_REGION         = var.region
+    HTTPS_PROXY        = var.proxy_url
+    NO_PROXY           = local.no_proxy
+    BACKUP_BUCKET      = aws_s3_bucket.backups.bucket
+    SITE_BUCKET        = aws_s3_bucket.site.bucket
+    SECRET_ARNS        = join(",", [for k in ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] : "${k}=${local.secret_arns[k]}"])
+    DB_PATH            = "/var/lib/shrincs/api.sqlite"
+    GITHUB_CLIENT_ID   = var.github_login_client_id
+    JOB_QUOTA_PER_DAY  = tostring(var.job_quota_per_day)
+    SNAPSHOT_LOCK_DAYS = tostring(var.snapshot_lock_days)
+  }
+  api_env = join("", [for k in sort(keys(local.api_env_map)) : "${k}=${local.api_env_map[k]}\n"])
+
+  install_script = templatefile("${path.module}/install-release.sh.tftpl", {
+    region         = var.region
+    bucket         = aws_s3_bucket.artifacts.bucket
+    release_prefix = "releases/api-host/"
+  })
+
+  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
+    proxy_url       = var.proxy_url
+    no_proxy        = local.no_proxy
+    packages        = var.api_apt_packages
+    api_env         = local.api_env
+    install_script  = local.install_script
+    release_version = var.api_release_version
+    release_sha256  = var.api_release_sha256
+  })
 }
 
 # ---------------------------------------------------------------- S3 (site/ + data/, artifacts, backups)
@@ -30,6 +88,7 @@ resource "aws_s3_bucket" "site" {
   tags   = { "shrincs:role" = "web" }
 }
 
+# logs/ is public through the artifacts distribution; releases/ is private (API host role only).
 resource "aws_s3_bucket" "artifacts" {
   bucket = local.buckets.artifacts
   tags   = { "shrincs:role" = "artifacts" }
@@ -90,6 +149,13 @@ resource "aws_s3_bucket_versioning" "site" {
   }
 }
 
+resource "aws_s3_bucket_versioning" "artifacts" {
+  bucket = aws_s3_bucket.artifacts.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
 resource "aws_s3_bucket_versioning" "backups" {
   bucket = aws_s3_bucket.backups.id
   versioning_configuration {
@@ -124,6 +190,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
     }
     expiration {
       days = var.artifact_log_retention_days
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 7
     }
   }
 }
@@ -166,12 +235,14 @@ resource "aws_s3_bucket_policy" "backups" {
   })
 }
 
-# ---------------------------------------------------------------- ACM (DNS-01 validation, us-east-1)
+# ---------------------------------------------------------------- ACM (DNS validation in the existing zone, us-east-1)
+# Certificates come only from ACM (owner decision). The certificate covers exactly the active names.
 
 resource "aws_acm_certificate" "edge" {
-  domain_name               = var.apex_domain
-  subject_alternative_names = [for a in local.all_aliases : a if a != var.apex_domain]
+  domain_name               = local.canonical
+  subject_alternative_names = [for a in distinct(concat(var.site_aliases, [var.artifacts_hostname])) : a if a != local.canonical]
   validation_method         = "DNS"
+  key_algorithm             = "RSA_2048"
   lifecycle {
     create_before_destroy = true
   }
@@ -213,6 +284,27 @@ data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
   name = "Managed-AllViewerExceptHostHeader"
 }
 
+# Intake pages are server-rendered and 60s-cached (03 §2.3 A, "Intake pages").
+resource "aws_cloudfront_cache_policy" "findings" {
+  name        = "${var.name_prefix}-findings-60s"
+  min_ttl     = 0
+  default_ttl = 60
+  max_ttl     = 300
+  parameters_in_cache_key_and_forwarded_to_origin {
+    enable_accept_encoding_brotli = true
+    enable_accept_encoding_gzip   = true
+    cookies_config {
+      cookie_behavior = "none"
+    }
+    headers_config {
+      header_behavior = "none"
+    }
+    query_strings_config {
+      query_string_behavior = "none"
+    }
+  }
+}
+
 resource "aws_cloudfront_origin_access_control" "s3" {
   name                              = "${var.name_prefix}-s3"
   origin_access_control_origin_type = "s3"
@@ -231,7 +323,7 @@ resource "aws_cloudfront_response_headers_policy" "site" {
       override = true
     }
     strict_transport_security {
-      access_control_max_age_sec = 86400 # short max-age, no preload until stable (03 §2.3 G)
+      access_control_max_age_sec = var.hsts_max_age_seconds # short max-age, no preload until stable (03 §2.3 G)
       include_subdomains         = false
       preload                    = false
       override                   = true
@@ -241,7 +333,7 @@ resource "aws_cloudfront_response_headers_policy" "site" {
       override     = true
     }
     referrer_policy {
-      referrer_policy = "strict-origin-when-cross-origin" # UNVERIFIED: not in spec
+      referrer_policy = "strict-origin-when-cross-origin"
       override        = true
     }
   }
@@ -258,7 +350,7 @@ resource "aws_cloudfront_response_headers_policy" "artifacts" {
       override = true
     }
     strict_transport_security {
-      access_control_max_age_sec = 86400
+      access_control_max_age_sec = var.hsts_max_age_seconds
       include_subdomains         = false
       preload                    = false
       override                   = true
@@ -266,39 +358,52 @@ resource "aws_cloudfront_response_headers_policy" "artifacts" {
   }
 }
 
-# www -> apex redirect (03 §2.3 A).
-resource "aws_cloudfront_function" "www_redirect" {
-  name    = "${var.name_prefix}-www-redirect"
+# Viewer request: www -> apex redirect (only when the redirect hosts are active, i.e. launch) and
+# directory-style URIs -> index.html for the S3 origin (Astro `build.format = "directory"`).
+resource "aws_cloudfront_function" "viewer_request" {
+  name    = "${var.name_prefix}-viewer-request"
   runtime = "cloudfront-js-2.0"
   publish = true
-  code    = <<-EOT
-    function handler(event) {
-      var host = event.request.headers.host && event.request.headers.host.value;
-      if (host === "www.${var.apex_domain}") {
-        return { statusCode: 301, statusDescription: "Moved Permanently",
-                 headers: { location: { value: "https://${var.apex_domain}" + event.request.uri } } };
-      }
-      return event.request;
+  comment = "redirect hosts to the canonical name; map directory URIs to index.html"
+  code = templatefile("${path.module}/viewer-request.js.tftpl", {
+    canonical      = local.canonical
+    redirect_hosts = var.redirect_hostnames
+  })
+}
+
+# HTTP inside the VPC from CloudFront's VPC-origin ENIs to the API port. No public path to the host exists.
+resource "aws_cloudfront_vpc_origin" "api" {
+  vpc_origin_endpoint_config {
+    name                   = "${var.name_prefix}-api"
+    arn                    = aws_instance.api.arn
+    http_port              = var.api_port
+    https_port             = 443
+    origin_protocol_policy = "http-only"
+    origin_ssl_protocols {
+      items    = ["TLSv1.2"]
+      quantity = 1
     }
-  EOT
+  }
+  tags = { "shrincs:role" = "web" }
 }
 
 resource "aws_cloudfront_distribution" "site" {
-  for_each        = var.distributions
-  enabled         = true
-  is_ipv6_enabled = true
-  aliases         = each.value.aliases
-  price_class     = var.price_class
-  comment         = "${var.name_prefix} ${each.key}"
+  enabled             = true
+  is_ipv6_enabled     = true
+  aliases             = var.site_aliases
+  price_class         = var.price_class
+  default_root_object = "index.html"
+  comment             = "${var.name_prefix} site (${local.canonical})"
 
   origin {
     origin_id                = "site"
     domain_name              = aws_s3_bucket.site.bucket_regional_domain_name
-    origin_path              = each.value.site_origin_path
+    origin_path              = "/site"
     origin_access_control_id = aws_cloudfront_origin_access_control.s3.id
   }
 
-  # /data/* is a separate prefix so site deploys never clobber the 15-minute API exports.
+  # Routing contract: the default S3 origin serves site/ (including site/data/content*). The API host's
+  # 15-minute exports live at the bucket key prefix data/api/ (no origin path), so site deploys never clobber them.
   origin {
     origin_id                = "data"
     domain_name              = aws_s3_bucket.site.bucket_regional_domain_name
@@ -307,12 +412,25 @@ resource "aws_cloudfront_distribution" "site" {
 
   origin {
     origin_id   = "api"
-    domain_name = var.origin_hostname
-    custom_origin_config {
-      http_port              = 80
-      https_port             = 443
-      origin_protocol_policy = "https-only"
-      origin_ssl_protocols   = ["TLSv1.2"]
+    domain_name = aws_instance.api.private_dns
+    vpc_origin_config {
+      vpc_origin_id            = aws_cloudfront_vpc_origin.api.id
+      origin_keepalive_timeout = 5
+      origin_read_timeout      = 30
+    }
+  }
+
+  # /findings/FND-*: the static page when the finding is merged, else the API host's intake page.
+  origin_group {
+    origin_id = "findings"
+    failover_criteria {
+      status_codes = [403, 404]
+    }
+    member {
+      origin_id = "site"
+    }
+    member {
+      origin_id = "api"
     }
   }
 
@@ -326,12 +444,12 @@ resource "aws_cloudfront_distribution" "site" {
     compress                   = true
     function_association {
       event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.www_redirect.arn
+      function_arn = aws_cloudfront_function.viewer_request.arn
     }
   }
 
   ordered_cache_behavior {
-    path_pattern               = "/data/*"
+    path_pattern               = "/data/api/*"
     target_origin_id           = "data"
     viewer_protocol_policy     = "redirect-to-https"
     allowed_methods            = ["GET", "HEAD"]
@@ -339,6 +457,33 @@ resource "aws_cloudfront_distribution" "site" {
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
     compress                   = true
+  }
+
+  # The export manifest is rewritten every 15 minutes, so it gets the short (60 s) findings cache policy.
+  ordered_cache_behavior {
+    path_pattern               = "/data/api-manifest.json"
+    target_origin_id           = "data"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = aws_cloudfront_cache_policy.findings.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+    compress                   = true
+  }
+
+  ordered_cache_behavior {
+    path_pattern               = "/findings/FND-*"
+    target_origin_id           = "findings"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = aws_cloudfront_cache_policy.findings.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+    compress                   = true
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.viewer_request.arn
+    }
   }
 
   dynamic "ordered_cache_behavior" {
@@ -352,6 +497,7 @@ resource "aws_cloudfront_distribution" "site" {
       cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
       origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host.id
       response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+      compress                   = true
     }
   }
 
@@ -370,16 +516,19 @@ resource "aws_cloudfront_distribution" "site" {
   tags = { "shrincs:role" = "web" }
 }
 
+# Untrusted job logs, cookie-less. origin_path pins the distribution to the public logs/ prefix, so the
+# private releases/ prefix is never reachable through it (the bucket policy below says the same).
 resource "aws_cloudfront_distribution" "artifacts" {
   enabled         = true
   is_ipv6_enabled = true
-  aliases         = [var.artifacts_domain]
+  aliases         = [var.artifacts_hostname]
   price_class     = var.price_class
   comment         = "${var.name_prefix} artifacts (untrusted, cookie-less)"
 
   origin {
     origin_id                = "artifacts"
     domain_name              = aws_s3_bucket.artifacts.bucket_regional_domain_name
+    origin_path              = "/logs"
     origin_access_control_id = aws_cloudfront_origin_access_control.s3.id
   }
 
@@ -390,6 +539,7 @@ resource "aws_cloudfront_distribution" "artifacts" {
     cached_methods             = ["GET", "HEAD"]
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.artifacts.id
+    compress                   = true
   }
 
   restrictions {
@@ -411,14 +561,24 @@ resource "aws_s3_bucket_policy" "site" {
   bucket = aws_s3_bucket.site.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "CloudFrontOacRead"
-      Effect    = "Allow"
-      Principal = { Service = "cloudfront.amazonaws.com" }
-      Action    = "s3:GetObject"
-      Resource  = "${aws_s3_bucket.site.arn}/*"
-      Condition = { StringEquals = { "AWS:SourceArn" = [for d in aws_cloudfront_distribution.site : d.arn] } }
-    }]
+    Statement = [
+      {
+        Sid       = "TlsOnly"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [aws_s3_bucket.site.arn, "${aws_s3_bucket.site.arn}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "CloudFrontOacRead"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/api/*", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
+        Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.site.arn } }
+      }
+    ]
   })
 }
 
@@ -426,66 +586,104 @@ resource "aws_s3_bucket_policy" "artifacts" {
   bucket = aws_s3_bucket.artifacts.id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "CloudFrontOacRead"
-      Effect    = "Allow"
-      Principal = { Service = "cloudfront.amazonaws.com" }
-      Action    = "s3:GetObject"
-      Resource  = "${aws_s3_bucket.artifacts.arn}/*"
-      Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.artifacts.arn } }
-    }]
+    Statement = [
+      {
+        Sid       = "TlsOnly"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "CloudFrontOacReadPublicLogsOnly"
+        Effect    = "Allow"
+        Principal = { Service = "cloudfront.amazonaws.com" }
+        Action    = "s3:GetObject"
+        Resource  = "${aws_s3_bucket.artifacts.arn}/logs/*"
+        Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.artifacts.arn } }
+      }
+    ]
   })
 }
 
-# ---------------------------------------------------------------- API host
+# ---------------------------------------------------------------- API host secrets (empty containers)
+
+resource "aws_secretsmanager_secret" "host" {
+  for_each                = local.host_secrets
+  name                    = "${var.name_prefix}/api-host/${each.key}"
+  description             = "${each.value} Readable by the API host role only. Value set from the admin box."
+  recovery_window_in_days = 7
+  tags                    = { "shrincs:role" = "web" }
+}
+
+# ---------------------------------------------------------------- API host (private subnet, no public IP)
 
 data "aws_ec2_managed_prefix_list" "cloudfront_origin" {
   name = "com.amazonaws.global.cloudfront.origin-facing"
 }
 
-resource "aws_security_group" "web" {
-  name        = "${var.name_prefix}-web"
-  description = "API host: 443 only from CloudFront origin-facing prefix list; no port 22"
+data "aws_ec2_managed_prefix_list" "s3" {
+  name = "com.amazonaws.${var.region}.s3"
+}
+
+resource "aws_security_group" "api" {
+  name        = "${var.name_prefix}-api-host"
+  description = "API host: API port from CloudFront VPC origins only; no port 22; egress to proxy, S3 endpoint and resolver"
   vpc_id      = var.vpc_id
   tags        = { "shrincs:role" = "web" }
 }
 
-resource "aws_vpc_security_group_ingress_rule" "web_https_from_cloudfront" {
-  security_group_id = aws_security_group.web.id
+resource "aws_vpc_security_group_ingress_rule" "api_from_cloudfront" {
+  security_group_id = aws_security_group.api.id
   ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
+  from_port         = var.api_port
+  to_port           = var.api_port
   prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin.id
-  description       = "CloudFront origin-facing only"
+  description       = "CloudFront origin-facing prefix list"
 }
 
-resource "aws_vpc_security_group_egress_rule" "web_https" {
-  security_group_id = aws_security_group.web.id
+# AWS creates the CloudFront-VPCOrigins-Service-SG in this VPC when the VPC origin is created. Set its ID
+# after the first apply to allow the VPC-origin ENIs by security group as well.
+resource "aws_vpc_security_group_ingress_rule" "api_from_vpc_origin_sg" {
+  count                        = var.vpc_origin_service_sg_id == "" ? 0 : 1
+  security_group_id            = aws_security_group.api.id
+  ip_protocol                  = "tcp"
+  from_port                    = var.api_port
+  to_port                      = var.api_port
+  referenced_security_group_id = var.vpc_origin_service_sg_id
+  description                  = "CloudFront-VPCOrigins-Service-SG"
+}
+
+resource "aws_vpc_security_group_egress_rule" "api_to_proxy" {
+  security_group_id = aws_security_group.api.id
+  ip_protocol       = "tcp"
+  from_port         = var.proxy_port
+  to_port           = var.proxy_port
+  cidr_ipv4         = var.proxy_cidr
+  description       = "egress proxy (allow-listed hosts only)"
+}
+
+resource "aws_vpc_security_group_egress_rule" "api_to_s3" {
+  security_group_id = aws_security_group.api.id
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
-  cidr_ipv4         = "0.0.0.0/0"
-  description       = "GitHub OAuth and GraphQL, ACME, SSM, S3"
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.s3.id
+  description       = "S3 gateway endpoint (release artifact, backups, data export)"
 }
 
-resource "aws_vpc_security_group_egress_rule" "web_dns_udp" {
-  security_group_id = aws_security_group.web.id
-  ip_protocol       = "udp"
+resource "aws_vpc_security_group_egress_rule" "api_dns" {
+  for_each          = toset(["udp", "tcp"])
+  security_group_id = aws_security_group.api.id
+  ip_protocol       = each.value
   from_port         = 53
   to_port           = 53
   cidr_ipv4         = var.vpc_resolver_cidr
 }
 
-resource "aws_vpc_security_group_egress_rule" "web_dns_tcp" {
-  security_group_id = aws_security_group.web.id
-  ip_protocol       = "tcp"
-  from_port         = 53
-  to_port           = 53
-  cidr_ipv4         = var.vpc_resolver_cidr
-}
-
-resource "aws_cloudwatch_log_group" "web" {
-  name              = "/${var.name_prefix}/web"
+resource "aws_cloudwatch_log_group" "api" {
+  name              = "/${var.name_prefix}/api-host"
   retention_in_days = var.log_retention_days
   tags              = { "shrincs:role" = "web" }
 }
@@ -500,63 +698,94 @@ data "aws_iam_policy_document" "ec2_assume" {
   }
 }
 
-resource "aws_iam_role" "web" {
-  name               = "${var.name_prefix}-web"
+resource "aws_iam_role" "api" {
+  name               = "${var.name_prefix}-api-host"
   assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
   tags               = { "shrincs:role" = "web" }
 }
 
-resource "aws_iam_role_policy_attachment" "web_ssm" {
-  role       = aws_iam_role.web.name
+resource "aws_iam_role_policy_attachment" "api_ssm" {
+  role       = aws_iam_role.api.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
-data "aws_iam_policy_document" "web" {
+data "aws_iam_policy_document" "api" {
   statement {
     sid       = "Logs"
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.web.arn}:*"]
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
+    resources = ["${aws_cloudwatch_log_group.api.arn}:*"]
   }
   statement {
-    sid     = "BackupsPutOnly"
-    actions = ["s3:PutObject", "s3:PutObjectRetention"]
-    resources = [
-      "${aws_s3_bucket.backups.arn}/backups/web-wal/*",
-      "${aws_s3_bucket.backups.arn}/backups/web-snapshots/*",
-    ]
+    sid       = "ReadOwnRelease"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.artifacts.arn}/releases/api-host/*"]
   }
+  # Litestream (infra/host/README.md): read, write and delete its own WAL generations.
+  statement {
+    sid       = "LitestreamWal"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.backups.arn}/backups/web-wal/*"]
+  }
+  # Snapshots: write-once with a Governance lock (bucket policy); readable for the restore test. No delete.
+  statement {
+    sid       = "SnapshotsWrite"
+    actions   = ["s3:PutObject", "s3:PutObjectRetention"]
+    resources = ["${aws_s3_bucket.backups.arn}/backups/web-snapshots/*"]
+  }
+  statement {
+    sid       = "SnapshotsRestoreRead"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.backups.arn}/backups/web-snapshots/*"]
+  }
+  statement {
+    sid       = "BackupsList"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.backups.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["backups/web-wal/", "backups/web-wal/*", "backups/web-snapshots/", "backups/web-snapshots/*"]
+    }
+  }
+  # 15-minute export: immutable data/api/<kind>-<sha256>.json, then data/api-manifest.json last.
   statement {
     sid       = "ApiDataExport"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.site.arn}/data/api/*"]
+    resources = ["${aws_s3_bucket.site.arn}/data/api/*", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
+  }
+  statement {
+    sid       = "OwnSecrets"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = concat([for s in aws_secretsmanager_secret.host : s.arn], [var.internal_hmac_secret_arn])
   }
   dynamic "statement" {
-    for_each = var.prelaunch ? [1] : []
+    for_each = var.enable_prelaunch_brokers ? [1] : []
     content {
       sid       = "PrelaunchBrokerWebhost"
       actions   = ["lambda:InvokeFunction"]
-      resources = [var.broker_webhost_arn]
+      resources = [local.broker_webhost_arn]
     }
   }
 }
 
-resource "aws_iam_role_policy" "web" {
-  name   = "web-host"
-  role   = aws_iam_role.web.id
-  policy = data.aws_iam_policy_document.web.json
+resource "aws_iam_role_policy" "api" {
+  name   = "api-host"
+  role   = aws_iam_role.api.id
+  policy = data.aws_iam_policy_document.api.json
 }
 
-resource "aws_iam_instance_profile" "web" {
-  name = "${var.name_prefix}-web"
-  role = aws_iam_role.web.name
+resource "aws_iam_instance_profile" "api" {
+  name = "${var.name_prefix}-api-host"
+  role = aws_iam_role.api.name
 }
 
-resource "aws_instance" "web" {
-  ami                    = var.ami_id
-  instance_type          = var.instance_type
-  subnet_id              = var.subnet_id
-  vpc_security_group_ids = [aws_security_group.web.id]
-  iam_instance_profile   = aws_iam_instance_profile.web.name
+resource "aws_instance" "api" {
+  ami                         = var.ami_id
+  instance_type               = var.instance_type
+  subnet_id                   = var.subnet_id
+  associate_public_ip_address = false
+  vpc_security_group_ids      = [aws_security_group.api.id]
+  iam_instance_profile        = aws_iam_instance_profile.api.name
   # No key pair: admin access is SSM Session Manager only (03 §2.3 A).
 
   credit_specification {
@@ -570,31 +799,30 @@ resource "aws_instance" "web" {
   }
 
   root_block_device {
-    volume_type = "gp3"
-    volume_size = var.root_volume_gib
-    encrypted   = true
+    volume_type           = "gp3"
+    volume_size           = var.root_volume_gib
+    encrypted             = true
+    delete_on_termination = true
   }
 
-  tags        = { Name = "${var.name_prefix}-web", "shrincs:role" = "web", "shrincs:backup" = "daily" }
+  user_data = local.user_data
+
+  tags        = { Name = "${var.name_prefix}-api-host", "shrincs:role" = "web", "shrincs:backup" = "daily" }
   volume_tags = { "shrincs:role" = "web", "shrincs:backup" = "daily" }
 
+  # Boot configuration runs once. Upgrades use `shrincs-install-release` over SSM Run Command, and a config
+  # change (hostnames at launch) is applied with `tofu apply -replace=...aws_instance.api` (infra/README.md).
   lifecycle {
-    ignore_changes = [ami]
+    ignore_changes = [ami, user_data]
   }
-}
-
-resource "aws_eip" "web" {
-  domain   = "vpc"
-  instance = aws_instance.web.id
-  tags     = { Name = "${var.name_prefix}-web", "shrincs:role" = "web" }
 }
 
 # Auto-recover on system status-check failure (03 §2.3 G).
-resource "aws_cloudwatch_metric_alarm" "web_recover" {
-  alarm_name          = "${var.name_prefix}-web-auto-recover"
+resource "aws_cloudwatch_metric_alarm" "api_recover" {
+  alarm_name          = "${var.name_prefix}-api-host-auto-recover"
   namespace           = "AWS/EC2"
   metric_name         = "StatusCheckFailed_System"
-  dimensions          = { InstanceId = aws_instance.web.id }
+  dimensions          = { InstanceId = aws_instance.api.id }
   statistic           = "Maximum"
   period              = 60
   evaluation_periods  = 2
@@ -625,8 +853,8 @@ resource "aws_iam_role_policy_attachment" "dlm" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole"
 }
 
-resource "aws_dlm_lifecycle_policy" "web" {
-  description        = "${var.name_prefix} web host daily snapshots"
+resource "aws_dlm_lifecycle_policy" "api" {
+  description        = "${var.name_prefix} API host daily snapshots"
   execution_role_arn = aws_iam_role.dlm.arn
   state              = "ENABLED"
   policy_details {
@@ -637,7 +865,7 @@ resource "aws_dlm_lifecycle_policy" "web" {
       create_rule {
         interval      = 24
         interval_unit = "HOURS"
-        times         = ["04:00"] # UNVERIFIED: time of day not in spec
+        times         = [var.snapshot_time_utc]
       }
       retain_rule {
         count = var.ebs_snapshot_keep
@@ -645,4 +873,123 @@ resource "aws_dlm_lifecycle_policy" "web" {
       copy_tags = true
     }
   }
+}
+
+# ---------------------------------------------------------------- site-deployer (03 §2.3 A "Static site build & publish")
+# Verifies the GitHub artifact attestation of the `site-current` release, then syncs the S3 site/ prefix and
+# invalidates CloudFront. Its role can do nothing else. Pre-launch it reads the private repo via broker-deployer.
+
+data "aws_iam_policy_document" "lambda_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "deployer" {
+  name               = local.deployer_fn
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+  tags               = { "shrincs:role" = "site-deployer" }
+}
+
+resource "aws_cloudwatch_log_group" "deployer" {
+  name              = "/aws/lambda/${local.deployer_fn}"
+  retention_in_days = var.lambda_log_retention_days
+}
+
+data "aws_iam_policy_document" "deployer" {
+  statement {
+    sid       = "SitePrefixOnly"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.site.arn}/site/*"]
+  }
+  statement {
+    sid       = "ListSitePrefixOnly"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.site.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["site/", "site/*"]
+    }
+  }
+  statement {
+    sid       = "InvalidateSiteDistribution"
+    actions   = ["cloudfront:CreateInvalidation"]
+    resources = [aws_cloudfront_distribution.site.arn]
+  }
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.deployer.arn}:*"]
+  }
+  dynamic "statement" {
+    for_each = var.enable_prelaunch_brokers ? [1] : []
+    content {
+      sid       = "PrelaunchBrokerDeployer"
+      actions   = ["lambda:InvokeFunction"]
+      resources = [local.broker_deployer_arn]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "deployer" {
+  name   = "site-deployer"
+  role   = aws_iam_role.deployer.id
+  policy = data.aws_iam_policy_document.deployer.json
+}
+
+resource "aws_lambda_function" "deployer" {
+  function_name                  = local.deployer_fn
+  role                           = aws_iam_role.deployer.arn
+  filename                       = local.deployer_zip
+  source_code_hash               = fileexists(local.deployer_zip) ? filebase64sha256(local.deployer_zip) : null
+  handler                        = "index.handler"
+  runtime                        = "nodejs22.x"
+  architectures                  = ["arm64"]
+  memory_size                    = 1024
+  timeout                        = 300
+  reserved_concurrent_executions = 1
+
+  environment {
+    variables = {
+      CONTENT_REPO  = var.content_repo
+      PLATFORM_REPO = var.platform_repo
+      TASK_API_BASE = "https://${local.canonical}"
+      # Required by infra/lambdas/site-deployer/main.ts. Without the pre-launch brokers this names a
+      # function that does not exist (the repo is public by then; see ADR 5004).
+      BROKER_FUNCTION_NAME        = var.broker_deployer_function_name
+      SITE_BUCKET                 = aws_s3_bucket.site.bucket
+      SITE_PREFIX                 = "site/"
+      DISTRIBUTION_ID             = aws_cloudfront_distribution.site.id
+      RELEASE_TAG                 = var.site_release_tag
+      WORKFLOW_PATH               = var.site_workflow_path
+      ATTESTATION_SIGNER_WORKFLOW = var.attestation_signer_workflow
+      ATTESTATION_REF             = "refs/heads/main"
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.deployer]
+  tags       = { "shrincs:role" = "site-deployer" }
+}
+
+resource "aws_cloudwatch_event_rule" "deployer" {
+  name                = local.deployer_fn
+  schedule_expression = var.deployer_schedule
+}
+
+resource "aws_cloudwatch_event_target" "deployer" {
+  rule = aws_cloudwatch_event_rule.deployer.name
+  arn  = aws_lambda_function.deployer.arn
+}
+
+resource "aws_lambda_permission" "deployer_schedule" {
+  statement_id  = "events-schedule"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.deployer.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.deployer.arn
 }

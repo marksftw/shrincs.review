@@ -17,7 +17,14 @@ variable "webhook_function_name" {
 }
 
 variable "orchestrator_function_name" {
-  type = string
+  description = "null when the orchestrator is not deployed."
+  type        = string
+  default     = null
+}
+
+variable "runner_alarms_enabled" {
+  type    = bool
+  default = false
 }
 
 variable "sqs_queue_names" {
@@ -41,7 +48,7 @@ variable "max_running_vms" {
 variable "max_vm_age_minutes" {
   description = "Longest job timeout (90 min) plus margin."
   type        = number
-  default     = 105 # UNVERIFIED: margin not in spec
+  default     = 105
 }
 
 variable "max_orchestrator_passes_per_day" {
@@ -51,17 +58,17 @@ variable "max_orchestrator_passes_per_day" {
 
 variable "sqs_max_age_seconds" {
   type    = number
-  default = 900 # UNVERIFIED
+  default = 900
 }
 
 variable "logs_ingested_bytes_per_day" {
   type    = number
-  default = 5368709120 # 5 GiB/day. UNVERIFIED: threshold not in spec
+  default = 5368709120 # 5 GiB/day
 }
 
 variable "artifacts_bytes_downloaded_per_day" {
   type    = number
-  default = 53687091200 # 50 GiB/day. UNVERIFIED: threshold not in spec
+  default = 53687091200 # 50 GiB/day
 }
 
 variable "llm_monthly_cap_usd" {

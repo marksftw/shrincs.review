@@ -71,7 +71,6 @@ resource "github_repository_ruleset" "main" {
       }
     }
 
-    # UNVERIFIED: merge_queue block availability and field names in the pinned github provider.
     merge_queue {
       merge_method                      = "SQUASH"
       grouping_strategy                 = "ALLGREEN"

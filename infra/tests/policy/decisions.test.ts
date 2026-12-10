@@ -1,0 +1,358 @@
+// Owner decisions (session 2) encoded as static checks over the HCL. ADRs 5001-5004.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { INFRA, read, rel, resources, stripComments, tfFiles, walk } from "./hcl.ts";
+
+const tf = tfFiles().map((p) => ({ path: rel(p), text: read(p), code: stripComments(read(p)) }));
+const code = (path: string): string => {
+  const f = tf.find((t) => t.path === path);
+  if (!f) throw new Error(`missing ${path}`);
+  return f.code;
+};
+const block = (path: string, type: string, name: string): string => {
+  const b = resources(code(path), type).find((r) => r.name === name);
+  if (!b) throw new Error(`missing ${type}.${name} in ${path}`);
+  return b.body;
+};
+const variableDefault = (path: string, name: string): string | undefined => {
+  const m = new RegExp(`variable\\s+"${name}"\\s*\\{[\\s\\S]*?\\n\\s*default\\s*=\\s*([^\\n]+)`).exec(code(path));
+  return m?.[1]?.trim();
+};
+const lines = (path: string): string[] =>
+  read(join(INFRA, path))
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+
+describe("certificates only from ACM (owner decision)", () => {
+  it("no ACME / Let's Encrypt / Caddy-ACME string anywhere in infra", () => {
+    const files = walk().filter((p) => !rel(p).startsWith("tests/policy/") && !/\.(zip|lock\.hcl)$/.test(p));
+    expect(files.length).toBeGreaterThan(20);
+    for (const p of files) expect(read(p), rel(p)).not.toMatch(/acme|letsencrypt|let'?s ?encrypt/i);
+  });
+
+  it("CAA allows only amazon.com (plus issuewild \";\" and iodef)", () => {
+    const dns = code("modules/dns/main.tf");
+    const issues = [...dns.matchAll(/0 (issue|issuewild) \\"([^\\]*)\\"/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(issues.sort()).toEqual(["issue amazon.com", "issuewild ;"]);
+    expect(dns).toMatch(/0 iodef \\"mailto:\$\{var\.caa_iodef_email\}\\"/);
+  });
+
+  it("the edge certificate is ACM with DNS validation and create_before_destroy", () => {
+    const cert = block("modules/web-host/main.tf", "aws_acm_certificate", "edge");
+    expect(cert).toMatch(/validation_method\s*=\s*"DNS"/);
+    expect(cert).toMatch(/create_before_destroy\s*=\s*true/);
+  });
+});
+
+describe("API host: private, no public ingress, reached only through a CloudFront VPC origin", () => {
+  const web = "modules/web-host/main.tf";
+
+  it("no ingress rule anywhere opens 0.0.0.0/0 or ::/0", () => {
+    for (const f of tf) {
+      for (const b of resources(f.code, "aws_vpc_security_group_ingress_rule|aws_security_group_rule")) {
+        expect(b.body, `${f.path} ${b.name}`).not.toMatch(/0\.0\.0\.0\/0|::\/0/);
+      }
+      for (const b of resources(f.code, "aws_security_group")) expect(b.body, `${f.path} ${b.name}`).not.toMatch(/\bingress\s*\{/);
+    }
+  });
+
+  it("no SSH: no port 22 ingress and no key pair on any instance or template", () => {
+    for (const f of tf) {
+      for (const b of resources(f.code, "aws_vpc_security_group_ingress_rule")) expect(b.body).not.toMatch(/from_port\s*=\s*22\b/);
+      for (const b of resources(f.code, "aws_instance|aws_launch_template")) expect(b.body, `${f.path} ${b.name}`).not.toMatch(/key_name/);
+    }
+  });
+
+  it("API SG ingress is only the API port from CloudFront (prefix list or VPC-origin service SG)", () => {
+    const rules = resources(code(web), "aws_vpc_security_group_ingress_rule");
+    expect(rules.map((r) => r.name).sort()).toEqual(["api_from_cloudfront", "api_from_vpc_origin_sg"]);
+    for (const r of rules) {
+      expect(r.body).toMatch(/from_port\s*=\s*var\.api_port/);
+      expect(r.body).toMatch(/prefix_list_id\s*=\s*data\.aws_ec2_managed_prefix_list\.cloudfront_origin\.id|referenced_security_group_id\s*=\s*var\.vpc_origin_service_sg_id/);
+    }
+    expect(code(web)).toMatch(/com\.amazonaws\.global\.cloudfront\.origin-facing/);
+  });
+
+  it("API host egress: proxy, S3 endpoint and resolver only", () => {
+    for (const r of resources(code(web), "aws_vpc_security_group_egress_rule")) expect(r.body, r.name).not.toMatch(/0\.0\.0\.0\/0/);
+  });
+
+  it("instance: t4g.medium, standard credits, 64 GiB encrypted gp3, IMDSv2 hop 1, no public IP", () => {
+    const i = block(web, "aws_instance", "api");
+    expect(variableDefault("modules/web-host/variables.tf", "instance_type")).toBe('"t4g.medium"');
+    expect(variableDefault("modules/web-host/variables.tf", "root_volume_gib")).toBe("64");
+    expect(i).toMatch(/cpu_credits\s*=\s*"standard"/);
+    expect(i).toMatch(/volume_type\s*=\s*"gp3"/);
+    expect(i).toMatch(/encrypted\s*=\s*true/);
+    expect(i).toMatch(/associate_public_ip_address\s*=\s*false/);
+    expect(i).toMatch(/subnet_id\s*=\s*var\.subnet_id/);
+    expect(code("envs/prod/main.tf")).toMatch(/subnet_id\s*=\s*module\.network\.api_subnet_id/);
+  });
+
+  it("CloudFront reaches it with aws_cloudfront_vpc_origin over HTTP on the API port", () => {
+    const vo = block(web, "aws_cloudfront_vpc_origin", "api");
+    expect(vo).toMatch(/origin_protocol_policy\s*=\s*"http-only"/);
+    expect(vo).toMatch(/http_port\s*=\s*var\.api_port/);
+    expect(variableDefault("modules/web-host/variables.tf", "api_port")).toBe("8080");
+    const site = block(web, "aws_cloudfront_distribution", "site");
+    expect(site).toMatch(/vpc_origin_config\s*\{\s*vpc_origin_id\s*=\s*aws_cloudfront_vpc_origin\.api\.id/);
+    for (const p of ["/api/*", "/auth/*", "/internal/*", "/healthz"]) expect(code(web)).toContain(`"${p}"`);
+    expect(site).toMatch(/path_pattern\s*=\s*"\/findings\/FND-\*"[\s\S]*?target_origin_id\s*=\s*"findings"/);
+    expect(site).toMatch(/path_pattern\s*=\s*"\/data\/api\/\*"/);
+    expect(site).toMatch(/origin_path\s*=\s*"\/site"/);
+  });
+
+  it("no EIP and no public subnet placement for the API host; the private API route table has no default route", () => {
+    expect(code(web)).not.toMatch(/resource\s+"aws_eip"/);
+    const net = code("modules/network/main.tf");
+    for (const r of resources(net, "aws_route")) expect(r.body).not.toMatch(/aws_route_table\.(api|orchestrator|runners)/);
+    for (const name of ["api", "orchestrator"]) expect(block("modules/network/main.tf", "aws_route_table", name)).not.toMatch(/\broute\s*\{/);
+    expect(net).not.toMatch(/aws_nat_gateway/);
+    expect(block("modules/network/main.tf", "aws_vpc_endpoint", "main_s3")).toMatch(/Gateway/);
+    expect(block("modules/network/main.tf", "aws_vpc_endpoint", "main_dynamodb")).toMatch(/Gateway/);
+  });
+
+  it("artifacts distribution serves only the public logs/ prefix, never releases/", () => {
+    const a = block(web, "aws_cloudfront_distribution", "artifacts");
+    expect(a).toMatch(/origin_path\s*=\s*"\/logs"/);
+    expect(block(web, "aws_s3_bucket_policy", "artifacts")).toMatch(/\/logs\/\*/);
+    expect(block(web, "aws_s3_bucket_policy", "artifacts")).not.toMatch(/releases/);
+  });
+
+  it("boots stock Ubuntu 24.04 arm64 from Canonical with a sha256-verified release", () => {
+    const root = code("envs/prod/main.tf");
+    expect(root).toMatch(/owners\s*=\s*\["099720109477"\]/);
+    expect(root).toMatch(/ubuntu-noble-24\.04-arm64-server-/);
+    const script = read(join(INFRA, "modules/web-host/install-release.sh.tftpl"));
+    expect(script).toMatch(/sha256sum -c/);
+    // infra/host/README.md: extract, then run the release's own host/install.sh (it installs itself).
+    expect(script).toMatch(/tar -xzf "\$TMP\/release\.tar\.gz" -C "\$TMP"/);
+    expect(script).toMatch(/"\$TMP\/api-host-\$VERSION\/host\/install\.sh"/);
+    const ci = read(join(INFRA, "modules/web-host/cloud-init.yaml.tftpl"));
+    expect(ci).toMatch(/\/etc\/shrincs\/api\.env/);
+    expect(ci).toMatch(/proxy:/);
+  });
+
+  it("api.env is exactly the infra/host/README.md contract, with no secret values", () => {
+    const m = /api_env_map\s*=\s*\{([\s\S]*?)\n\s{2}\}/.exec(code(web));
+    expect(m).not.toBeNull();
+    const keys = (m?.[1] ?? "").split("\n").filter((x) => x.includes("=")).map((l) => l.split("=")[0]?.trim() ?? "");
+    const REQUIRED = ["API_PORT", "SITE_ORIGIN", "CONTENT_REPO", "PLATFORM_REPO", "AWS_REGION", "HTTPS_PROXY", "NO_PROXY", "BACKUP_BUCKET", "SITE_BUCKET", "SECRET_ARNS", "DB_PATH", "GITHUB_CLIENT_ID"];
+    const OPTIONAL = ["API_BASE", "CONTENT_ROOT", "PROTOCOL_VERSION", "MINISIGN_PUBKEY", "JOB_QUOTA_PER_DAY", "SNAPSHOT_LOCK_DAYS"];
+    for (const k of REQUIRED) expect(keys, k).toContain(k);
+    for (const k of keys) expect([...REQUIRED, ...OPTIONAL], k).toContain(k);
+    // The secret names are never keys (install.sh refuses them); SECRET_ARNS names all four.
+    for (const k of ["INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY", "GITHUB_CLIENT_SECRET"]) {
+      expect(keys).not.toContain(k);
+      expect(code(web)).toMatch(new RegExp(`\\n\\s+${k}\\s+= (aws_secretsmanager_secret\\.host\\[|var\\.internal_hmac_secret_arn)`));
+    }
+    expect(code(web)).toMatch(/INTERNAL_HMAC_KEY\s+= var\.internal_hmac_secret_arn/);
+    const noProxy = /\n\s+no_proxy = join\(",", \[([^\]]*)\]/.exec(code(web))?.[1] ?? "";
+    for (const n of ['"169.254.169.254"', '".s3.${var.region}.amazonaws.com"', '"s3.${var.region}.amazonaws.com"', '"localhost"', '"127.0.0.1"']) expect(noProxy).toContain(n);
+  });
+
+  it("host role: Litestream WAL, locked snapshots, and the data/api export plus its manifest", () => {
+    const p = /data "aws_iam_policy_document" "api" \{([\s\S]*?)\n\}/.exec(code(web))?.[1] ?? "";
+    expect(p).toMatch(/"s3:GetObject", "s3:PutObject", "s3:DeleteObject"\]\s*\n\s*resources\s*=\s*\["\$\{aws_s3_bucket\.backups\.arn\}\/backups\/web-wal\/\*"\]/);
+    expect(p).toMatch(/"s3:PutObject", "s3:PutObjectRetention"\]\s*\n\s*resources\s*=\s*\["\$\{aws_s3_bucket\.backups\.arn\}\/backups\/web-snapshots\/\*"\]/);
+    expect(p).toContain("${aws_s3_bucket.site.arn}/data/api-manifest.json");
+    expect(p).not.toMatch(/web-snapshots\/\*"\][^}]*DeleteObject/);
+  });
+});
+
+describe("egress proxy allow-lists (03 §2.3 C; ADR 5002)", () => {
+  it("orchestrator gets exactly the 03 §2.3 C list", () => {
+    expect(lines("modules/egress-proxy/allowlist-orchestrator.txt").sort()).toEqual(
+      [
+        "api.github.com",
+        "api.openai.com",
+        "api.anthropic.com",
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "secretsmanager.us-east-1.amazonaws.com",
+        "lambda.us-east-1.amazonaws.com",
+        "logs.us-east-1.amazonaws.com",
+        "shrincs.review",
+        "staging.shrincs.review",
+      ].sort(),
+    );
+  });
+  it("API host gets only GitHub, its AWS endpoints and the apt archive", () => {
+    expect(lines("modules/egress-proxy/allowlist-api.txt").sort()).toEqual(
+      [
+        "api.github.com",
+        "github.com",
+        "secretsmanager.us-east-1.amazonaws.com",
+        "ssm.us-east-1.amazonaws.com",
+        "ssmmessages.us-east-1.amazonaws.com",
+        "ec2messages.us-east-1.amazonaws.com",
+        "logs.us-east-1.amazonaws.com",
+      ].sort(),
+    );
+    expect(variableDefault("modules/egress-proxy/variables.tf", "apt_domains")).toBe('["ports.ubuntu.com"]');
+  });
+  it("never allows user-content hosts", () => {
+    for (const f of ["allowlist-orchestrator.txt", "allowlist-api.txt"]) {
+      for (const h of lines(`modules/egress-proxy/${f}`)) expect(h).not.toMatch(/raw\.githubusercontent\.com|gist\.github\.com|^\./);
+    }
+  });
+  it("proxy is t4g.nano with standard credits", () => {
+    expect(variableDefault("modules/egress-proxy/variables.tf", "instance_type")).toBe('"t4g.nano"');
+    expect(block("modules/egress-proxy/main.tf", "aws_instance", "proxy")).toMatch(/cpu_credits\s*=\s*"standard"/);
+  });
+});
+
+describe("DNS: nothing at the apex or www unless launch (ADR 5003)", () => {
+  const dns = "modules/dns/main.tf";
+  it("the zone is a data source, never managed", () => {
+    for (const f of tf) expect(f.code, f.path).not.toMatch(/resource\s+"aws_route53_zone"/);
+    expect(code("envs/prod/main.tf")).toMatch(/data\s+"aws_route53_zone"/);
+  });
+  it("apex alias, www, DMARC and null MX exist only with launch", () => {
+    expect(code(dns)).toMatch(/var\.launch \? \{ \(var\.apex_domain\) = var\.site_distribution_domain \} : \{\}/);
+    for (const n of ["www", "dmarc", "null_mx"]) expect(block(dns, "aws_route53_record", n)).toMatch(/count\s*=\s*var\.launch \? 1 : 0/);
+    expect(code(dns)).toMatch(/caa_names\s*=\s*concat\([^)]*var\.launch \? \[var\.apex_domain\] : \[\]\)/);
+    expect(code(dns)).toMatch(/site_names\s*=\s*\[for h in var\.site_hostnames : h if h != var\.apex_domain && h != local\.www\]/);
+  });
+  it("launch and hostnames are variables with the staging defaults", () => {
+    const v = "envs/prod/variables.tf";
+    expect(variableDefault(v, "launch")).toBe("false");
+    expect(variableDefault(v, "site_hostnames")).toBe('["staging.shrincs.review"]');
+    expect(variableDefault(v, "artifacts_hostname")).toBe('"artifacts.shrincs.review"');
+    expect(code("envs/prod/main.tf")).toMatch(/var\.launch \? \[local\.apex, local\.www\] : \[\]/);
+  });
+  it("tfvars examples show both hostname sets", () => {
+    const s = read(join(INFRA, "envs/prod/staging.tfvars.example"));
+    const l = read(join(INFRA, "envs/prod/launch.tfvars.example"));
+    expect(s).toMatch(/launch\s*=\s*false/);
+    expect(l).toMatch(/launch\s*=\s*true/);
+    expect(l).toMatch(/"shrincs\.review"/);
+  });
+});
+
+describe("feature switches default off (first deploy omits them)", () => {
+  const v = "envs/prod/variables.tf";
+  for (const n of ["enable_runner_fleet", "enable_orchestrator", "enable_github"]) {
+    it(`${n} defaults to false`, () => expect(variableDefault(v, n)).toBe("false"));
+  }
+  it("optional modules use count", () => {
+    const m = code("envs/prod/main.tf");
+    expect(m).toMatch(/module\s+"runner_fleet"\s*\{\s*count\s*=\s*var\.enable_runner_fleet \? 1 : 0/);
+    expect(m).toMatch(/module\s+"orchestrator"\s*\{\s*count\s*=\s*var\.enable_orchestrator \? 1 : 0/);
+    expect(m).toMatch(/module\s+"github"\s*\{\s*count\s*=\s*var\.enable_github \? 1 : 0/);
+  });
+});
+
+describe("GuardDuty and Access Analyzer live in bootstrap", () => {
+  it("only bootstrap declares them", () => {
+    for (const f of tf) {
+      const has = /resource\s+"aws_(guardduty_detector|accessanalyzer_analyzer)"/.test(f.code);
+      expect(has, f.path).toBe(f.path === "bootstrap/main.tf");
+    }
+  });
+});
+
+describe("Lambdas (shared contract)", () => {
+  const NAMES = ["webhook-ingest", "hygiene", "broker", "merge-queue", "reconciler", "dispatcher", "result-collector", "reaper", "sweeper", "orchestrator", "site-deployer"];
+  const fns = tf.flatMap((f) => resources(f.code, "aws_lambda_function").map((b) => ({ ...b, path: f.path })));
+
+  it("every function is Node 22 on arm64 with index.handler, a guarded hash, from lambda_dist_dir", () => {
+    expect(fns.length).toBeGreaterThanOrEqual(5);
+    for (const b of fns) {
+      expect(b.body, b.name).toMatch(/runtime\s*=\s*"nodejs22\.x"/);
+      expect(b.body, b.name).toMatch(/architectures\s*=\s*\["arm64"\]/);
+      expect(b.body, b.name).toMatch(/handler\s*=\s*"index\.handler"/);
+      expect(b.body, b.name).toMatch(/source_code_hash\s*=\s*fileexists\(/);
+      expect(b.body, b.name).not.toMatch(/AWS_REGION\s*=/); // reserved: Lambda sets it
+    }
+  });
+  it("covers every function in the shared list, zips named <name>.zip", () => {
+    const all = tf.map((f) => f.code).join("\n");
+    for (const n of NAMES) expect(all, n).toMatch(new RegExp(`"${n}"|${n}\\.zip`));
+    expect(variableDefault("envs/prod/variables.tf", "lambda_dist_dir")).toBe('"../../../dist/lambda"');
+  });
+  it("brokers: one per caller, single-caller resource policy, the shared env names", () => {
+    const b = code("modules/github-app-broker/main.tf");
+    for (const c of ["hygiene", "dispatcher", "collector", "merge", "reconciler", "sweeper", "webhost", "deployer", "orchestrator"]) expect(b).toMatch(new RegExp(`\\n\\s+${c}\\s+= \\{ enabled`));
+    expect(b).not.toMatch(/\n\s+backup\s+= \{/);
+    for (const e of ["BROKER_SCOPE", "BROKER_APP", "KMS_KEY_ID", "GITHUB_APP_ID", "GITHUB_INSTALLATION_ID", "CONTENT_REPO"]) expect(b).toContain(e);
+    expect(b).toMatch(/dispatcher\s+= \{[^\n]*permissions = \{ contents = "read" \}/);
+    expect(b).toMatch(/reconciler\s+= \{[^\n]*mode = "reconciler"/);
+    expect(b).not.toMatch(/hook-deliveries"/);
+    expect(b).toMatch(/webhost\s+= \{ enabled = var\.enable_prelaunch_brokers/);
+    expect(b).toMatch(/deployer\s+= \{ enabled = var\.enable_prelaunch_brokers/);
+    expect(variableDefault("envs/prod/variables.tf", "enable_prelaunch_brokers")).toBe("true");
+  });
+  it("sweeper is in the base deploy (github-app-broker), hourly, with its own broker", () => {
+    const b = code("modules/github-app-broker/main.tf");
+    expect(b).toMatch(/fn_names = toset\(\[[^\]]*"sweeper"/);
+    expect(b).toMatch(/sweeper\s+= \{ enabled = true, app = "bot"[^\n]*permissions = \{ pull_requests = "write", issues = "write", discussions = "write", checks = "read", contents = "read" \}/);
+    expect(variableDefault("modules/github-app-broker/variables.tf", "sweeper_schedule")).toBe('"rate(1 hour)"');
+    expect(code("modules/runner-fleet/main.tf")).not.toMatch(/sweeper/);
+  });
+  it("reserved concurrency: dispatcher 1, result-collector 5, orchestrator 1, site-deployer 1", () => {
+    const r = code("modules/runner-fleet/main.tf");
+    expect(r).toMatch(/dispatcher\s+= \{ memory = \d+, timeout = \d+, reserved = 1 \}/);
+    expect(r).toMatch(/"result-collector" = \{ memory = \d+, timeout = \d+, reserved = 5 \}/);
+    expect(code("modules/github-app-broker/main.tf")).toMatch(/sweeper\s+= \{ memory = \d+, timeout = \d+, reserved = 1 \}/);
+    expect(block("modules/orchestrator/main.tf", "aws_lambda_function", "orchestrator")).toMatch(/reserved_concurrent_executions\s*=\s*1\b/);
+    expect(block("modules/web-host/main.tf", "aws_lambda_function", "deployer")).toMatch(/reserved_concurrent_executions\s*=\s*1\b/);
+  });
+  it("Lambda log groups keep 30 days", () => {
+    for (const f of tf.filter((t) => t.path.startsWith("modules/") && t.path.endsWith("variables.tf"))) {
+      const d = variableDefault(f.path, "lambda_log_retention_days");
+      if (d !== undefined) expect(d, f.path).toBe("30");
+    }
+  });
+  it("orchestrator Bedrock access is scoped to the Opus 5.5 inference profile", () => {
+    expect(variableDefault("modules/orchestrator/variables.tf", "bedrock_inference_profile_id")).toBe('"us.anthropic.claude-opus-5-5"');
+    expect(variableDefault("envs/prod/variables.tf", "orchestrator_providers")).toBe('["bedrock"]');
+    expect(code("modules/orchestrator/main.tf")).toMatch(/inference-profile\/\$\{var\.bedrock_inference_profile_id\}/);
+  });
+  it("site-deployer writes only the site/ prefix and invalidates only the site distribution", () => {
+    const d = /data "aws_iam_policy_document" "deployer" \{([\s\S]*?)\n\}/.exec(code("modules/web-host/main.tf"))?.[1] ?? "";
+    expect(d).toMatch(/\$\{aws_s3_bucket\.site\.arn\}\/site\/\*/);
+    expect(d).not.toMatch(/data\/|artifacts|backups/);
+    expect(d).toMatch(/cloudfront:CreateInvalidation[\s\S]*aws_cloudfront_distribution\.site\.arn/);
+  });
+  it("dispatcher PassRole is limited to shrincs-runner-io and EC2", () => {
+    const r = code("modules/runner-fleet/main.tf");
+    expect(r).toMatch(/Action\s*=\s*"iam:PassRole"\s*\n\s*Resource\s*=\s*aws_iam_role\.runner_io\.arn/);
+    expect(r).toMatch(/"ec2:InstanceProfile" = aws_iam_instance_profile\.runner_io\.arn/);
+  });
+});
+
+describe("provider pins and lock files", () => {
+  const PINS: Record<string, string> = {
+    "hashicorp/aws": "6.75.0",
+    "integrations/github": "6.13.0",
+    "hashicorp/archive": "2.8.1",
+    "hashicorp/random": "3.9.1",
+    "hashicorp/tls": "4.4.2",
+    "hashicorp/null": "3.3.2",
+    "hashicorp/cloudinit": "2.4.1",
+    "hashicorp/local": "2.9.1",
+  };
+  for (const root of ["bootstrap", "envs/prod"]) {
+    const v = code(`${root}/versions.tf`);
+    const declared = [...v.matchAll(/source\s*=\s*"([^"]+)"\s*\n\s*version\s*=\s*"= ([^"]+)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""] as const);
+    it(`${root}: providers pinned exactly to the owner's versions; OpenTofu 1.13`, () => {
+      expect(declared.length).toBeGreaterThan(0);
+      for (const [src, ver] of declared) expect(ver, src).toBe(PINS[src]);
+      expect(v).toMatch(/required_version\s*=\s*">= 1\.13\.0, < 1\.14\.0"/);
+    });
+    it(`${root}: .terraform.lock.hcl pins the same versions with hashes for two platforms`, () => {
+      const p = join(INFRA, root, ".terraform.lock.hcl");
+      expect(existsSync(p)).toBe(true);
+      const lock = read(p);
+      for (const [src, ver] of declared) {
+        const m = new RegExp(`provider "registry\\.opentofu\\.org/${src}" \\{([\\s\\S]*?)\\n\\}`).exec(lock);
+        expect(m, src).not.toBeNull();
+        expect(m?.[1]).toContain(`version     = "${ver}"`);
+        // linux_amd64 + linux_arm64: one h1 hash per platform package.
+        expect([...(m?.[1] ?? "").matchAll(/"h1:/g)].length, src).toBeGreaterThanOrEqual(2);
+      }
+    });
+  }
+});

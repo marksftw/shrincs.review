@@ -2,6 +2,11 @@ variable "name_prefix" {
   type = string
 }
 
+variable "region" {
+  type    = string
+  default = "us-east-1"
+}
+
 variable "vpc_id" {
   type = string
 }
@@ -11,7 +16,7 @@ variable "subnet_id" {
   type        = string
 }
 
-variable "proxy_security_group_id" {
+variable "vpc_resolver_cidr" {
   type = string
 }
 
@@ -20,13 +25,19 @@ variable "proxy_url" {
   type        = string
 }
 
+variable "proxy_cidr" {
+  description = "Egress proxy address as a /32."
+  type        = string
+}
+
 variable "proxy_port" {
   type    = number
   default = 3128
 }
 
-variable "broker_orchestrator_arn" {
-  type = string
+variable "broker_function_name" {
+  description = "broker-orchestrator; this function is its only caller."
+  type        = string
 }
 
 variable "content_repo" {
@@ -38,8 +49,40 @@ variable "platform_repo" {
 }
 
 variable "task_api_base" {
-  type    = string
-  default = "https://shrincs.review"
+  description = "https://<canonical hostname>"
+  type        = string
+}
+
+variable "lambda_dist_dir" {
+  type = string
+}
+
+variable "providers_enabled" {
+  description = "Model providers. Today only AWS Bedrock (owner decision); openai/anthropic add an empty API-key secret container each."
+  type        = list(string)
+  default     = ["bedrock"]
+  validation {
+    condition     = alltrue([for p in var.providers_enabled : contains(["bedrock", "openai", "anthropic"], p)])
+    error_message = "providers_enabled entries must be bedrock, openai or anthropic."
+  }
+}
+
+variable "bedrock_inference_profile_id" {
+  description = "Cross-region inference profile the orchestrator calls (owner decision: Claude Opus 5.5)."
+  type        = string
+  default     = "us.anthropic.claude-opus-5-5"
+}
+
+variable "bedrock_foundation_model_arns" {
+  description = "Foundation-model ARNs the inference profile routes to (IAM needs both the profile and these)."
+  type        = list(string)
+  # UNVERIFIED: operator confirms the routed regions and the model ID suffix with
+  # `aws bedrock get-inference-profile --inference-profile-identifier us.anthropic.claude-opus-5-5`.
+  default = [
+    "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5*",
+    "arn:aws:bedrock:us-east-2::foundation-model/anthropic.claude-opus-5-5*",
+    "arn:aws:bedrock:us-west-2::foundation-model/anthropic.claude-opus-5-5*",
+  ]
 }
 
 variable "schedule_enabled" {
@@ -98,42 +141,12 @@ variable "executor_caps" {
   }
 }
 
-variable "bedrock_model_arns" {
-  description = "Approved Bedrock model ARNs for bedrock:InvokeModel. Empty = no Bedrock access."
-  type        = list(string)
-  default     = [] # UNVERIFIED: the spec does not list model IDs
-}
-
-variable "lambda_zips" {
-  type = map(string)
-  default = {
-    orchestrator           = "../../lambdas/dist/orchestrator.zip"         # UNVERIFIED: no source yet
-    "orchestrator-trigger" = "../../lambdas/dist/orchestrator-trigger.zip" # UNVERIFIED: no source yet
-  }
-}
-
-variable "lambda_runtime" {
-  type    = string
-  default = "nodejs22.x"
-}
-
 variable "lambda_log_retention_days" {
   type    = number
   default = 30
 }
 
-variable "enable_batch_vm" {
-  description = "Optional ephemeral t4g.small for >15-minute sweeps (03 §2.3 C)."
-  type        = bool
-  default     = false
-}
-
-variable "batch_vm_ami_id" {
-  type    = string
-  default = ""
-}
-
-variable "batch_vm_instance_type" {
-  type    = string
-  default = "t4g.small"
+variable "internal_hmac_secret_arn" {
+  description = "The shared internal HMAC secret (modules/github-app-broker) for /internal/* calls to the API."
+  type        = string
 }

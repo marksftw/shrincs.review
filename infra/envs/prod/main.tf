@@ -1,73 +1,129 @@
-# Root module: wires the modules (03 §4.2). Applied by hand from the admin box (C4).
+# Root module: wires the modules (03 §4.2). Applied by hand from the admin box (C4). ADRs 5001-5004.
+
+data "aws_route53_zone" "this" {
+  name         = var.zone_name
+  private_zone = false
+}
+
+# Stock Ubuntu 24.04 LTS arm64 from Canonical (owner 099720109477) unless overridden.
+data "aws_ami" "ubuntu" {
+  count       = var.ubuntu_ami_id == "" ? 1 : 0
+  owners      = ["099720109477"]
+  most_recent = true
+  filter {
+    name   = "name"
+    values = ["ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"]
+  }
+  filter {
+    name   = "architecture"
+    values = ["arm64"]
+  }
+  filter {
+    name   = "virtualization-type"
+    values = ["hvm"]
+  }
+}
 
 locals {
-  staging_bucket = "${var.name_prefix}-staging-${var.account_id}"
-  results_bucket = "${var.name_prefix}-results-${var.account_id}"
+  apex       = var.zone_name
+  www        = "www.${var.zone_name}"
+  canonical  = var.site_hostnames[0]
+  task_api   = "https://${local.canonical}"
+  ubuntu_ami = var.ubuntu_ami_id != "" ? var.ubuntu_ami_id : data.aws_ami.ubuntu[0].id
+
+  # launch = false: the site answers only for site_hostnames. launch = true adds the apex and www.
+  site_aliases       = distinct(concat(var.site_hostnames, var.launch ? [local.apex, local.www] : []))
+  redirect_hostnames = var.launch ? [local.www] : []
+
+  buckets = {
+    site      = "${var.name_prefix}-site-${var.account_id}"
+    artifacts = "${var.name_prefix}-artifacts-${var.account_id}"
+    backups   = "${var.name_prefix}-backups-${var.account_id}"
+    staging   = "${var.name_prefix}-staging-${var.account_id}"
+    results   = "${var.name_prefix}-results-${var.account_id}"
+  }
+
+  brokers = module.github_app_broker.broker_function_names
+}
+
+# Guard rails that need more than one variable.
+resource "terraform_data" "guards" {
+  lifecycle {
+    precondition {
+      condition     = var.launch || alltrue([for h in var.site_hostnames : h != local.apex && h != local.www])
+      error_message = "With launch = false, site_hostnames must not contain the apex or www (they serve another site until cutover)."
+    }
+    precondition {
+      condition     = !var.enable_runner_fleet || var.runner_ami_id != ""
+      error_message = "enable_runner_fleet = true needs runner_ami_id."
+    }
+    precondition {
+      condition     = alltrue([for h in concat(var.site_hostnames, [var.artifacts_hostname]) : h == local.apex || endswith(h, ".${local.apex}")])
+      error_message = "Every hostname must be in the ${local.apex} zone."
+    }
+  }
+}
+
+check "lambda_zips_present" {
+  assert {
+    condition = alltrue([for n in ["webhook-ingest", "hygiene", "broker", "merge-queue", "reconciler", "sweeper", "site-deployer"] :
+    fileexists("${var.lambda_dist_dir}/${n}.zip")])
+    error_message = "Lambda zips are missing under ${var.lambda_dist_dir}; build them before apply."
+  }
 }
 
 module "network" {
   source                = "../../modules/network"
   name_prefix           = var.name_prefix
   region                = var.region
-  runner_bucket_names   = [local.staging_bucket, local.results_bucket]
-  main_vpc_bucket_names = [local.staging_bucket]
-}
-
-module "web_host" {
-  source             = "../../modules/web-host"
-  name_prefix        = var.name_prefix
-  region             = var.region
-  vpc_id             = module.network.main_vpc_id
-  subnet_id          = module.network.public_subnet_ids[0]
-  vpc_resolver_cidr  = module.network.main_vpc_resolver_cidr
-  ami_id             = var.web_ami_id
-  zone_id            = var.zone_id
-  prelaunch          = var.prelaunch
-  broker_webhost_arn = lookup(module.github_app_broker.broker_function_arns, "webhost", "")
+  runner_bucket_names   = [local.buckets.staging, local.buckets.results]
+  main_vpc_bucket_names = [local.buckets.site, local.buckets.artifacts, local.buckets.backups, local.buckets.staging]
 }
 
 module "egress_proxy" {
   source                   = "../../modules/egress-proxy"
   name_prefix              = var.name_prefix
   vpc_id                   = module.network.main_vpc_id
-  subnet_id                = module.network.public_subnet_ids[1]
+  subnet_id                = module.network.public_subnet_ids[0]
+  subnet_cidr              = "10.42.0.0/24" # equals network public_subnet_cidrs[0]
   vpc_resolver_cidr        = module.network.main_vpc_resolver_cidr
-  client_security_group_id = module.orchestrator.security_group_id
-  client_cidr              = "10.42.10.0/24" # must equal network orchestrator_subnet_cidr
-  ami_id                   = var.proxy_ami_id
+  api_client_cidr          = module.network.api_subnet_cidr
+  orchestrator_client_cidr = var.enable_orchestrator ? module.network.orchestrator_subnet_cidr : null
+  # broker-webhost is invoked through the Lambda API endpoint while it exists (ADR 5002).
+  api_extra_domains = var.enable_prelaunch_brokers ? ["lambda.${var.region}.amazonaws.com"] : []
+  ami_id            = local.ubuntu_ami
 }
 
-module "runner_fleet" {
-  source                   = "../../modules/runner-fleet"
-  name_prefix              = var.name_prefix
-  region                   = var.region
-  runner_vpc_id            = module.network.runner_vpc_id
-  runner_subnet_ids        = module.network.runner_subnet_ids
-  runner_vpc_resolver_cidr = module.network.runner_vpc_resolver_cidr
-  runner_s3_endpoint_id    = module.network.runner_s3_endpoint_id
-  staging_bucket_name      = local.staging_bucket
-  results_bucket_name      = local.results_bucket
-  artifacts_bucket_arn     = module.web_host.artifacts_bucket_arn
-  runner_ami_id            = var.runner_ami_id
-  broker_dispatcher_arn    = module.github_app_broker.broker_function_arns["dispatcher"]
-  broker_collector_arn     = module.github_app_broker.broker_function_arns["collector"]
-  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
-  content_repo             = var.content_repo
-  budget_hard_ceiling_usd  = var.budget_hard_ceiling_usd
-  alert_email              = var.alert_email
-}
-
-module "orchestrator" {
-  source                  = "../../modules/orchestrator"
-  name_prefix             = var.name_prefix
-  vpc_id                  = module.network.main_vpc_id
-  subnet_id               = module.network.orchestrator_subnet_id
-  proxy_security_group_id = module.egress_proxy.security_group_id
-  proxy_url               = module.egress_proxy.proxy_url
-  broker_orchestrator_arn = module.github_app_broker.broker_function_arns["orchestrator"]
-  content_repo            = var.content_repo
-  platform_repo           = var.platform_repo
-  schedule_enabled        = var.orchestrator_enabled
+module "web_host" {
+  source                        = "../../modules/web-host"
+  name_prefix                   = var.name_prefix
+  region                        = var.region
+  bucket_names                  = { site = local.buckets.site, artifacts = local.buckets.artifacts, backups = local.buckets.backups }
+  vpc_id                        = module.network.main_vpc_id
+  subnet_id                     = module.network.api_subnet_id
+  vpc_resolver_cidr             = module.network.main_vpc_resolver_cidr
+  proxy_url                     = module.egress_proxy.proxy_url
+  proxy_cidr                    = "${module.egress_proxy.private_ip}/32"
+  vpc_origin_service_sg_id      = var.vpc_origin_service_sg_id
+  ami_id                        = local.ubuntu_ami
+  api_port                      = var.api_port
+  api_release_version           = var.api_release_version
+  api_release_sha256            = var.api_release_sha256
+  github_login_client_id        = var.github_login_client_id
+  internal_hmac_secret_arn      = module.github_app_broker.internal_hmac_secret_arn
+  content_repo                  = var.content_repo
+  platform_repo                 = var.platform_repo
+  zone_id                       = data.aws_route53_zone.this.zone_id
+  site_hostnames                = var.site_hostnames
+  site_aliases                  = local.site_aliases
+  redirect_hostnames            = local.redirect_hostnames
+  artifacts_hostname            = var.artifacts_hostname
+  enable_prelaunch_brokers      = var.enable_prelaunch_brokers
+  broker_webhost_function_name  = local.brokers["webhost"]
+  broker_deployer_function_name = local.brokers["deployer"]
+  lambda_dist_dir               = var.lambda_dist_dir
+  attestation_signer_workflow   = "${var.platform_repo}/${var.site_attestation_workflow}"
+  site_workflow_path            = var.site_attestation_workflow
 }
 
 module "github_app_broker" {
@@ -76,40 +132,101 @@ module "github_app_broker" {
   region                        = var.region
   content_repo                  = var.content_repo
   platform_repo                 = var.platform_repo
-  prelaunch                     = var.prelaunch
-  jobs_queue_arn                = module.runner_fleet.jobs_queue_arn
-  jobs_queue_url                = module.runner_fleet.jobs_queue_url
-  orchestrator_events_queue_arn = module.orchestrator.events_queue_arn
-  orchestrator_events_queue_url = module.orchestrator.events_queue_url
-  external_callers = {
-    dispatcher   = module.runner_fleet.dispatcher_role_arn
-    collector    = module.runner_fleet.collector_role_arn
-    orchestrator = module.orchestrator.role_arn
+  task_api_base                 = local.task_api
+  lambda_dist_dir               = var.lambda_dist_dir
+  enable_prelaunch_brokers      = var.enable_prelaunch_brokers
+  enable_runner_fleet           = var.enable_runner_fleet
+  enable_orchestrator           = var.enable_orchestrator
+  bot_app_id                    = var.bot_app_id
+  bot_installation_id           = var.bot_installation_id
+  orchestrator_app_id           = var.orchestrator_app_id
+  orchestrator_installation_id  = var.orchestrator_installation_id
+  jobs_queue_arn                = one(module.runner_fleet[*].jobs_queue_arn)
+  jobs_queue_url                = one(module.runner_fleet[*].jobs_queue_url)
+  orchestrator_events_queue_arn = one(module.orchestrator[*].events_queue_arn)
+  orchestrator_events_queue_url = one(module.orchestrator[*].events_queue_url)
+  site_deployer_function_name   = "${var.name_prefix}-site-deployer" # deterministic name of module.web_host's deployer
+  callers = {
+    dispatcher   = one(module.runner_fleet[*].dispatcher_role_arn)
+    collector    = one(module.runner_fleet[*].collector_role_arn)
+    orchestrator = one(module.orchestrator[*].role_arn)
     webhost      = module.web_host.role_arn
-    backup       = ""
+    deployer     = module.web_host.deployer_role_arn
   }
+}
+
+module "runner_fleet" {
+  count                           = var.enable_runner_fleet ? 1 : 0
+  source                          = "../../modules/runner-fleet"
+  name_prefix                     = var.name_prefix
+  region                          = var.region
+  runner_vpc_id                   = module.network.runner_vpc_id
+  runner_subnet_ids               = module.network.runner_subnet_ids
+  runner_vpc_resolver_cidr        = module.network.runner_vpc_resolver_cidr
+  runner_s3_endpoint_id           = module.network.runner_s3_endpoint_id
+  staging_bucket_name             = local.buckets.staging
+  results_bucket_name             = local.buckets.results
+  artifacts_bucket_name           = local.buckets.artifacts
+  artifacts_origin                = "https://${var.artifacts_hostname}"
+  runner_ami_id                   = var.runner_ami_id
+  broker_dispatcher_function_name = local.brokers["dispatcher"]
+  broker_collector_function_name  = local.brokers["collector"]
+  internal_hmac_secret_arn        = module.github_app_broker.internal_hmac_secret_arn
+  task_api_base                   = local.task_api
+  content_repo                    = var.content_repo
+  platform_repo                   = var.platform_repo
+  lambda_dist_dir                 = var.lambda_dist_dir
+  budget_hard_ceiling_usd         = var.budget_hard_ceiling_usd
+  alert_email                     = var.alert_email
+}
+
+module "orchestrator" {
+  count                    = var.enable_orchestrator ? 1 : 0
+  source                   = "../../modules/orchestrator"
+  name_prefix              = var.name_prefix
+  region                   = var.region
+  vpc_id                   = module.network.main_vpc_id
+  subnet_id                = module.network.orchestrator_subnet_id
+  vpc_resolver_cidr        = module.network.main_vpc_resolver_cidr
+  proxy_url                = module.egress_proxy.proxy_url
+  proxy_cidr               = "${module.egress_proxy.private_ip}/32"
+  broker_function_name     = local.brokers["orchestrator"]
+  content_repo             = var.content_repo
+  platform_repo            = var.platform_repo
+  task_api_base            = local.task_api
+  lambda_dist_dir          = var.lambda_dist_dir
+  providers_enabled        = var.orchestrator_providers
+  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
 }
 
 module "dns" {
   source                        = "../../modules/dns"
-  zone_id                       = var.zone_id
-  cutover_enabled               = var.cutover_enabled
+  zone_id                       = data.aws_route53_zone.this.zone_id
+  apex_domain                   = local.apex
+  launch                        = var.launch
+  site_hostnames                = var.site_hostnames
+  artifacts_hostname            = var.artifacts_hostname
   cloudfront_zone_id            = module.web_host.cloudfront_zone_id
-  prod_distribution_domain      = module.web_host.distribution_domains["prod"]
-  staging_distribution_domain   = module.web_host.distribution_domains["staging"]
+  site_distribution_domain      = module.web_host.distribution_domain
   artifacts_distribution_domain = module.web_host.artifacts_distribution_domain
-  origin_ip                     = module.web_host.public_ip
-  caa_iodef_email               = var.alert_email
+  caa_iodef_email               = var.caa_iodef_email == null ? var.alert_email : var.caa_iodef_email
+  health_check_hostname         = local.canonical
 }
 
 module "observability" {
-  source                     = "../../modules/observability"
-  name_prefix                = var.name_prefix
-  alert_email                = var.alert_email
-  lambda_function_names      = concat(values(module.runner_fleet.function_names), values(module.github_app_broker.function_names), values(module.orchestrator.function_names))
+  source      = "../../modules/observability"
+  name_prefix = var.name_prefix
+  alert_email = var.alert_email
+  lambda_function_names = concat(
+    module.github_app_broker.all_function_names,
+    [module.web_host.deployer_function_name],
+    flatten(module.runner_fleet[*].all_function_names),
+    module.orchestrator[*].function_name,
+  )
   webhook_function_name      = module.github_app_broker.function_names["webhook-ingest"]
-  orchestrator_function_name = module.orchestrator.function_names["orchestrator"]
-  sqs_queue_names            = [module.runner_fleet.jobs_queue_name, module.runner_fleet.jobs_dlq_name]
+  orchestrator_function_name = one(module.orchestrator[*].function_name)
+  runner_alarms_enabled      = var.enable_runner_fleet
+  sqs_queue_names            = flatten(module.runner_fleet[*].queue_names)
   health_check_ids           = module.dns.health_check_ids
   artifacts_distribution_id  = module.web_host.artifacts_distribution_id
 }
