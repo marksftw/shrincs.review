@@ -92,7 +92,7 @@ Secrets are created as **empty containers**; their values never enter state. The
 16. Create the offline minisign protocol signing key.
 17. Use hardware 2FA on the owner's GitHub and registrar accounts, and give the owner's agents a fine-grained token limited to the repo.
 18. Turn on transfer lock for `shrincsnet.com`.
-19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd`; root variables `proxy_apt_packages` and `api_apt_packages`; set from the noble-updates/noble-security arm64 indexes on 2026-12-10, re-check before plan because the archive keeps only the newest version), the API subnet AZ (`api_subnet_az`: CloudFront VPC origins are not supported in every AZ ID, so check the AZ ID first), the Bedrock foundation-model ARNs and the GitHub Actions integration ID.
+19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd`; root variables `proxy_apt_packages` and `api_apt_packages`; set from the noble-updates/noble-security arm64 indexes on 2026-12-10, re-check before plan because the archive keeps only the newest version), the API subnet AZ (`api_subnet_az`: CloudFront VPC origins are not supported in every AZ ID, so check the AZ ID first) and the Bedrock foundation-model ARNs.
 
 Also done by hand: close 80/443 on `launch-wizard-1`, encrypt the admin box root volume, set the admin box IMDS hop limit to 1, and delete `dev.shrincs.review`.
 

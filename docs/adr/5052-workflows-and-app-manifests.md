@@ -17,7 +17,7 @@ Spec references: 03 §2.3 D (Apps 0–2, Rulesets, secret scanning), §2.3 E, T-
   enforces the pin table, `pull_request_target` ban, per-job permissions, timeouts, `persist-credentials:
   false`, no `secrets.`/`aws-actions`/`AWS_`, no `${{ github.event.* }}` in `run:`, and the triggers.
 - **`site-publish`** uses the preinstalled `gh` CLI (not an action) to update the release. It refuses to move the
-  pointer unless the commit is `ahead` of the published one, and moves the `site-current` tag best-effort
+  pointer unless the commit is `ahead` of the published one, and moves the `site-current` tag best-effort (superseded by ADR 5091: the tag never moves)
   (a warning if Ruleset T1 blocks it; `site-current.json` is authoritative).
 - **Build variables:** `SITE_ORIGIN` defaults to `https://staging.shrincs.review` (owner decision: the first
   deploy serves staging only); `CONTENT_REPO`/`PLATFORM_REPO` default to `github.repository`. Optional
