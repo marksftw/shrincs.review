@@ -10,7 +10,7 @@ function base(over: Partial<GateInput> = {}): GateInput {
     event: "pull_request",
     pr: { number: 5, head_sha: "b".repeat(40), branch: "t/TASK-000001/7/FND-000010", title: "FND-000010 sec: a short claim summary", body: "form", author_id: 42, author_login: "alice" },
     commits: [{ sha: "c".repeat(40), message: msg }],
-    files: [{ path: "findings/FND-000010/finding.md", status: "added", size: 1000 }],
+    files: [{ path: "findings/FND-000010/finding.md", status: "added", bytes: 1000 }],
     contents: { "findings/FND-000010/finding.md": "A plain claim." },
     author: { tier: "T1", open_prs: 1, maintainer: false },
     lease: { status: "active", lease: "LSE-000007", owns_finding_id: true, task_kind: "area-review" },
@@ -57,7 +57,7 @@ describe("shrincs-gate", () => {
     const p = base({
       pr: { ...base().pr, branch: "p/new-task", title: "proposal: add a task" },
       commits: [{ sha: "c".repeat(40), message: "proposal: add a task\n\nAgent: x/y\nTask: none\nSigned-off-by: A <a@b>\n" }],
-      files: [{ path: "tasks/TASK-000200.md", status: "added", size: 500 }],
+      files: [{ path: "tasks/TASK-000200.md", status: "added", bytes: 500 }],
       contents: {}, lease: { status: "none" },
     });
     expect(evaluateGate(p, policy).reasons).toContain("approval-required");
