@@ -14,6 +14,7 @@ import {
   acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, report, revoke, updateProfile,
   verifyHmac, verifyLease,
 } from "./ops.ts";
+import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
@@ -167,6 +168,8 @@ export function createApp(deps: Deps): App {
     return { status: 200, body: p };
   }));
   app.get("/api/v1/status", (c) => cached(c, () => ({ status: 200, body: statusObject(ctx) })));
+  // Static 15 s-cached queue snapshot (03 §2.3 A abuse limits; ADR 5014).
+  app.get("/api/v1/queue", (c) => cached(c, () => ({ status: 200, body: queueSnapshot(ctx) })));
   app.get("/api/v1/tasks", (c) => cached(c, () => {
     const kind = c.req.query("kind");
     const state = c.req.query("state");
@@ -321,6 +324,24 @@ export function createApp(deps: Deps): App {
     verifyHmac(ctx, hmacHeaders(c), "", { dedupe: false });
     sweep(ctx);
     return c.json(verifyLease(ctx, { lease: c.req.query("lease"), holder: c.req.query("holder"), finding: c.req.query("finding") }));
+  });
+  // hygiene approval gate (REQ-755, REQ-813): tier + involvement per approver. Read-only, so no delivery dedupe.
+  app.post("/internal/approvals/involvement", async (c) => {
+    const raw = await readBody(c, PUBLIC_BODY_LIMIT);
+    verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(raw || "{}") as Record<string, unknown>;
+    } catch {
+      throw new ApiError("invalid-input", "body must be JSON");
+    }
+    return c.json(approverInvolvement(ctx, body));
+  });
+  // orchestrator lease steward (01 §8.4): expired/released, not yet reassigned; paged by lease ID.
+  app.get("/internal/leases/reassignable", (c) => {
+    verifyHmac(ctx, hmacHeaders(c), "", { dedupe: false });
+    sweep(ctx);
+    return c.json(reassignableLeases(ctx, { after: c.req.query("after"), limit: c.req.query("limit") }));
   });
   app.post("/internal/orchestrator/credential", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
