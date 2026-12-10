@@ -1,0 +1,211 @@
+// Model providers and the guarded call path (01 REQ-802, REQ-803; 03 §2.3 C; owner decision: Bedrock only today).
+// Only AWS Bedrock (Converse API) is implemented. `openai` and `anthropic` are named so configuration can list them
+// later, but selecting them fails with an explicit "not configured" error.
+//
+// Every model call goes through ModelGateway.call(), which reserves the worst-case cost with the BudgetGuard
+// BEFORE the provider is touched and settles the actual cost afterwards. There is no other path to a provider.
+import { BudgetGuard, type Micros, type RefusalReason, type Reservation } from "./budget.ts";
+import type { Price, SubPass } from "./policy.ts";
+
+export const KNOWN_PROVIDERS = ["bedrock", "openai", "anthropic"] as const;
+export type ProviderName = (typeof KNOWN_PROVIDERS)[number];
+
+export interface ModelRequest {
+  system: string;
+  user: string;
+  maxTokens: number;
+}
+
+export interface ModelUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export interface ModelResponse {
+  text: string;
+  usage: ModelUsage | null;
+  stopReason: string;
+}
+
+export interface ModelProvider {
+  readonly name: ProviderName;
+  readonly model: string;
+  complete(req: ModelRequest): Promise<ModelResponse>;
+}
+
+export class ProviderNotConfiguredError extends Error {
+  constructor(name: string) {
+    super(`provider ${JSON.stringify(name)} is not configured (only "bedrock" is implemented)`);
+    this.name = "ProviderNotConfiguredError";
+  }
+}
+
+// ---------------------------------------------------------------- Bedrock (Converse)
+
+/** The subset of the Bedrock Runtime Converse request/response this adapter uses (@aws-sdk/client-bedrock-runtime). */
+export interface ConverseInput {
+  modelId: string;
+  system: { text: string }[];
+  messages: { role: "user"; content: { text: string }[] }[];
+  inferenceConfig: { maxTokens: number; temperature: number };
+}
+
+export interface ConverseOutput {
+  output?: { message?: { role?: string; content?: { text?: string }[] } };
+  stopReason?: string;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number; cacheReadInputTokens?: number; cacheWriteInputTokens?: number };
+}
+
+export interface ConverseClient {
+  converse(input: ConverseInput): Promise<ConverseOutput>;
+}
+
+export class BedrockProvider implements ModelProvider {
+  readonly name = "bedrock" as const;
+  constructor(private readonly client: ConverseClient, readonly model: string) {}
+
+  async complete(req: ModelRequest): Promise<ModelResponse> {
+    const out = await this.client.converse({
+      modelId: this.model,
+      system: [{ text: req.system }],
+      messages: [{ role: "user", content: [{ text: req.user }] }],
+      // No tools are ever passed: the model can't fetch URLs or act; it only returns text we parse (03 §2.3 C).
+      inferenceConfig: { maxTokens: req.maxTokens, temperature: 0 },
+    });
+    const text = (out.output?.message?.content ?? []).map((c) => c.text ?? "").join("");
+    const u = out.usage;
+    const n = (v: number | undefined) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.ceil(v) : 0);
+    const usage = u && typeof u.inputTokens === "number" && typeof u.outputTokens === "number"
+      ? { inputTokens: n(u.inputTokens), outputTokens: n(u.outputTokens), cacheReadTokens: n(u.cacheReadInputTokens), cacheWriteTokens: n(u.cacheWriteInputTokens) }
+      : null;
+    return { text, usage, stopReason: out.stopReason ?? "unknown" };
+  }
+}
+
+export interface ProviderDeps {
+  bedrock?: () => ConverseClient;
+}
+
+/** Build the configured providers in order. Unknown or unimplemented names throw (fail closed at start-up). */
+export function makeProviders(names: string[], bedrockModelId: string, deps: ProviderDeps): ModelProvider[] {
+  if (names.length === 0) throw new Error("ORCHESTRATOR_PROVIDERS: at least one provider is required");
+  return names.map((n) => {
+    if (n === "bedrock") {
+      if (!deps.bedrock) throw new ProviderNotConfiguredError("bedrock");
+      return new BedrockProvider(deps.bedrock(), bedrockModelId);
+    }
+    if (n === "openai" || n === "anthropic") throw new ProviderNotConfiguredError(n);
+    throw new Error(`ORCHESTRATOR_PROVIDERS: unknown provider ${JSON.stringify(n)}`);
+  });
+}
+
+// ---------------------------------------------------------------- pricing
+
+export const utf8Bytes = (s: string): number => Buffer.byteLength(s, "utf8");
+
+/**
+ * Upper bound on input tokens: every token covers at least one byte of UTF-8 text, so bytes + a fixed overhead for
+ * the provider's message framing is a safe ceiling without calling a tokenizer.
+ */
+export function maxInputTokens(req: ModelRequest, overheadTokens: number): number {
+  return utf8Bytes(req.system) + utf8Bytes(req.user) + overheadTokens;
+}
+
+/** Worst case in µUSD: max input tokens × the dearest input-side price + max_tokens × output price. */
+export function worstCaseMicros(req: ModelRequest, price: Price, overheadTokens: number): Micros {
+  const inPrice = Math.max(price.input, price.cache_read, price.cache_write);
+  return Math.ceil(maxInputTokens(req, overheadTokens) * inPrice + req.maxTokens * price.output);
+}
+
+/** USD per million tokens = µUSD per token, so the products are already µUSD. */
+export function actualMicros(u: ModelUsage, price: Price): Micros {
+  return Math.ceil(u.inputTokens * price.input + u.outputTokens * price.output + u.cacheReadTokens * price.cache_read + u.cacheWriteTokens * price.cache_write);
+}
+
+// ---------------------------------------------------------------- guarded gateway
+
+export type CallOutcome =
+  | { ok: true; text: string; reserved: Micros; actual: Micros }
+  | { ok: false; reason: RefusalReason | "no-price" | "sub-pass-budget" | "provider-error"; reserved: Micros; actual: Micros };
+
+export interface CallRecord {
+  call_id: string;
+  sub_pass: SubPass;
+  role: "reader" | "planner";
+  provider: string;
+  model: string;
+  reserved_micros: Micros;
+  actual_micros: Micros;
+  outcome: string;
+}
+
+export class ModelGateway {
+  readonly calls: CallRecord[] = [];
+  private seq = 0;
+  private readonly subSpent = new Map<SubPass, Micros>();
+
+  constructor(
+    private readonly guard: BudgetGuard,
+    private readonly runId: string,
+    private readonly prices: Record<string, Price>,
+    private readonly overheadTokens: number,
+    /** Share of the per-run ceiling each sub-pass may commit (REQ-812 partitioning, applied to spend). */
+    private readonly shares: Record<SubPass, number>,
+  ) {}
+
+  priceFor(p: ModelProvider): Price | undefined {
+    return this.prices[`${p.name}:${p.model}`];
+  }
+
+  /** Largest worst-case cost the sub-pass may still reserve. */
+  remainingFor(subPass: SubPass): Micros {
+    const cap = Math.floor(this.guard.limits.runCeiling * (this.shares[subPass] ?? 0));
+    return Math.max(0, cap - (this.subSpent.get(subPass) ?? 0));
+  }
+
+  get totalActual(): Micros {
+    return this.calls.reduce((a, c) => a + c.actual_micros, 0);
+  }
+
+  async call(provider: ModelProvider, subPass: SubPass, role: "reader" | "planner", req: ModelRequest): Promise<CallOutcome> {
+    const callId = `${String(++this.seq).padStart(3, "0")}-${subPass}-${role}`;
+    const rec = (reserved: Micros, actual: Micros, outcome: string) =>
+      this.calls.push({ call_id: callId, sub_pass: subPass, role, provider: provider.name, model: provider.model, reserved_micros: reserved, actual_micros: actual, outcome });
+    const price = this.priceFor(provider);
+    if (!price) {
+      rec(0, 0, "refused:no-price");
+      return { ok: false, reason: "no-price", reserved: 0, actual: 0 };
+    }
+    const worst = worstCaseMicros(req, price, this.overheadTokens);
+    if (worst > this.remainingFor(subPass)) {
+      rec(0, 0, "refused:sub-pass-budget");
+      return { ok: false, reason: "sub-pass-budget", reserved: 0, actual: 0 };
+    }
+    const r = await this.guard.reserve(this.runId, callId, worst);
+    if (!r.ok) {
+      rec(0, 0, `refused:${r.reason}`);
+      return { ok: false, reason: r.reason, reserved: 0, actual: 0 };
+    }
+    this.subSpent.set(subPass, (this.subSpent.get(subPass) ?? 0) + worst);
+    let res: ModelResponse;
+    try {
+      res = await provider.complete(req);
+    } catch {
+      // Unknown whether the provider billed anything: keep the worst case booked.
+      await this.settle(r.reservation, worst, subPass);
+      rec(worst, worst, "provider-error");
+      return { ok: false, reason: "provider-error", reserved: worst, actual: worst };
+    }
+    const actual = res.usage ? actualMicros(res.usage, price) : worst;
+    await this.settle(r.reservation, actual, subPass);
+    rec(worst, actual, actual > worst ? "ok:overrun" : "ok");
+    return { ok: true, text: res.text, reserved: worst, actual };
+  }
+
+  private async settle(r: Reservation, actual: Micros, subPass: SubPass): Promise<void> {
+    await this.guard.settle(r, actual);
+    this.subSpent.set(subPass, (this.subSpent.get(subPass) ?? 0) - r.amount + actual);
+  }
+}
