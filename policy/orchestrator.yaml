@@ -5,7 +5,7 @@ version: orchestrator-1
 budget:
   monthly_cap_usd: 1000          # REQ-803, C16
   per_run_divisor: 2300          # per-run ceiling = monthly cap / 2,300 (§17 rows 12 and 21)
-  daily_allowance_usd: 33        # REQ-803, UTC day (ADR 5041)
+  daily_allowance_usd: 33        # REQ-803, UTC day (ADR 5040)
 cadence:
   event_debounce_minutes: 30     # REQ-801
   max_event_passes_per_day: 24   # REQ-801
