@@ -25,7 +25,7 @@ Outputs:
 The packager **refuses** to build when the Bun npm tarball fails the pinned SRI integrity or binary sha256, or when
 the Litestream asset does not match `pins.json`. The Litestream 0.3.13 pin was set on 2026-12-10 from the
 official release asset (see `verified` in `pins.json`). Upstream publishes no checksum for it, so it is a
-trust-on-first-use (TOFU) pin. Litestream 0.5.x publishes checksums; moving to it is an open decision.
+trust-on-first-use (TOFU) pin. Litestream 0.5.x publishes checksums; moving to it is PROPOSED in ADR 0013 (owner: stay on 0.3.13 for now).
 
 Release layout (`api-host-<version>/`): `bin/bun`, `bin/litestream`, `app/server.js` (`bun build --target bun
 api/src/server.ts`), `app/hostctl.js` (`infra/host/src/hostctl.ts`), `content/` (every git-tracked repo file: the
