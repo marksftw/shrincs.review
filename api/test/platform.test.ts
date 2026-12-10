@@ -103,6 +103,8 @@ describe("internal HMAC routes", () => {
     expect(r.result.intake).toBe(fnd);
     expect(r.result.link.state).toBe("fulfilled");
     const page = await env.app.request(`/findings/${fnd}`);
+    // The CloudFront fallback forwards the S3-rewritten URI.
+    expect((await env.app.request(`/findings/${fnd}/index.html`)).status).toBe(page.status);
     expect(page.status).toBe(200);
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(page.headers.get("x-robots-tag")).toContain("noindex");

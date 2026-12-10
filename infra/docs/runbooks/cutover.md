@@ -7,9 +7,9 @@ Prerequisites:
 1. TTLs on the apex and `www` are already 300 s, so nothing needs lowering.
 2. Confirm that the ACM certificate covers the apex, `www`, `staging` and `artifacts` and shows `ISSUED`. The `web-host` module validates it by DNS-01.
 3. Confirm the CAA records, `_dmarc` (`v=DMARC1; p=reject;`), the null MX `0 .` and `v=spf1 -all` are present (`modules/dns`). Turn on CT monitoring.
-4. Cut over: set `cutover_enabled = true` in `envs/prod`, then plan, review and apply. This UPSERTs the apex A/AAAA alias and the `www` CNAME to the production distribution, with zero TLS gap.
+4. Cut over: apply `envs/prod` with `launch = true` and the apex + `www` in `site_hostnames` (`launch.tfvars.example`, docs/runbooks/launch.md), then plan, review and apply. This UPSERTs the apex A/AAAA alias and the `www` CNAME to the production distribution, with zero TLS gap.
 5. Verify: run `dig +short shrincs.review @1.1.1.1` and repeat against `8.8.8.8`, `9.9.9.9` and `169.254.169.253`. Then `curl -sI https://shrincs.review/healthz` and `curl -sI https://www.shrincs.review/` (expect a 301 to the apex).
-6. **Rollback.** Set `cutover_enabled = false`, then UPSERT these three records by hand (`aws route53 change-resource-record-sets`, zone `Z05318173R0IA1CU2LA1P`), all with TTL 300:
+6. **Rollback.** Re-apply with `launch = false` (staging-only hostnames), then UPSERT these three records by hand (`aws route53 change-resource-record-sets`, zone `Z05318173R0IA1CU2LA1P`), all with TTL 300:
    - `shrincs.review.` A: `198.185.159.144`, `198.185.159.145`, `198.49.23.144`, `198.49.23.145`
    - `shrincs.review.` TXT: `"v=spf1 -all"`
    - `www.shrincs.review.` CNAME: `ext-sq.squarespace.com.`

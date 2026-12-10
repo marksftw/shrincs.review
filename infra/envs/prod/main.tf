@@ -120,7 +120,7 @@ module "web_host" {
   artifacts_hostname            = var.artifacts_hostname
   enable_prelaunch_brokers      = var.enable_prelaunch_brokers
   broker_webhost_function_name  = local.brokers["webhost"]
-  broker_deployer_function_name = local.brokers["deployer"]
+  broker_deployer_function_name = var.enable_prelaunch_brokers ? local.brokers["deployer"] : "none" # public repo: anonymous reads
   lambda_dist_dir               = var.lambda_dist_dir
   attestation_signer_workflow   = "${var.platform_repo}/${var.site_attestation_workflow}"
   site_workflow_path            = var.site_attestation_workflow

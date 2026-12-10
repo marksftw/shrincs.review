@@ -6,7 +6,7 @@
 import { CloudFrontCdn } from "../lib/aws/cloudfront.ts";
 import { LambdaInvoker } from "../lib/aws/lambda.ts";
 import { S3ObjectStore } from "../lib/aws/s3.ts";
-import { BrokerTokenSource } from "../lib/broker-client.ts";
+import { AnonymousTokenSource, BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient } from "../lib/github.ts";
 import type { Cdn, FetchLike, FunctionInvoker, Sleep, TokenSource, VersionedObjectStore } from "../lib/ports.ts";
@@ -142,7 +142,8 @@ export interface SiteDeployerPorts {
 
 export function makeSiteDeployer(cfg: SiteDeployerConfig, ports: SiteDeployerPorts) {
   const log = ports.logger ?? makeLogger({ fn: "site-deployer" });
-  const tokens = ports.tokens ?? new BrokerTokenSource(ports.invoker, cfg.brokerFunctionName);
+  // BROKER_FUNCTION_NAME=none after the public flip (enable_prelaunch_brokers = false): read the public repo anonymously.
+  const tokens = ports.tokens ?? (cfg.brokerFunctionName === "none" ? new AnonymousTokenSource() : new BrokerTokenSource(ports.invoker, cfg.brokerFunctionName));
   const roots = ports.roots ?? loadBundledRoots();
   const store = storePort(ports.store, cfg.bucket);
   const cdn = cdnPort(ports.cdn, cfg.distributionId);

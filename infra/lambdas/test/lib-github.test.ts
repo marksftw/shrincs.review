@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { StaticTokenSource } from "../lib/broker-client.ts";
+import { AnonymousTokenSource, StaticTokenSource } from "../lib/broker-client.ts";
 import { fakeFetch, jsonResponse, type FakeRoute } from "../lib/fakes.ts";
 import { API_VERSION, BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, parseLink } from "../lib/github.ts";
 
@@ -24,6 +24,12 @@ describe("GitHubClient", () => {
     expect(h["x-github-api-version"]).toBe(API_VERSION);
     expect(h["user-agent"]).toBe(USER_AGENT);
     expect(h.accept).toBe("application/vnd.github+json");
+  });
+
+  it("sends no Authorization header with the anonymous token source (public repo after launch)", async () => {
+    const { gh, f } = client([(r) => (r.url.pathname === `/repos/${REPO}/pulls/5` ? jsonResponse({ number: 5 }) : undefined)], { tokens: new AnonymousTokenSource() });
+    await gh.getPr(5);
+    expect(f.requests[0]!.headers.authorization).toBeUndefined();
   });
 
   it("follows Link rel=next pagination with per_page=100", async () => {

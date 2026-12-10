@@ -353,15 +353,20 @@ export function createApp(deps: Deps): App {
   });
 
   // ---- intake HTML fallback (REQ-1211) ---------------------------------------------------------------
-  app.get("/findings/:id", (c) => {
+  // CloudFront's origin-group fallback forwards the URI its viewer function already rewrote for S3
+  // (`/findings/<id>/index.html`), so the API accepts that form and the trailing-slash form too.
+  const intake = (c: Context) => {
     publicRead(c);
-    const r = renderIntake(ctx, c.req.param("id"));
+    const r = renderIntake(ctx, c.req.param("id") ?? "");
     c.header("Content-Security-Policy", INTAKE_CSP);
     c.header("X-Robots-Tag", "noindex, nofollow");
     c.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
     c.header("Cache-Control", "public, max-age=60");
     return c.html(r.html, r.status as 200);
-  });
+  };
+  app.get("/findings/:id", intake);
+  app.get("/findings/:id/", intake);
+  app.get("/findings/:id/index.html", intake);
 
   return { app, ctx, limiter, sweep: (now?: Date) => sweep(ctx, now ?? ctx.now()) };
 }

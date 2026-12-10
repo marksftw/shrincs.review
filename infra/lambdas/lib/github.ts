@@ -239,7 +239,7 @@ export class GitHubClient {
       this.calls++;
       const token = await this.opts.tokens.token();
       const headers: Record<string, string> = {
-        authorization: `Bearer ${token}`,
+        ...(token ? { authorization: `Bearer ${token}` } : {}), // "" = anonymous (public repo, AnonymousTokenSource)
         accept: o.accept ?? "application/vnd.github+json",
         "x-github-api-version": API_VERSION,
         "user-agent": USER_AGENT,

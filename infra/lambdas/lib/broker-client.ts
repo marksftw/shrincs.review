@@ -54,3 +54,10 @@ export class StaticTokenSource implements TokenSource {
     return typeof this.value === "string" ? this.value : this.value();
   }
 }
+
+/** No credentials: GitHub requests go out unauthenticated (public repository after the launch flip). */
+export class AnonymousTokenSource {
+  async token(): Promise<string> {
+    return "";
+  }
+}
