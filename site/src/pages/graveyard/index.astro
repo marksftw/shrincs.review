@@ -9,7 +9,7 @@ import { findings, graveyard, repo, snapshot } from "../../lib/data.ts";
 const entries = [...graveyard].sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
 const count = (pred: (e: (typeof entries)[number]) => boolean) => entries.filter(pred).length;
 // Per-target counts: releases without a submission (from leases) and refuted findings (from derived state).
-const targetsOfTask = (task: string) => repo.tasks.find((t) => t.data.id === task)?.data.targets ?? (/^FND-/.test(task) ? [task] : []);
+const targetsOfTask = (task: string) => repo.tasks.find((t) => t.data.id === task)?.data.targets ?? (task.startsWith("FND-") ? [task] : []);
 const perTarget = new Map<string, { releases: number; refutations: number }>();
 const bump = (t: string, k: "releases" | "refutations") => {
   const v = perTarget.get(t) ?? { releases: 0, refutations: 0 };

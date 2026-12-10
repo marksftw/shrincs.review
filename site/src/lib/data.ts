@@ -20,7 +20,7 @@ function loadSnapshot(): ApiSnapshot {
   const parsed = JSON.parse(readFileSync(API_SNAPSHOT, "utf8")) as Partial<ApiSnapshot>;
   if (parsed.schema !== "shrincs-api-snapshot/1") throw new Error(`${API_SNAPSHOT}: unexpected snapshot schema ${String(parsed.schema)}`);
   const base = emptySnapshot(parsed.generated_at ?? "1970-01-01T00:00:00Z");
-  return { ...base, ...parsed, status: { ...base.status, ...(parsed.status ?? {}) } } as ApiSnapshot;
+  return { ...base, ...parsed, status: { ...base.status, ...parsed.status } } as ApiSnapshot;
 }
 
 export const snapshot: ApiSnapshot = loadSnapshot();
@@ -121,7 +121,7 @@ function reviewerInfo(id: number): ReviewerInfo {
 function leaseSubject(task: string): string | null {
   if (/^FND-\d+$/.test(task)) return task;
   const t = repo.tasks.find((x) => x.data.id === task);
-  return t?.data.targets?.find((x) => /^FND-/.test(x)) ?? null;
+  return t?.data.targets?.find((x) => x.startsWith("FND-")) ?? null;
 }
 
 export const deriveCtx: DeriveContext = {
@@ -252,7 +252,7 @@ for (const g of repo.graveyard) addNode(g, "graveyard", g.data.subject ? [{ type
 /** Canonical page for an ID, or null when it has none on this site. */
 export function hrefFor(id: string): string | null {
   if (/^FND-\d+$/.test(id)) return findings.some((f) => f.id === id) ? `/findings/${id}/` : null;
-  if (/^LEAD-/.test(id) && nodeIndex.has(id)) return `/leads/${id}/`;
+  if (id.startsWith("LEAD-") && nodeIndex.has(id)) return `/leads/${id}/`;
   if (/^u\d+$/.test(id)) return personHref(Number(id.slice(1)));
   if (nodeIndex.has(id)) return `/node/${id}/`;
   return null;
@@ -358,8 +358,8 @@ export const tasks: TaskRow[] = repo.tasks
     snapshot.tasks
       .filter((t) => !repo.tasks.some((r) => r.data.id === t.id))
       .map((t): TaskRow => ({
-        id: t.id, title: t.id, kind: /^FND-/.test(t.id) ? "finding-review" : "unknown", track: "general", min_tier: "T1", slots: t.slots,
-        active: t.active, fulfilled: t.fulfilled, state: t.state, holders: t.holders ?? [], targets: /^FND-/.test(t.id) ? [t.id] : [], priority: 0, live: true,
+        id: t.id, title: t.id, kind: t.id.startsWith("FND-") ? "finding-review" : "unknown", track: "general", min_tier: "T1", slots: t.slots,
+        active: t.active, fulfilled: t.fulfilled, state: t.state, holders: t.holders ?? [], targets: t.id.startsWith("FND-") ? [t.id] : [], priority: 0, live: true,
       })),
   )
   .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
@@ -438,7 +438,7 @@ export type WindowKey = keyof typeof WINDOWS;
 function trackOfEvent(event: string, subject: string): TrackKey | null {
   if (event === "reversal") return null;
   for (const [k, v] of Object.entries(TRACKS)) if ((v.events as readonly string[]).includes(event)) return k as TrackKey;
-  return /^FND-/.test(subject) ? "findings" : null;
+  return subject.startsWith("FND-") ? "findings" : null;
 }
 
 /** Reversal entries carry the track of the entry they reverse. */
@@ -588,13 +588,13 @@ export const OBJECT_TYPES: Record<string, string> = {
 };
 
 export function objectTypeOf(id: string): string {
-  if (/^FND-/.test(id)) return "findings";
-  if (/^REV-/.test(id)) return "reviews";
-  if (/^DEC-/.test(id)) return "decisions";
-  if (/^TASK-/.test(id)) return "tasks";
-  if (/^LSE-/.test(id)) return "leases";
-  if (/^LEAD-/.test(id)) return "leads";
-  if (/^GRV-/.test(id)) return "graveyard";
+  if (id.startsWith("FND-")) return "findings";
+  if (id.startsWith("REV-")) return "reviews";
+  if (id.startsWith("DEC-")) return "decisions";
+  if (id.startsWith("TASK-")) return "tasks";
+  if (id.startsWith("LSE-")) return "leases";
+  if (id.startsWith("LEAD-")) return "leads";
+  if (id.startsWith("GRV-")) return "graveyard";
   if (/^(CON|SPC|COD|IMP|QST|EXP|PRF|TVS|ADP|PIN)-/.test(id)) return "graph";
   return "other";
 }
@@ -630,13 +630,13 @@ export const activity: ActivityItem[] = (() => {
   }
   // Repo records: one "merged" item per record, dated by its created field (git history is the full record).
   for (const n of nodeIndex.values()) {
-    if (/^PIN-/.test(n.id) || !n.created) continue;
+    if (n.id.startsWith("PIN-") || !n.created) continue;
     const author = n.authors[0];
     const verdict = typeof n.data.verdict === "string" ? ` (${n.data.verdict})` : "";
-    const action = /^FND-/.test(n.id)
+    const action = n.id.startsWith("FND-")
       ? `finding recorded, now ${outcomes.get(n.id)?.state ?? "in-review"}`
-      : /^REV-/.test(n.id) ? `review submitted${verdict}`
-      : /^DEC-/.test(n.id) ? `decision ${String(n.data.kind ?? "")}: ${String(n.data.outcome ?? "")}`
+      : n.id.startsWith("REV-") ? `review submitted${verdict}`
+      : n.id.startsWith("DEC-") ? `decision ${String(n.data.kind ?? "")}: ${String(n.data.outcome ?? "")}`
       : `${n.type} added`;
     items.push({
       at: n.created, actor: author !== undefined ? loginOf(author) : "unknown", actorId: author ?? null, action, object: n.id,
