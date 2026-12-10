@@ -14,6 +14,17 @@ export interface ObjectStore {
   list(bucket: string, prefix: string, limit?: number): Promise<{ key: string; size: number; lastModified?: Date }[]>;
 }
 
+/**
+ * ObjectStore with ETag-based optimistic concurrency (site-deployer state file). Kept separate so existing
+ * ObjectStore implementations need not change.
+ */
+export interface VersionedObjectStore extends ObjectStore {
+  /** Object bytes and ETag, or undefined when the key does not exist. */
+  getVersioned(bucket: string, key: string): Promise<{ body: Buffer; etag: string } | undefined>;
+  /** Conditional put with `If-Match: <etag>`. Resolves false when the object changed or is gone (412 / 409 / 404). */
+  putIfMatch(bucket: string, key: string, body: string | Buffer, etag: string, opts?: { contentType?: string; cacheControl?: string }): Promise<boolean>;
+}
+
 export interface QueueMessage {
   id: string;
   receiptHandle: string;

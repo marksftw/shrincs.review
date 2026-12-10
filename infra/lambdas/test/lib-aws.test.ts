@@ -64,6 +64,46 @@ describe("S3ObjectStore", () => {
     expect((await s3.list("b", "p/")).map((o) => o.key)).toEqual(["p/1", "p/2"]);
   });
 
+  it("getVersioned returns the ETag; putIfMatch sends If-Match and maps 412/409/404 to false", async () => {
+    let etag = '"v1"';
+    let status: number | undefined;
+    const c = sdk((name, i) => {
+      if (name === "GetObjectCommand") {
+        if (i.Key !== "s") throw svcErr("NoSuchKey", 404);
+        return { ETag: etag, Body: { transformToByteArray: async () => new TextEncoder().encode("{}") } };
+      }
+      if (name === "PutObjectCommand") {
+        if (status) throw svcErr(status === 412 ? "PreconditionFailed" : "X", status);
+        if (i.IfMatch !== etag) throw svcErr("PreconditionFailed", 412);
+        etag = '"v2"';
+        return {};
+      }
+      throw new Error(name);
+    });
+    const s3 = new S3ObjectStore(c);
+    expect(await s3.getVersioned("b", "s")).toEqual({ body: Buffer.from("{}"), etag: '"v1"' });
+    expect(await s3.getVersioned("b", "missing")).toBeUndefined();
+    expect(await s3.putIfMatch("b", "s", "{1}", '"v1"', { contentType: "application/json" })).toBe(true);
+    expect(c.seen.at(-1)!.input).toMatchObject({ Bucket: "b", Key: "s", IfMatch: '"v1"', ContentType: "application/json" });
+    expect(await s3.putIfMatch("b", "s", "{2}", '"v1"')).toBe(false);
+    for (const s of [409, 404]) {
+      status = s;
+      expect(await s3.putIfMatch("b", "s", "{3}", '"v2"')).toBe(false);
+    }
+    status = 500;
+    await expect(s3.putIfMatch("b", "s", "{4}", '"v2"')).rejects.toThrow();
+  });
+
+  it("the memory fake has the same If-Match semantics", async () => {
+    const m = new MemoryObjectStore();
+    expect(await m.putIfMatch("b", "k", "0", '"x"')).toBe(false);
+    await m.put("b", "k", "1");
+    const v = (await m.getVersioned("b", "k"))!;
+    expect(await m.putIfMatch("b", "k", "2", v.etag)).toBe(true);
+    expect(await m.putIfMatch("b", "k", "3", v.etag)).toBe(false);
+    expect((await m.get("b", "k"))?.toString()).toBe("2");
+  });
+
   it("the memory fake has the same putIfAbsent semantics", async () => {
     const m = new MemoryObjectStore();
     expect(await m.putIfAbsent("b", "k", "1")).toBe(true);

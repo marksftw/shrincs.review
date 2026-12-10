@@ -7,7 +7,9 @@ import * as d from "../site-deployer/der.ts";
 import { FULCIO, GITHUB_ACTIONS_ISSUER, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_V1, SLSA_PROVENANCE_V1, certExtensions, loadTrustedRoots, pae, verifyAttestation, type TrustedRoot } from "../site-deployer/attestation.ts";
 import { BUNDLE_ASSET, POINTER_ASSET, SITE_ASSET, cacheControl, contentType, deploy, htmlPaths, parsePointer, validatePrefix, type DeployConfig, type GithubPort, type ReleaseAsset, type StorePort } from "../site-deployer/handler.ts";
 import { DEFAULT_LIMITS, makeTar, safePath, untarGz } from "../site-deployer/untar.ts";
-import { OPTIONAL_ENV, REQUIRED_ENV, handler, loadBundledRoots, loadConfig } from "../site-deployer/main.ts";
+import { DEFAULTS, OPTIONAL_ENV, REQUIRED_ENV, handler, loadBundledRoots, loadConfig, makeSiteDeployer, readCapped } from "../site-deployer/main.ts";
+import { silentLogger } from "../lib/env.ts";
+import { FakeCdn, FakeInvoker, MemoryObjectStore, fakeFetch, jsonResponse } from "../lib/fakes.ts";
 
 // ---------------------------------------------------------------- test PKI
 
@@ -460,16 +462,107 @@ describe("helpers and configuration", () => {
     }
   });
 
-  it("main.ts exports REQUIRED_ENV, defaults and a handler that is not wired yet", async () => {
-    expect([...REQUIRED_ENV]).toEqual(["SITE_BUCKET", "DISTRIBUTION_ID", "BROKER_FUNCTION_NAME", "AWS_REGION"]);
-    expect(OPTIONAL_ENV).toEqual({ CONTENT_REPO: "shrincsnet/shrincs.review", SITE_PREFIX: "site/", RELEASE_TAG: "site-current", WORKFLOW_PATH: ".github/workflows/site.yml" });
+  it("main.ts exports REQUIRED_ENV, defaults, and the bundled (still empty) trust roots", () => {
+    expect([...REQUIRED_ENV]).toEqual(["SITE_BUCKET", "DISTRIBUTION_ID", "CONTENT_REPO", "BROKER_FUNCTION_NAME", "AWS_REGION"]);
+    expect([...OPTIONAL_ENV]).toEqual(["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"]);
+    expect(DEFAULTS).toEqual({ CONTENT_REPO: "shrincsnet/shrincs.review", SITE_PREFIX: "site/", RELEASE_TAG: "site-current", WORKFLOW_PATH: ".github/workflows/site.yml" });
     const env = { SITE_BUCKET: "b", DISTRIBUTION_ID: "E1", BROKER_FUNCTION_NAME: "broker-deployer", AWS_REGION: "us-east-1" };
-    expect(loadConfig(env)).toMatchObject({ repo: REPO, sitePrefix: "site/", releaseTag: "site-current", workflowPath: WORKFLOW, bucket: "b" });
+    expect(loadConfig(env)).toMatchObject({ repo: REPO, sitePrefix: "site/", releaseTag: "site-current", workflowPath: WORKFLOW, bucket: "b", callBudget: 30 });
     expect(() => loadConfig({ ...env, SITE_PREFIX: "data/" })).toThrow(/data/);
     expect(() => loadConfig({ ...env, SITE_BUCKET: "" })).toThrow(/SITE_BUCKET/);
+    expect(() => loadConfig({ ...env, CONTENT_REPO: "not a repo" })).toThrow(/CONTENT_REPO/);
     expect(() => loadConfig({ ...env, WORKFLOW_PATH: "../x.yml" })).toThrow(/WORKFLOW_PATH/);
     expect(typeof handler).toBe("function");
     // The bundled trust roots are empty until the owner pins them, so verification fails closed.
     expect(loadBundledRoots().cas).toEqual([]);
+  });
+
+  it("readCapped stops at the cap", async () => {
+    const stream = (n: number) => new Response(new Uint8Array(n)).body!;
+    expect((await readCapped(stream(10), 10, 10)).length).toBe(10);
+    await expect(readCapped(stream(11), undefined, 10)).rejects.toThrow(/cap/);
+    await expect(readCapped(stream(5), 50, 10)).rejects.toThrow(/cap/);
+  });
+});
+
+// ---------------------------------------------------------------- main.ts handler with the lib fakes
+
+describe("main handler with lib fakes", () => {
+  const ENV = { SITE_BUCKET: "public-site", DISTRIBUTION_ID: "E123", BROKER_FUNCTION_NAME: "broker-deployer", AWS_REGION: "us-east-1" };
+
+  function world() {
+    const assets = new Map<number, { name: string; body: Uint8Array }>();
+    const compare: Record<string, string> = {};
+    const release = () => ({ id: 1, tag_name: "site-current", draft: false, prerelease: true, assets: [...assets.entries()].map(([id, a]) => ({ id, name: a.name, size: a.body.length, content_type: "application/octet-stream" })) });
+    const fetch = fakeFetch((req) => {
+      const p = req.url.pathname;
+      if (req.url.origin === "https://api.github.com") expect(req.headers.authorization).toMatch(/ghs_deployer/);
+      if (p === `/repos/${REPO}/releases/tags/site-current`) return assets.size ? jsonResponse(release()) : jsonResponse({ message: "Not Found" }, 404);
+      const a = /^\/repos\/[^/]+\/[^/]+\/releases\/assets\/(\d+)$/.exec(p);
+      if (a) return new Response(null, { status: 302, headers: { location: `https://objects.example.test/asset/${a[1]}` } });
+      const o = /^\/asset\/(\d+)$/.exec(p);
+      if (o && req.url.origin === "https://objects.example.test") {
+        expect(req.headers.authorization).toBeUndefined();
+        return new Response(Buffer.from(assets.get(Number(o[1]))!.body), { status: 200 });
+      }
+      const c = /^\/repos\/[^/]+\/[^/]+\/compare\/(.+)$/.exec(p);
+      if (c) return jsonResponse({ status: compare[decodeURIComponent(c[1]!)] ?? "diverged", ahead_by: 1, behind_by: 0, commits: [] });
+      return undefined;
+    });
+    const publish = (sha: string, runId: number, files: Record<string, string>) => {
+      const tgz = gzipSync(makeTar(Object.entries(files).map(([name, body]) => ({ name: `./${name}`, body }))));
+      const digest = sha256hex(tgz);
+      assets.clear();
+      assets.set(11, { name: SITE_ASSET, body: tgz });
+      assets.set(12, { name: BUNDLE_ASSET, body: Buffer.from(makeBundle({ digest, id: { sha, runId } })) });
+      assets.set(13, { name: POINTER_ASSET, body: Buffer.from(JSON.stringify({ sha, run_id: runId, digest: `sha256:${digest}` })) });
+    };
+    const store = new MemoryObjectStore();
+    const cdn = new FakeCdn();
+    const invoker = new FakeInvoker({ "broker-deployer": () => ({ token: "ghs_deployer", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: "read" } }) });
+    const run = makeSiteDeployer(loadConfig(ENV), { invoker, store, cdn, fetch, sleep: async () => {}, roots: ROOTS, logger: silentLogger, now });
+    return { run, publish, compare, store, cdn, invoker, fetch };
+  }
+
+  it("deploys through the broker token, S3 fake and CloudFront fake; then refuses a non-ancestor", async () => {
+    const w = world();
+    await w.store.put("public-site", "data/api-manifest.json", "{}");
+    expect(await w.run({ kind: "workflow_run", delivery: "d-1" })).toEqual({ outcome: "no-release" });
+
+    w.publish(SHA1, 4242, SITE_V1);
+    expect(await w.run({ kind: "workflow_run", delivery: "d-2" })).toMatchObject({ outcome: "deployed", sha: SHA1, uploaded: 5 });
+    expect(w.invoker.calls.length).toBeGreaterThan(0);
+    expect(w.invoker.calls.every((c) => c.name === "broker-deployer" && JSON.stringify(c.payload) === '{"action":"token"}')).toBe(true);
+    const idx = w.store.objects.get("public-site/site/index.html")!;
+    expect(idx).toMatchObject({ contentType: "text/html; charset=utf-8", cacheControl: "public, max-age=60, must-revalidate" });
+    expect(w.store.objects.get("public-site/site/_astro/app.Ab12Cd34.css")!.cacheControl).toBe("public, max-age=31536000, immutable");
+    expect(w.cdn.invalidations[0]).toMatchObject({ distributionId: "E123" });
+    expect(w.cdn.invalidations[0]!.paths).toEqual(expect.arrayContaining(["/", "/index.html", "/about/"]));
+    const state = JSON.parse((await w.store.get("public-site", "site/_deploy/state.json"))!.toString());
+    expect(state).toMatchObject({ sha: SHA1, run_id: 4242 });
+
+    expect(await w.run()).toEqual({ outcome: "up-to-date", sha: SHA1 });
+
+    w.publish(SHA2, 4243, SITE_V2);
+    expect(await w.run()).toMatchObject({ outcome: "rejected", code: "not-ancestor" });
+    w.compare[`${SHA1}...${SHA2}`] = "ahead";
+    expect(await w.run()).toMatchObject({ outcome: "deployed", sha: SHA2, uploaded: 2, deleted: 2 });
+    expect(w.store.objects.has("public-site/site/old.html")).toBe(false);
+    expect((await w.store.get("public-site", "data/api-manifest.json"))!.toString()).toBe("{}");
+    expect(w.fetch.requests.every((r) => r.method === "GET")).toBe(true);
+  });
+
+  it("fails when the state file changes underneath a deploy", async () => {
+    const w = world();
+    w.publish(SHA1, 4242, SITE_V1);
+    await w.run();
+    w.publish(SHA2, 4243, SITE_V2);
+    w.compare[`${SHA1}...${SHA2}`] = "ahead";
+    const orig = w.store.getVersioned.bind(w.store);
+    w.store.getVersioned = async (b: string, k: string) => {
+      const v = await orig(b, k);
+      return v && { ...v, etag: '"stale"' };
+    };
+    await expect(w.run()).rejects.toThrow(/changed during the deploy/);
   });
 });
