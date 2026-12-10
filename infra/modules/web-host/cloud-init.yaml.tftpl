@@ -26,6 +26,20 @@ packages:
   - [${jsonencode(name)}, ${jsonencode(version)}]
 %{ endfor ~}
 write_files:
+  # Faster, bounded apt on first boot (session 4: the proxy's first boot took ~17 min, mostly apt). Index metadata
+  # only: no translations, AppStream (DEP-11) or command-not-found indexes, retries and a timeout per request.
+  # Package selection and the version pins are unchanged. Written before cloud-init's package step runs.
+  - path: /etc/apt/apt.conf.d/90shrincs-boot
+    owner: root:root
+    permissions: "0644"
+    content: |
+      Acquire::Languages "none";
+      Acquire::Retries "5";
+      Acquire::http::Timeout "30";
+      Acquire::IndexTargets::deb::DEP-11::DefaultEnabled "false";
+      Acquire::IndexTargets::deb::DEP-11-icons::DefaultEnabled "false";
+      Acquire::IndexTargets::deb::DEP-11-icons-hidpi::DefaultEnabled "false";
+      Acquire::IndexTargets::deb::CNF::DefaultEnabled "false";
   # Every systemd service (including the release's units) inherits the proxy settings.
   - path: /etc/systemd/system.conf.d/10-shrincs-proxy.conf
     owner: root:root

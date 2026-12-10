@@ -94,7 +94,13 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
     Protection and Private Vulnerability Reporting are on.
 19. [ ] Retire the pre-launch read paths: set `enable_prelaunch_brokers = false` (this deletes `broker-webhost` and
     `broker-deployer`), plan, review and apply. Schedule a short maintenance window: if the plan replaces the egress
-    proxy (its allow-list is in `user_data`), the API host loses GitHub and Secrets Manager access for a few minutes. The deployer then reads the public release without a token.
+    proxy (its allow-list is in `user_data`), plan for an outage of **up to 20 minutes** (see
+    [Egress proxy replacement window](deploy-first-test.md#egress-proxy-replacement-window)): the production
+    replacement on 2026-12-10 took ~17 minutes, mostly apt from `ports.ubuntu.com`. During it the API host has no
+    egress (GitHub, Secrets Manager, Litestream to S3 still works through the gateway endpoint), and **both private
+    hosts drop off SSM** because their agents reach SSM through the proxy, so you cannot open a session to diagnose
+    until squid is up. Watch the new proxy from the EC2 serial console or `aws ec2 get-console-output` instead.
+    The deployer then reads the public release without a token.
 20. [ ] Verify the join flow end to end from a clean machine: copy the join line from `https://shrincs.review/`, sign
     in with the device flow, lease a newcomer task, and release it.
 21. [ ] Turn on the orchestrator in dry-run mode only (`enable_orchestrator = true`, `ORCHESTRATOR_DRY_RUN=true`), and

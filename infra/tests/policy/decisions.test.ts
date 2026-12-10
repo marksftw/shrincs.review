@@ -436,3 +436,14 @@ describe("imported App keys plan cleanly before their material exists (ADR 5005)
     expect(block).not.toMatch(/key_material_base64/);
   });
 });
+
+describe("first-boot apt is bounded and skips unneeded indexes without touching the pins (session 4)", () => {
+  for (const mod of ["egress-proxy", "web-host"]) {
+    it(mod, () => {
+      const t = readFileSync(join(INFRA, `modules/${mod}/cloud-init.yaml.tftpl`), "utf8");
+      expect(t).toContain("/etc/apt/apt.conf.d/90shrincs-boot");
+      for (const k of ['Acquire::Languages "none";', 'Acquire::Retries "5";', 'Acquire::http::Timeout "30";']) expect(t).toContain(k);
+      expect(t).not.toMatch(/AllowUnauthenticated|Check-Valid-Until|Pin-Priority|package_upgrade: true/);
+    });
+  }
+});

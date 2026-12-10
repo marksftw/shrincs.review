@@ -405,3 +405,25 @@ infra PR (`infra/evidence/phase-1/`, `phase-2/`). It includes:
 | Orchestrator | Bedrock model access is enabled, the orchestrator App exists, and a week of dry runs is clean (phase 5) | `enable_orchestrator = true`, `orchestrator_app_id`, `orchestrator_installation_id`; `ORCHESTRATOR_DRY_RUN` stays `true` at first |
 | Apex and `www` | The launch checklist | `docs/runbooks/launch.md` |
 | GitHub rulesets as code | Optional | `enable_github = true` with the offline admin App, or the manual checklist in `infra/modules/github/README.md` |
+
+## Egress proxy replacement window
+
+Any plan that **replaces** `module.egress_proxy.aws_instance.proxy` (its allow-list and boot script are in
+`user_data`, `user_data_replace_on_change = true`) causes an egress outage for the private hosts.
+
+- **Expected length:** up to **20 minutes**. Observed on production 2026-12-10: ~17 minutes, mostly
+  `apt-get update`/`install` from `ports.ubuntu.com` (bootcmd waits up to 10 min for the archive, then the
+  pinned `squid` install). Since `ckpt-15` the boot writes `/etc/apt/apt.conf.d/90shrincs-boot` (no translation,
+  AppStream or command-not-found indexes; 5 retries, 30 s timeout per request), which should shorten the apt
+  part; the gain is not yet measured. The pins are unchanged.
+- **What stops:** the API host has no egress (GitHub, Secrets Manager, SES); the API keeps serving from its local
+  database and Litestream keeps replicating (S3 gateway endpoint, not the proxy). **Both the API host and the
+  proxy are unreachable through SSM** until squid is up, because their SSM agents connect through the proxy
+  (the proxy's own agent waits for the boot to finish).
+- **How to watch it:** `aws ec2 get-console-output --instance-id <new proxy> --latest --output text | tail -40`
+  (look for `egress-proxy: squid started with the shrincs allow-list`), then `aws ssm describe-instance-information`
+  until both hosts show `Online`.
+- **Schedule it:** apply in a quiet hour; announce it on the status page if the API host's GitHub calls matter at
+  that moment. If 25 minutes pass without the squid line, read the console output; a failed pin check leaves squid
+  stopped on purpose (the pinned version may have left the archive: re-check the pins, step 3.3).
+
