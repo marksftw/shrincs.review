@@ -1,0 +1,4 @@
+# Expert badge grants and revocations (REQ-206, REQ-214, C21, C35).
+# Each entry: id, login, path (1-4), reason, granted_by, date, optional revoked (date + reason in a DEC- file).
+# Paths are described in governance/criteria.md.
+badges: []
