@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { parseFrontMatter } from "./frontmatter.ts";
+import { err, type Issue } from "./issues.ts";
 import type {
   CommonFrontMatter, DecisionFrontMatter, FindingBundle, FindingFrontMatter, GovernanceRoster, GraveyardFrontMatter,
   LeadFrontMatter, PersonFile, PinFrontMatter, RecordFile, RepoContent, ReviewFrontMatter, TaskFrontMatter,
@@ -24,13 +25,36 @@ export function readRecord<F>(root: string, abs: string): RecordFile<F> {
   return { path: rel, data: data as F, body };
 }
 
+/**
+ * Optional sink: when the caller passes an issue list, malformed files are reported there (rule `schema.front-matter`)
+ * and skipped instead of aborting the whole load. Without a sink the loader throws, as before.
+ */
+let sink: Issue[] | undefined;
+
+function tryRead<F>(root: string, abs: string): RecordFile<F>[] {
+  if (!sink) return [readRecord<F>(root, abs)];
+  try {
+    return [readRecord<F>(root, abs)];
+  } catch (e) {
+    const rel = relative(root, abs).split("\\").join("/");
+    sink.push(err(rel, "schema.front-matter", (e as Error).message.replace(`${rel}: `, "")));
+    return [];
+  }
+}
+
 function records<F>(root: string, dir: string, re: RegExp): RecordFile<F>[] {
-  return walk(join(root, dir), (p) => re.test(p.split("/").pop() ?? "")).map((p) => readRecord<F>(root, p));
+  return walk(join(root, dir), (p) => re.test(p.split("/").pop() ?? "")).flatMap((p) => tryRead<F>(root, p));
 }
 
 function readYaml<T>(path: string, fallback: T): T {
   if (!existsSync(path)) return fallback;
-  return (parseYaml(readFileSync(path, "utf8"), { schema: "core" }) as T) ?? fallback;
+  try {
+    return (parseYaml(readFileSync(path, "utf8"), { schema: "core", uniqueKeys: true }) as T) ?? fallback;
+  } catch (e) {
+    if (!sink) throw e;
+    sink.push(err(path, "schema.yaml", (e as Error).message));
+    return fallback;
+  }
 }
 
 export function loadGovernance(root: string): GovernanceRoster {
@@ -53,20 +77,34 @@ export function loadFindings(root: string): FindingBundle[] {
     const findingPath = join(dir, "finding.md");
     if (!existsSync(findingPath)) continue;
     const withdrawalPath = join(dir, "withdrawal.md");
+    const findingRec = tryRead<FindingFrontMatter>(root, findingPath)[0];
+    if (!findingRec) continue;
     out.push({
       dir: relative(root, dir),
-      finding: readRecord<FindingFrontMatter>(root, findingPath),
+      finding: findingRec,
       reviews: records<ReviewFrontMatter>(root, relative(root, join(dir, "reviews")), /^REV-\d+\.md$/),
       decisions: records<DecisionFrontMatter>(root, relative(root, join(dir, "decisions")), /^DEC-\d+\.md$/),
-      withdrawal: existsSync(withdrawalPath) ? readRecord<WithdrawalFrontMatter>(root, withdrawalPath) : undefined,
+      withdrawal: existsSync(withdrawalPath) ? tryRead<WithdrawalFrontMatter>(root, withdrawalPath)[0] : undefined,
       evidence: walk(join(dir, "evidence"), () => true).map((p) => relative(root, p)),
     });
   }
   return out;
 }
 
-/** Load every record in a repo checkout. Throws on malformed front matter (CI rejects those, REQ-1101). */
-export function loadRepo(root: string): RepoContent {
+/**
+ * Load every record in a repo checkout. Throws on malformed front matter (CI rejects those, REQ-1101),
+ * unless `issues` is given, in which case malformed files are reported there and skipped.
+ */
+export function loadRepo(root: string, issues?: Issue[]): RepoContent {
+  sink = issues;
+  try {
+    return loadRepoInner(root);
+  } finally {
+    sink = undefined;
+  }
+}
+
+function loadRepoInner(root: string): RepoContent {
   const currentPath = join(root, "baseline", "CURRENT");
   const baselineCurrent = existsSync(currentPath) ? readFileSync(currentPath, "utf8").trim() : "R0";
   const nodes = [

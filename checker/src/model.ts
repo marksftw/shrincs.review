@@ -141,6 +141,8 @@ export interface FindingFrontMatter extends CommonFrontMatter {
   co_finder_shares?: Record<string, number>;
   upstream_status?: string;
   author_response?: string;
+  /** Input fact, not a status: 2 after the finder's single pre-quorum amendment (REQ-412, ADR-1002). Default 1. */
+  review_round?: number;
 }
 
 export interface ReviewFrontMatter extends CommonFrontMatter {
@@ -168,6 +170,8 @@ export interface DecisionFrontMatter extends CommonFrontMatter {
   reason: string;
   dual_role_disclosure?: string;
   verified_severity?: Severity;
+  /** Canonical earlier finding when `outcome` is `duplicate` (ADR-1002). */
+  duplicate_of?: string;
 }
 
 export interface WithdrawalFrontMatter {
