@@ -231,3 +231,11 @@ Launch: `docs/runbooks/launch.md`.
 - **Noted, not fixed:** the operator re-checks the apt pins on the day of the plan (the archive keeps only the newest
   revision). The other known gaps from the session-2 hand-off (trusted roots, backend account, Bedrock ARNs, ...)
   are unchanged.
+
+## Session 3 (2026-12-10, fixes from the first staging deploy, `main` readiness)
+
+Next checkpoint tag: `ckpt-14`. Briefs: `/tmp/briefs3/*.md` (copy in `/work/briefs3`).
+
+| Time (UTC) | Event |
+|---|---|
+| start | Read hand-offs and both runbooks. Launched 4 worktree agents: A LAMBDAS-API (reconciler ids, refresh replay window, hygiene base-missing; ADRs 5060–5069), B HOST-EDGE (proxy readiness race, sshd, site 404; 5070–5079), C MAIL-BUDGET (budgets, MX/DMARC, mail forwarder; 5080–5089), D GITHUB-CI (bot manifest merge_group, workflows on main, rulesets checklist, creating-main runbook; 5090–5099). Lead: runbook gaps (#8), management account skip, Litestream 0.5 ADR, launch.md. |
