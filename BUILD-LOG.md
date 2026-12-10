@@ -14,9 +14,15 @@ Read this first after a restart, then PLAN.md, `git status`, `git worktree list`
 |---|---|
 | 08:55 | Session start. Spec read in full (01, 02, 03). |
 | 09:03 | WP0 skeleton done: workspace, policy/*.yaml, checker contracts (model, loader, snapshot, derive signatures, envelope, render), check scripts. Suite green. ADRs 0001–0005. |
+| 09:06 | **ckpt-1** = c5b6169 (skeleton, verified in fresh clone). |
+| 09:10 | Launched 4 worktree agents: WP1 checker (ADRs 1001+), WP2 site (2001+), WP3 content/protocol (3001+), WP4 task API (4001+). Time boxes ~110–130 min. |
 
 ## In progress
-- (see table below once agents start)
+- WP1 checker, WP2 site, WP3 content, WP4 api — agents in worktrees (`git worktree list`). On restart: if a worktree branch has commits, merge it; if an agent died mid-way, re-launch with the same scope.
+
+## Next
+- Integrate WP1–WP4 (merge order: checker → content → api → site), fix cross-package breaks, add derived-state e2e assertions, checkpoint.
+- Then WP5 (.github forms/CODEOWNERS/labels; workflow drafts on local branch only) and WP6 (infra/ skeleton, hygiene gate wrapper).
 
 ## Decisions (see docs/adr)
 - 0001 repo slug is configuration (`config/project.json` + env).
