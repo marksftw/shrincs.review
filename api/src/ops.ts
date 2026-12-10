@@ -5,6 +5,7 @@ import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { deleteControl, setControl } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
+import { releaseOnClose } from "./internal.ts";
 import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from "./leases.ts";
 import { effectiveTier, isBadge, isMaintainer, limits, refreshTier, requirePerson } from "./people.ts";
 import { importRepo, recordReviewHistory } from "./tasks.ts";
@@ -379,7 +380,9 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
         }
         const subject = typeof ev.subject === "string" ? ev.subject : row?.id;
         if (type === "pr.merged" && subject) run(ctx.db, "INSERT OR IGNORE INTO merges (subject, merged_at) VALUES (?, ?)", subject, typeof ev.merged_at === "string" ? ev.merged_at : now);
-        return { pr, state: type === "pr.merged" ? "merged" : "closed" };
+        // Sweeper closes (§7.5) carry `lease_release` (e.g. "time-exhausted" for `stale`) and a close `reason`.
+        const released = type === "pr.closed" ? releaseOnClose(ctx, pr, ev, requestId) : null;
+        return { pr, state: type === "pr.merged" ? "merged" : "closed", ...(released ? { lease_release: released } : {}) };
       });
     }
     case "pr.checks": {
