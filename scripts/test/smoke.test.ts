@@ -1,0 +1,165 @@
+// Smoke runner against a local stand-in for production: scripts/serve-static.ts serves the site (site/dist when it
+// has been built, else a small fixture), behind a tiny "edge" that adds the CloudFront response headers and routes
+// API paths to a fake Task API, plus a fake artifacts host.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { EXPECTED_CSP, errorShapeProblem } from "../smoke/checks.ts";
+import { parseArgs, renderHuman, runSmoke } from "../smoke/cli.ts";
+
+const repoRoot = resolve(import.meta.dirname, "../..");
+const tmp = mkdtempSync(join(tmpdir(), "smoke-test-"));
+const KEY = ["join", "findings", "board", "status"];
+
+function siteRoot(): string {
+  const dist = join(repoRoot, "site", "dist");
+  if (existsSync(join(dist, "index.html")) && existsSync(join(dist, "swarm", "protocol.txt"))) return dist;
+  const dir = join(tmp, "site");
+  for (const p of KEY) {
+    mkdirSync(join(dir, p), { recursive: true });
+    writeFileSync(join(dir, p, "index.html"), `<!doctype html><title>${p}</title>`);
+  }
+  mkdirSync(join(dir, "swarm"), { recursive: true });
+  writeFileSync(join(dir, "index.html"), "<!doctype html><title>home</title>");
+  writeFileSync(join(dir, "swarm", "protocol.txt"), "protocol\n");
+  return dir;
+}
+
+const state = { broken: false };
+let staticProc: ChildProcess;
+let edge: Server;
+let artifacts: Server;
+let base = "";
+let artifactsBase = "";
+const staticPort = 4400 + Math.floor(Math.random() * 500);
+
+function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
+  res.writeHead(status, { "content-type": "application/json", "x-content-type-options": "nosniff", ...extra }).end(JSON.stringify(body));
+}
+
+function fakeApi(req: IncomingMessage, res: ServerResponse): void {
+  const p = new URL(req.url ?? "/", "http://x").pathname;
+  if (p === "/healthz") return json(res, 200, { ok: true });
+  if (p === "/api/v1/queue") return json(res, 200, { generated_at: "2026-12-10T00:00:00Z", open: 3 });
+  if (p === "/internal/events" && req.method === "POST") return state.broken ? json(res, 200, { ok: true }) : json(res, 401, { error: "unauthenticated", reason: "missing-headers" });
+  if (p === "/api/v1/status") return json(res, 200, { protocol: { version: "0.1.0", sha256: "a".repeat(64) } });
+  if (p === "/api/v1/protocol/latest") return json(res, 200, { version: "0.1.0" });
+  if (p.startsWith("/findings/FND-")) {
+    res.writeHead(404, { "content-type": "text/html", "x-robots-tag": "noindex, nofollow" }).end('<meta name="robots" content="noindex, nofollow">');
+    return;
+  }
+  return json(res, 404, { error: "invalid-input", reason: "not-found: route" });
+}
+
+beforeAll(async () => {
+  staticProc = spawn("bun", [join(repoRoot, "scripts", "serve-static.ts"), siteRoot(), String(staticPort)], { stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise<void>((ok) => staticProc.stdout!.once("data", () => ok()));
+  edge = createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://x").pathname;
+    const headers: Record<string, string> = { "strict-transport-security": "max-age=86400", "x-content-type-options": "nosniff" };
+    if (!(state.broken && p === "/")) headers["content-security-policy"] = EXPECTED_CSP;
+    if (state.broken && p === "/join") headers["set-cookie"] = "tracker=1";
+    if (/^\/(api|auth|internal)\//.test(p) || p === "/healthz" || p.startsWith("/findings/FND-")) {
+      for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+      return fakeApi(req, res);
+    }
+    const up = request({ host: "127.0.0.1", port: staticPort, path: req.url, method: req.method }, (r) => {
+      res.writeHead(r.statusCode ?? 502, { ...r.headers, ...headers });
+      r.pipe(res);
+    });
+    up.end();
+  });
+  artifacts = createServer((req, res) => {
+    if (req.url === "/logs/job-1/log.txt") res.writeHead(200, { "content-type": "text/plain", "content-security-policy": state.broken ? "default-src 'none'" : "sandbox", "x-content-type-options": "nosniff" }).end("log\n");
+    else res.writeHead(404).end();
+  });
+  await new Promise<void>((ok) => edge.listen(0, "127.0.0.1", () => ok()));
+  await new Promise<void>((ok) => artifacts.listen(0, "127.0.0.1", () => ok()));
+  base = `http://127.0.0.1:${(edge.address() as { port: number }).port}`;
+  artifactsBase = `http://127.0.0.1:${(artifacts.address() as { port: number }).port}`;
+});
+
+afterAll(() => {
+  staticProc?.kill();
+  edge?.close();
+  artifacts?.close();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe("smoke runner", () => {
+  it("validates 01 §6.3 error bodies", () => {
+    expect(errorShapeProblem('{"error":"invalid-input","reason":"x"}')).toBeNull();
+    expect(errorShapeProblem('{"error":"nope"}')).toMatch(/category/);
+    expect(errorShapeProblem('{"error":"paused","stack":"..."}')).toMatch(/unexpected/);
+    expect(errorShapeProblem("<html>")).toMatch(/JSON/);
+  });
+
+  it("parses arguments", () => {
+    expect(parseArgs(["--", "--base", "https://staging.shrincs.review"])).toMatchObject({ mode: "smoke", base: "https://staging.shrincs.review" });
+    expect(parseArgs(["phase-exit", "--phase", "2", "--base", "https://staging.shrincs.review", "--json"])).toMatchObject({ mode: "phase-exit", phase: 2, json: true });
+    expect(() => parseArgs([])).toThrow(/--base/);
+    expect(() => parseArgs(["phase-exit", "--base", "https://x.test"])).toThrow(/phase/);
+    expect(() => parseArgs(["--base", "https://x.test/path"])).toThrow(/origin/);
+  });
+
+  it("passes against a correct deployment", async () => {
+    state.broken = false;
+    const r = await runSmoke(parseArgs(["--base", base, "--artifacts", artifactsBase, "--log-path", "/logs/job-1/log.txt"]));
+    expect(r.results.filter((c) => !c.ok)).toEqual([]);
+    expect(r.ok).toBe(true);
+    const names = r.results.map((c) => c.name);
+    for (const n of ["GET /", "GET /join", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP"]) {
+      expect(names).toContain(n);
+    }
+    expect(renderHuman(r)).toMatch(/0 failed: OK/);
+  });
+
+  it("fails on missing CSP, cookies, an unauthenticated internal route and a non-sandboxed log", async () => {
+    state.broken = true;
+    try {
+      const r = await runSmoke(parseArgs(["--base", base, "--artifacts", artifactsBase, "--log-path", "/logs/job-1/log.txt"]));
+      const failed = r.results.filter((c) => !c.ok).map((c) => c.name);
+      expect(r.ok).toBe(false);
+      expect(failed).toEqual(expect.arrayContaining(["CSP /", "no cookies /join", "POST /internal/events unsigned", "artifacts /logs/job-1/log.txt CSP"]));
+    } finally {
+      state.broken = false;
+    }
+  });
+
+  it("phase-exit runs the HTTP checks and prints the manual evidence checklist", async () => {
+    const p1 = await runSmoke(parseArgs(["phase-exit", "--phase", "1", "--base", base, "--allow-http"]));
+    expect(p1.ok).toBe(true);
+    expect(renderHuman(p1)).toMatch(/simulate-principal-policy/);
+    expect(renderHuman(p1)).toMatch(/aws ssm start-session/);
+    expect(renderHuman(p1)).toMatch(/litestream restore/);
+    const strict = await runSmoke(parseArgs(["phase-exit", "--phase", "1", "--base", base]));
+    expect(strict.results.find((c) => c.name === "base is https")?.ok).toBe(false);
+    const p2 = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--base", base, "--allow-http"]));
+    expect(p2.results.filter((c) => !c.ok)).toEqual([]);
+    expect(p2.manual.map((m) => m.criterion).join("\n")).toMatch(/trailers/);
+  });
+
+  it("CLI prints JSON, exits 0 when healthy and 1 on failure", async () => {
+    const cli = (args: string[]) => new Promise<{ code: number | null; stdout: string }>((ok) => {
+      const p = spawn("bun", [join(repoRoot, "scripts", "smoke", "cli.ts"), ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "";
+      p.stdout.on("data", (d: Buffer) => { stdout += d.toString(); });
+      p.on("close", (code) => ok({ code, stdout }));
+    });
+    const good = await cli(["--base", base, "--json"]);
+    expect(good.code).toBe(0);
+    expect(JSON.parse(good.stdout)).toMatchObject({ ok: true, mode: "smoke" });
+    state.broken = true;
+    try {
+      const bad = await cli(["--base", base, "--json"]);
+      expect(bad.code).toBe(1);
+      expect(JSON.parse(bad.stdout)).toMatchObject({ ok: false });
+    } finally {
+      state.broken = false;
+    }
+    expect(spawnSync("bun", [join(repoRoot, "scripts", "smoke", "cli.ts")], { encoding: "utf8" }).status).toBe(2);
+  });
+});
