@@ -161,6 +161,18 @@ describe("merge-queue main", () => {
     expect(gql).toEqual(["entry", "enqueue"]);
     expect(f.requests.every((q) => q.url.origin !== GH || q.headers.authorization === "Bearer ghs_test")).toBe(true);
   });
+
+  it("before main exists: merge-queue.base-missing and a clean empty run (ADR 5062)", async () => {
+    const lines: string[] = [];
+    const f = fakeFetch(
+      gh("GET", `/repos/${REPO}/contents/policy/paths.yaml`, () => jsonResponse({ message: "No commit found for the ref main" }, 404)),
+      gh("GET", `/repos/${REPO}/git/ref/heads/main`, () => jsonResponse({ message: "Git Repository is empty." }, 409)),
+    );
+    const h = makeMergeQueueHandler({ AWS_REGION: "us-east-1", CONTENT_REPO: REPO, BROKER_FUNCTION_NAME: "broker-merge", GITHUB_API_BASE: GH },
+      { invoker: new FakeInvoker({ "broker-merge": brokerToken }), fetch: f, sleep: async () => {}, logger: { ...silentLogger, warn: (m: string) => void lines.push(m) } });
+    expect(await h({})).toEqual({ enqueued: [], skipped: {}, calls: 2, truncated: false, base_missing: true });
+    expect(lines).toEqual(["merge-queue.base-missing"]);
+  });
 });
 
 describe("reconciler main", () => {
@@ -258,6 +270,17 @@ describe("sweeper main", () => {
     expect(labels).toEqual([{ labels: ["kind:proposal", "hygiene:conflict"] }]);
     const st = JSON.parse((await store.get("audit", "sweeper/state.json"))!.toString());
     expect(st).toMatchObject({ phase: "done", main_sha: SHA, conflict_since: { 4: NOW.toISOString() } });
+  });
+
+  it("before main exists: sweeper.base-missing, no error, and the day's sweep is not marked done (ADR 5062)", async () => {
+    const lines: string[] = [];
+    const f = fakeFetch(gh("GET", `/repos/${REPO}/git/ref/heads/main`, () => jsonResponse({ message: "Not Found" }, 404)));
+    const store = new MemoryObjectStore();
+    const h = makeSweeperHandler({ ...base, BROKER_FUNCTION_NAME: "broker-sweeper", CHECKPOINT_BUCKET: "audit" },
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: new FakeInvoker({ "broker-sweeper": brokerToken }), store, fetch: f, sleep: async () => {}, now, logger: { ...silentLogger, warn: (m: string) => void lines.push(m) }, scratchDir: mkdtempSync(join(tmpdir(), "sweep-")) });
+    expect(await h({}, { getRemainingTimeInMillis: () => 600_000 })).toMatchObject({ done: false, skipped: "base-missing" });
+    expect(lines).toEqual(["sweeper.base-missing"]);
+    expect(JSON.parse((await store.get("audit", "sweeper/state.json"))!.toString())).toMatchObject({ phase: "discussions" });
   });
 });
 

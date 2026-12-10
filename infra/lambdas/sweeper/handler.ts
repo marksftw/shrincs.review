@@ -56,6 +56,8 @@ export interface SweepResult {
   warned: number[];
   closed: { pr: number; reason: string }[];
   calls: number;
+  /** Set by main when the run could not start, e.g. `base-missing` before main exists (ADR 5062). */
+  skipped?: "base-missing";
 }
 
 class OutOfBudget extends Error {}

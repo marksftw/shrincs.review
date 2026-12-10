@@ -19,6 +19,8 @@ export interface MergeQueueResult {
   calls: number;
   /** True when the run stopped at the per-run API or enqueue bound; the next run continues. */
   truncated: boolean;
+  /** Set by main when the base branch does not exist yet; nothing was looked at (ADR 5062). */
+  base_missing?: true;
 }
 
 export interface MergeQueueEvent {

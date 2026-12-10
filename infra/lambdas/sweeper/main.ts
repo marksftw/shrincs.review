@@ -13,11 +13,11 @@ import { S3ObjectStore } from "../lib/aws/s3.ts";
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
 import { BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
-import { GitHubClient } from "../lib/github.ts";
+import { BaseBranchMissingError, GitHubClient } from "../lib/github.ts";
 import type { FetchLike, FunctionInvoker, ObjectStore, SecretStore, TokenSource } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
 import { extractTarGz } from "../lib/tar.ts";
-import { Sweeper } from "./handler.ts";
+import { Sweeper, type SweepResult } from "./handler.ts";
 import type { SweepCheckRun, SweepDiscussion, SweepPull, SweeperConfig, SweeperGithubPort } from "./ports.ts";
 
 export const REQUIRED_ENV = [
@@ -144,7 +144,7 @@ export function makeSweeperHandler(env: Record<string, string | undefined>, port
       config,
       github: githubPort(gh, e.CONTENT_REPO),
       loadMain: async () => {
-        const sha = await gh.getRef(`heads/${branch}`);
+        const sha = await gh.getBranchSha(branch); // BaseBranchMissingError until main exists (ADR 5062)
         const dir = join(ports.scratchDir ?? tmpdir(), `sweeper-${sha}-${randomUUID()}`);
         mkdirSync(dir, { recursive: true });
         try {
@@ -164,7 +164,16 @@ export function makeSweeperHandler(env: Record<string, string | undefined>, port
       now,
       log: (m, d) => log.info(m, d),
     });
-    const r = await sweeper.run();
+    let r: SweepResult;
+    try {
+      r = await sweeper.run();
+    } catch (e) {
+      if (!(e instanceof BaseBranchMissingError)) throw e;
+      // Expected before main is first pushed: nothing to derive from, and PRs can only target an existing base.
+      // The day's state stays at its phase, so the next hourly run starts over once main exists.
+      log.warn("sweeper.base-missing", { branch: e.branch, status: e.status, github_calls: gh.used });
+      return { phase: "discussions", done: false, relabelled: 0, warned: [], closed: [], calls: gh.used, skipped: "base-missing" } satisfies SweepResult;
+    }
     log.info("sweeper.done", { ...r, github_calls: gh.used });
     return r;
   };
