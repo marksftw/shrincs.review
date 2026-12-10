@@ -89,6 +89,15 @@ export interface DerivedGraveyardEntry {
   at: string;
 }
 
+/**
+ * Supermajority test. Policy ratios are written to two decimals (0.67 means two-thirds, 01 §5.11),
+ * so the observed ratio is compared after rounding to two decimals (ADR 0008).
+ */
+export function meetsRatio(part: number, total: number, ratio: number): boolean {
+  if (total <= 0) return false;
+  return Math.round((part / total) * 100) / 100 >= ratio;
+}
+
 const RANK: Record<Severity, number> = { informational: 0, low: 1, medium: 2, high: 3, critical: 4 };
 export function severityRank(s: Severity): number {
   return RANK[s];
@@ -248,18 +257,18 @@ export function evaluateRound(findingId: string, claimed: Severity, round: numbe
   const sm = q.supermajority;
   for (const s of levels) {
     const sup = supportAt(t.S, s);
-    if (sup.length >= Q(s) + sm.accept_extra_over_quorum && sup.length / t.total >= sm.accept_ratio && (!badgeAt(s) || sup.some((r) => r.human_badge))) {
+    if (sup.length >= Q(s) + sm.accept_extra_over_quorum && meetsRatio(sup.length, t.total, sm.accept_ratio) && (!badgeAt(s) || sup.some((r) => r.human_badge))) {
       return { state: "accepted", verified: s, escalated: true, badge_met: badgeAt(s) ? true : undefined, explanation: `step 4: supermajority ${sup.length}/${t.total} support at ${s} or above` };
     }
   }
   // ADR-1002: "including the badge holder if one participated and opposed acceptance" adds no extra condition here;
   // the badge holder's refutation is simply counted in R. Ratios compare against the literal policy values.
-  if (t.R.length >= Q(claimed) && t.R.length / t.total >= sm.refute_ratio) {
+  if (t.R.length >= Q(claimed) && meetsRatio(t.R.length, t.total, sm.refute_ratio)) {
     return { state: "refuted", escalated: true, explanation: `step 4: supermajority ${t.R.length}/${t.total} refute` };
   }
   let best: [string, number] = ["", 0];
   for (const [id, v] of t.D) if (v.length > best[1] || (v.length === best[1] && id < best[0])) best = [id, v.length];
-  if (best[1] >= sm.duplicate_min && best[1] / t.total >= sm.duplicate_ratio) {
+  if (best[1] >= sm.duplicate_min && meetsRatio(best[1], t.total, sm.duplicate_ratio)) {
     return { state: "duplicate", duplicate_of: best[0], escalated: true, explanation: `step 4: supermajority ${best[1]}/${t.total} name ${best[0]}` };
   }
   return { state: "maintainer-decision", escalated: true, explanation: "step 4: no supermajority after escalation; a maintainer DEC- decides (REQ-208)" };
