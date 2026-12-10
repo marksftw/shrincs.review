@@ -1,0 +1,348 @@
+// Task API (01 §6) as a Hono app. createApp(deps) wires routes to the service modules.
+import { Hono, type Context } from "hono";
+import { listAudit, verifyDbChain } from "./audit.ts";
+import {
+  authenticate, checkMaintainerFresh, checkOriginAndCsrf, createSession, devicePoll, deviceStart, listSessions, recheckTier,
+  refreshSession, revokeSession, signIn, type Auth,
+} from "./auth.ts";
+import { makeCtx, type Ctx, type Deps } from "./context.ts";
+import { get, run } from "./db.ts";
+import {
+  attention, claimTask, extend, heartbeat, leasePublic, leaseRow, linkSubmission, nextTask, postNote, release, reserveIds, sweep, type LeaseRow,
+} from "./leases.ts";
+import {
+  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, report, revoke, updateProfile,
+  verifyHmac, verifyLease,
+} from "./ops.ts";
+import { RateLimiter } from "./ratelimit.ts";
+import { INTAKE_CSP, buildSnapshot, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
+import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
+import { all } from "./db.ts";
+import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
+
+export const PUBLIC_BODY_LIMIT = 64 * 1024;
+export const INTERNAL_BODY_LIMIT = 512 * 1024;
+const CACHE_MS = 15_000;
+
+type Env = { Variables: { requestId: string; raw: string } };
+
+export interface App {
+  app: Hono<Env>;
+  ctx: Ctx;
+  limiter: RateLimiter;
+  sweep: (now?: Date) => { expired: string[] };
+}
+
+export function createApp(deps: Deps): App {
+  const ctx = makeCtx(deps);
+  importRepo(ctx, "startup", "system:import");
+  const limiter = new RateLimiter();
+  const cache = new Map<string, { at: number; status: number; body: string }>();
+  const rates = ctx.policy.rates as unknown as Record<string, number>;
+  const app = new Hono<Env>();
+
+  const nowMs = () => ctx.now().getTime();
+  const addrKey = (c: Context<Env>): string => {
+    const raw = (c.req.header("x-forwarded-for") ?? "").split(",")[0]?.trim() || c.req.header("x-real-ip") || "unknown";
+    return hmacHex(ctx.secrets.addressHashKey, raw).slice(0, 32); // keyed hash only (REQ-1318)
+  };
+
+  app.use("*", async (c, next) => {
+    c.set("requestId", `req_${randomToken(9)}`);
+    await next();
+    c.header("X-Request-Id", c.get("requestId"));
+    c.header("X-Content-Type-Options", "nosniff");
+    if (c.req.method !== "GET" || c.req.path.startsWith("/api/v1/auth") || c.req.path.startsWith("/auth") || c.req.path.startsWith("/internal")) {
+      c.header("X-Robots-Tag", "noindex, nofollow"); // REQ-605
+    }
+  });
+
+  app.onError((err, c) => {
+    if (err instanceof ApiError) {
+      if (err.retryAfter !== undefined) c.header("Retry-After", String(err.retryAfter));
+      return c.json(err.toJSON(), err.httpStatus as 400);
+    }
+    console.error(err);
+    return c.json({ error: "unavailable", reason: "internal-error" }, 503);
+  });
+  app.notFound((c) => c.json({ error: "invalid-input", reason: "not-found: route" }, 404));
+
+  async function readBody(c: Context<Env>, limit: number): Promise<string> {
+    const len = Number(c.req.header("content-length") ?? "0");
+    if (len > limit) throw new ApiError("invalid-input", `body larger than ${limit} bytes`, undefined, 413);
+    const text = await c.req.text();
+    if (Buffer.byteLength(text) > limit) throw new ApiError("invalid-input", `body larger than ${limit} bytes`, undefined, 413);
+    return text;
+  }
+  async function json(c: Context<Env>, limit = PUBLIC_BODY_LIMIT): Promise<Record<string, unknown>> {
+    const text = await readBody(c, limit);
+    c.set("raw", text);
+    if (!text.trim()) return {};
+    try {
+      const v = JSON.parse(text) as unknown;
+      if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("not an object");
+      return v as Record<string, unknown>;
+    } catch {
+      throw new ApiError("invalid-input", "body must be a JSON object");
+    }
+  }
+
+  function requireAuth(c: Context<Env>): Auth {
+    const a = authenticate(ctx, c.req.header("authorization"), c.req.header("cookie"));
+    if (!a) throw new ApiError("unauthenticated");
+    return a;
+  }
+
+  function publicRead(c: Context<Env>): void {
+    limiter.take(`read:${addrKey(c)}`, rates.public_burst ?? 30, (rates.public_reads_per_minute ?? 120) / 60_000, nowMs(), "public-reads");
+  }
+
+  /** Public reads are served from a 15 s snapshot cache (REQ-604). */
+  function cached(c: Context<Env>, produce: () => { status: number; body: unknown }): Response {
+    publicRead(c);
+    const key = c.req.url;
+    const hit = cache.get(key);
+    if (hit && nowMs() - hit.at < CACHE_MS) return c.body(hit.body, hit.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
+    const r = produce();
+    const body = JSON.stringify(r.body);
+    cache.set(key, { at: nowMs(), status: r.status, body });
+    if (cache.size > 5000) cache.clear();
+    return c.body(body, r.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
+  }
+
+  /**
+   * Mutating contributor/maintainer call: auth, per-identity rate limit, Idempotency-Key (REQ-601), handler.
+   */
+  async function mutate(
+    c: Context<Env>,
+    handler: (auth: Auth, body: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>,
+    opts: { maintainer?: boolean; orchestratorOk?: boolean; status?: number } = {},
+  ): Promise<Response> {
+    const auth = requireAuth(c);
+    const body = await json(c);
+    if (opts.maintainer) {
+      if (!(opts.orchestratorOk && auth.session.role === "orchestrator")) {
+        checkMaintainerFresh(ctx, auth);
+      }
+    }
+    if (auth.viaCookie) checkOriginAndCsrf(ctx, auth, c.req.header("origin"), c.req.header("x-csrf-token"));
+    if (auth.session.role === "orchestrator") {
+      const used = Number(get<{ value: string }>(ctx.db, "SELECT value FROM meta WHERE key = ?", `orch-calls:${auth.session.id}`)?.value ?? 0);
+      if (used >= (rates.orchestrator_mutations_per_run ?? 100)) throw new ApiError("rate-limited", "orchestrator-run-cap", 3600);
+      run(ctx.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `orch-calls:${auth.session.id}`, String(used + 1));
+    } else {
+      limiter.take(`mut:${auth.person}`, rates.contributor_mutations_per_minute ?? 30, (rates.contributor_mutations_per_minute ?? 30) / 60_000, nowMs(), "contributor-mutations");
+    }
+    const key = c.req.header("idempotency-key");
+    if (!key || key.length < 8 || key.length > 200) throw new ApiError("invalid-input", "Idempotency-Key header required (8-200 chars)");
+    const identity = auth.session.role === "orchestrator" ? `run:${auth.session.id}` : `u${auth.person}`;
+    const inputHash = sha256(`${c.req.method} ${c.req.path}\n${c.get("raw") ?? ""}`);
+    const windowStart = iso(new Date(nowMs() - (rates.idempotency_window_hours ?? 24) * 3_600_000));
+    const prev = get<{ input_hash: string; status: number; body: string; at: string }>(ctx.db, "SELECT * FROM idempotency WHERE identity = ? AND key = ?", identity, key);
+    if (prev && prev.at >= windowStart) {
+      if (prev.input_hash !== inputHash) throw new ApiError("idempotency-conflict");
+      return c.body(prev.body, prev.status as 200, { "Content-Type": "application/json", "Idempotent-Replayed": "true" });
+    }
+    let status = opts.status ?? 200;
+    let out: unknown;
+    try {
+      out = await handler(auth, body);
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.category === "rate-limited" || e.category === "unauthenticated" || e.httpStatus >= 500) throw e;
+      status = e.httpStatus;
+      out = e.toJSON();
+      if (e.retryAfter !== undefined) c.header("Retry-After", String(e.retryAfter));
+    }
+    const text = JSON.stringify(out);
+    run(ctx.db, "INSERT OR REPLACE INTO idempotency (identity, key, input_hash, status, body, at) VALUES (?,?,?,?,?,?)", identity, key, inputHash, status, text, iso(ctx.now()));
+    return c.body(text, status as 200, { "Content-Type": "application/json" });
+  }
+
+  const actor = (a: Auth) => (a.session.role === "orchestrator" ? `orchestrator:${a.session.run_id ?? a.session.id}` : `u${a.person}`);
+
+  // ---- public reads ----------------------------------------------------------------------------
+  app.get("/api/v1/protocol/:version", (c) => cached(c, () => {
+    const p = protocolInfo(ctx, c.req.param("version"));
+    if (!p) return { status: 404, body: { error: "invalid-input", reason: "not-found: protocol version" } };
+    return { status: 200, body: p };
+  }));
+  app.get("/api/v1/status", (c) => cached(c, () => ({ status: 200, body: statusObject(ctx) })));
+  app.get("/api/v1/tasks", (c) => cached(c, () => {
+    const kind = c.req.query("kind");
+    const state = c.req.query("state");
+    let list = all<TaskRow>(ctx.db, "SELECT * FROM tasks ORDER BY id").map((t) => taskPublic(ctx, t));
+    if (kind) list = list.filter((t) => t.kind === kind);
+    if (state) list = list.filter((t) => t.state === state);
+    return { status: 200, body: { generated_at: iso(ctx.now()), tasks: list } };
+  }));
+  app.get("/api/v1/tasks/:id", (c) => cached(c, () => {
+    const t = taskRow(ctx, c.req.param("id"));
+    if (!t) return { status: 404, body: { error: "invalid-input", reason: "not-found: task" } };
+    return { status: 200, body: taskPublic(ctx, t) };
+  }));
+  app.get("/api/v1/leases", (c) => {
+    if (c.req.query("include_grace") === "1") {
+      // Grace-period leases are for internal hygiene checks: HMAC-authenticated, never cached.
+      verifyHmac(ctx, { timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") }, "", { dedupe: false });
+      const since = iso(new Date(nowMs() - ctx.policy.leases.grace_minutes * MIN));
+      return c.json({ leases: snapshotLeases(ctx, `state = 'active' OR (state IN ('expired','released') AND ended_at >= '${since}')`) });
+    }
+    return cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), leases: snapshotLeases(ctx) } }));
+  });
+  app.get("/api/v1/audit", (c) => cached(c, () => {
+    const after = Number(c.req.query("after") ?? 0) || 0;
+    const limit = Math.min(500, Number(c.req.query("limit") ?? 100) || 100);
+    const entries = listAudit(ctx.db, { after, limit, object: c.req.query("object"), op: c.req.query("op") });
+    return { status: 200, body: { entries, next_after: entries.length === limit ? entries[entries.length - 1]?.seq ?? null : null } };
+  }));
+  app.get("/api/v1/audit/verify", (c) => cached(c, () => ({ status: 200, body: verifyDbChain(ctx.db) })));
+  app.get("/api/v1/snapshot", (c) => cached(c, () => ({ status: 200, body: buildSnapshot(ctx) })));
+
+  // ---- auth --------------------------------------------------------------------------------------
+  app.post("/api/v1/auth/device/start", async (c) => {
+    await json(c);
+    const a = addrKey(c);
+    limiter.take(`signin:${a}`, rates.signin_start_per_hour_per_address ?? 30, (rates.signin_start_per_hour_per_address ?? 30) / 3_600_000, nowMs(), "sign-in-start-per-address");
+    limiter.take("signin:global", rates.signin_start_global_per_hour ?? 300, (rates.signin_start_global_per_hour ?? 300) / 3_600_000, nowMs(), "sign-in-start-global");
+    return c.json(await deviceStart(ctx, c.get("requestId")));
+  });
+  app.post("/api/v1/auth/device/poll", async (c) => {
+    const body = await json(c);
+    if (typeof body.poll_token !== "string") throw new ApiError("invalid-input", "poll_token");
+    const r = await devicePoll(ctx, body.poll_token, c.get("requestId"));
+    if (r.body.status === "ok") {
+      const person = (r.body.person as { id: number }).id;
+      run(ctx.db, "INSERT INTO signin_addresses (addr_hash, person, at) VALUES (?,?,?)", addrKey(c), person, iso(ctx.now()));
+    }
+    return c.json(r.body, r.status as 200);
+  });
+  app.post("/api/v1/auth/refresh", async (c) => {
+    const body = await json(c);
+    if (typeof body.refresh_token !== "string") throw new ApiError("invalid-input", "refresh_token");
+    return c.json(refreshSession(ctx, body.refresh_token, c.get("requestId")));
+  });
+  app.post("/api/v1/auth/recheck-tier", (c) => mutate(c, (a) => recheckTier(ctx, a.person, c.get("requestId"))));
+  app.get("/api/v1/auth/sessions", (c) => {
+    const a = requireAuth(c);
+    return c.json({ sessions: listSessions(ctx, a.person) });
+  });
+  app.delete("/api/v1/auth/sessions/:id", (c) => mutate(c, (a) => revokeSession(ctx, a.person, c.req.param("id"), c.get("requestId"))));
+
+  // Browser web flow (maintainers, badge confirmations). GitHub interaction is behind GitHubClient.
+  app.get("/auth/github/login", (c) => {
+    const state = randomToken(18);
+    run(ctx.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `oauth-state:${sha256(state)}`, iso(ctx.now()));
+    c.header("Set-Cookie", `__Host-shrincs_oauth=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`);
+    return c.redirect(ctx.github.webAuthorizeUrl(state), 302);
+  });
+  app.get("/auth/github/callback", async (c) => {
+    const state = c.req.query("state") ?? "";
+    const code = c.req.query("code") ?? "";
+    const cookieState = /(?:^|;\s*)__Host-shrincs_oauth=([^;]+)/.exec(c.req.header("cookie") ?? "")?.[1];
+    const stored = get<{ value: string }>(ctx.db, "SELECT value FROM meta WHERE key = ?", `oauth-state:${sha256(state)}`);
+    if (!state || cookieState !== state || !stored || nowMs() - new Date(stored.value).getTime() > 10 * MIN) throw new ApiError("unauthenticated", "oauth-state-invalid");
+    run(ctx.db, "DELETE FROM meta WHERE key = ?", `oauth-state:${sha256(state)}`);
+    const tok = await ctx.github.exchangeWebCode(code);
+    if (!tok) throw new ApiError("unauthenticated", "oauth-code-invalid");
+    const r = await signIn(ctx, tok.token, "browser", c.get("requestId"));
+    c.header("Set-Cookie", `__Host-shrincs_session=${String(r.access_token)}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400`);
+    return c.json({ session_id: r.session_id, role: r.role, csrf_token: r.csrf_token, person: r.person });
+  });
+
+  // ---- me ------------------------------------------------------------------------------------------
+  app.get("/api/v1/me", (c) => c.json(me(ctx, requireAuth(c).person)));
+  app.put("/api/v1/me/profile", (c) => mutate(c, (a, b) => updateProfile(ctx, a.person, b, c.get("requestId"))));
+  app.get("/api/v1/me/attention", (c) => c.json(attention(ctx, requireAuth(c).person)));
+  app.get("/api/v1/me/ledger", (c) => c.json(myLedger(ctx, requireAuth(c).person)));
+
+  // ---- leasing -------------------------------------------------------------------------------------
+  app.post("/api/v1/leases/next", (c) => mutate(c, (a, b) => {
+    limiter.interval(`next:${a.person}`, (rates.next_task_min_interval_seconds ?? 10) * 1000, nowMs(), "next-task-interval");
+    sweep(ctx);
+    return nextTask(ctx, a.person, b, c.get("requestId"));
+  }));
+  app.post("/api/v1/leases/claim", (c) => mutate(c, (a, b) => {
+    sweep(ctx);
+    return claimTask(ctx, a.person, b, c.get("requestId"));
+  }));
+  app.post("/api/v1/leases/:id/heartbeat", (c) => mutate(c, (a, b) => {
+    sweep(ctx);
+    return heartbeat(ctx, a.person, c.req.param("id"), b, c.get("requestId"));
+  }));
+  app.post("/api/v1/leases/:id/extend", (c) => mutate(c, (a, b) => extend(ctx, a.person, c.req.param("id"), b, c.get("requestId"))));
+  app.post("/api/v1/leases/:id/notes", (c) => mutate(c, (a, b) => postNote(ctx, a.person, c.req.param("id"), b, c.get("requestId"))));
+  app.post("/api/v1/leases/:id/release", (c) => mutate(c, (a, b) => release(ctx, a.person, c.req.param("id"), b, c.get("requestId"))));
+  app.post("/api/v1/leases/:id/submissions", (c) => mutate(c, (a, b) => {
+    sweep(ctx);
+    const l = leaseRow(ctx, c.req.param("id"));
+    if (!l || l.holder !== a.person) throw new ApiError("invalid-input", "not-found: lease", undefined, 404);
+    return linkSubmission(ctx, `u${a.person}`, l, b, c.get("requestId"));
+  }));
+  app.get("/api/v1/leases/:id", (c) => cached(c, () => {
+    const l = leaseRow(ctx, c.req.param("id"));
+    return l ? { status: 200, body: leasePublic(ctx, l) } : { status: 404, body: { error: "invalid-input", reason: "not-found: lease" } };
+  }));
+  app.post("/api/v1/ids/reserve", (c) => mutate(c, (a, b) => reserveIds(ctx, a.person, b, c.get("requestId"))));
+
+  // ---- reviews, questions, reports ----------------------------------------------------------------
+  app.post("/api/v1/reviews/:id/confirm-human", (c) => mutate(c, (a) => {
+    if (a.session.channel !== "browser") throw new ApiError("not-eligible", "browser-confirmation-required");
+    return confirmHuman(ctx, a.person, c.req.param("id"), c.get("requestId"));
+  }));
+  app.post("/api/v1/questions/:n/accept-answer", (c) => mutate(c, (a, b) => acceptAnswer(ctx, a.person, Number(c.req.param("n")), b, c.get("requestId"))));
+  app.post("/api/v1/reports/prior-work", (c) => mutate(c, (a, b) => report(ctx, a.person, "prior-work", b, c.get("requestId"))));
+  app.post("/api/v1/reports/content-concern", (c) => mutate(c, (a, b) => report(ctx, a.person, "content-concern", b, c.get("requestId"))));
+
+  // ---- admin -----------------------------------------------------------------------------------------
+  app.post("/api/v1/admin/leases/:id/reassign", (c) => mutate(c, (a, b) => reassign(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true, orchestratorOk: true }));
+  app.post("/api/v1/admin/leases/:id/revoke", (c) => mutate(c, (a, b) => revoke(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true }));
+  app.post("/api/v1/admin/prs/:pr/approve-runner", (c) => mutate(c, (a, b) => approveRunner(ctx, a.person, Number(c.req.param("pr")), b, c.get("requestId")), { maintainer: true }));
+  app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
+
+  // ---- internal (HMAC) -------------------------------------------------------------------------------
+  const hmacHeaders = (c: Context<Env>) => ({ timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") });
+  app.post("/internal/events", async (c) => {
+    const raw = await readBody(c, INTERNAL_BODY_LIMIT);
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      throw new ApiError("invalid-input", "body must be JSON");
+    }
+    return c.json({ delivery, result: handleEvent(ctx, ev, `delivery:${delivery}`) });
+  });
+  app.post("/internal/quotas/consume", async (c) => {
+    const raw = await readBody(c, PUBLIC_BODY_LIMIT);
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
+    return c.json(consumeQuota(ctx, JSON.parse(raw || "{}") as Record<string, unknown>, `delivery:${delivery}`));
+  });
+  app.get("/internal/leases/verify", (c) => {
+    verifyHmac(ctx, hmacHeaders(c), "", { dedupe: false });
+    sweep(ctx);
+    return c.json(verifyLease(ctx, { lease: c.req.query("lease"), holder: c.req.query("holder"), finding: c.req.query("finding") }));
+  });
+  app.post("/internal/orchestrator/credential", async (c) => {
+    const raw = await readBody(c, PUBLIC_BODY_LIMIT);
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
+    const body = JSON.parse(raw || "{}") as { run_id?: string };
+    if (typeof body.run_id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(body.run_id)) throw new ApiError("invalid-input", "run_id");
+    const t = createSession(ctx, 0, "orchestrator", "run", { runId: body.run_id, ttlMs: ctx.config.orchestratorRunMinutes * MIN });
+    return c.json({ delivery, access_token: t.access_token, expires_at: t.access_expires_at, session_id: t.session_id });
+  });
+
+  // ---- intake HTML fallback (REQ-1211) ---------------------------------------------------------------
+  app.get("/findings/:id", (c) => {
+    publicRead(c);
+    const r = renderIntake(ctx, c.req.param("id"));
+    c.header("Content-Security-Policy", INTAKE_CSP);
+    c.header("X-Robots-Tag", "noindex, nofollow");
+    c.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
+    c.header("Cache-Control", "public, max-age=60");
+    return c.html(r.html, r.status as 200);
+  });
+
+  return { app, ctx, limiter, sweep: (now?: Date) => sweep(ctx, now ?? ctx.now()) };
+}
+
+export type { LeaseRow };

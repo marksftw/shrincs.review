@@ -1,0 +1,168 @@
+// SQLite adapter (ADR 0002): node:sqlite DatabaseSync, WAL, busy_timeout=5000, BEGIN IMMEDIATE per mutation.
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+
+export type Db = DatabaseSync;
+export type Param = SQLInputValue;
+
+const MIGRATIONS: string[] = [
+  // 1: core schema
+  `
+  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE people (
+    id INTEGER PRIMARY KEY, login TEXT NOT NULL, created_at TEXT NOT NULL,
+    tier TEXT NOT NULL DEFAULT 'T0', tier_inputs TEXT NOT NULL DEFAULT '{}', tier_checked_at TEXT,
+    employers TEXT NOT NULL DEFAULT '[]', funders TEXT NOT NULL DEFAULT '[]', author_ties TEXT,
+    profile_declared INTEGER NOT NULL DEFAULT 0,
+    capability TEXT NOT NULL DEFAULT '{}', cooldown_until TEXT, probation_started TEXT,
+    suspended_reason TEXT, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE sessions (
+    id TEXT PRIMARY KEY, person INTEGER NOT NULL, role TEXT NOT NULL, channel TEXT NOT NULL,
+    access_hash TEXT NOT NULL UNIQUE, access_expires TEXT NOT NULL,
+    refresh_hash TEXT UNIQUE, refresh_expires TEXT, prev_refresh_hash TEXT,
+    csrf_hash TEXT, run_id TEXT, created_at TEXT NOT NULL, authenticated_at TEXT NOT NULL, revoked_at TEXT
+  );
+  CREATE TABLE device_flows (
+    poll_hash TEXT PRIMARY KEY, device_code TEXT NOT NULL, interval INTEGER NOT NULL,
+    expires_at TEXT NOT NULL, created_at TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE signin_addresses (addr_hash TEXT NOT NULL, person INTEGER, at TEXT NOT NULL);
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, scope TEXT NOT NULL,
+    scope_by_maintainer INTEGER NOT NULL DEFAULT 0, targets TEXT NOT NULL DEFAULT '[]',
+    baseline TEXT NOT NULL DEFAULT 'R0', pins TEXT NOT NULL DEFAULT '[]', skill_track TEXT NOT NULL,
+    min_tier TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]', slots INTEGER NOT NULL, badge_slots INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 0, points_basis TEXT NOT NULL, deliverable TEXT NOT NULL DEFAULT '',
+    base_state TEXT NOT NULL, synthetic INTEGER NOT NULL DEFAULT 0, subject TEXT, subject_round INTEGER,
+    subject_authors TEXT NOT NULL DEFAULT '[]', subject_severity TEXT, available_at TEXT NOT NULL,
+    flagged INTEGER NOT NULL DEFAULT 0, path TEXT, imported_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX tasks_subject ON tasks(kind, subject, subject_round) WHERE synthetic = 1 AND subject IS NOT NULL;
+  CREATE TABLE leases (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL, slot INTEGER NOT NULL, holder INTEGER NOT NULL, kind TEXT NOT NULL,
+    agent TEXT NOT NULL, issued_at TEXT NOT NULL, last_heartbeat_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+    hard_deadline TEXT NOT NULL, extensions_used INTEGER NOT NULL DEFAULT 0, points_locked INTEGER,
+    state TEXT NOT NULL, release_reason TEXT, ended_at TEXT, hb_seq INTEGER NOT NULL DEFAULT 0,
+    ext_seq INTEGER NOT NULL DEFAULT 0, last_checkpoint_at TEXT NOT NULL, reassigned_at TEXT, public_reason TEXT
+  );
+  CREATE UNIQUE INDEX leases_one_active_per_slot ON leases(task, slot) WHERE state = 'active';
+  CREATE INDEX leases_holder ON leases(holder, state);
+  CREATE TABLE lease_ids (id TEXT PRIMARY KEY, lease TEXT, prefix TEXT NOT NULL, person INTEGER NOT NULL, at TEXT NOT NULL, preallocated INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE submissions (
+    lease TEXT NOT NULL, pr INTEGER NOT NULL, pr_url TEXT NOT NULL, claim_hash TEXT NOT NULL, receipt_time TEXT NOT NULL,
+    closing INTEGER NOT NULL, finding_id TEXT, at TEXT NOT NULL, PRIMARY KEY (lease, pr)
+  );
+  CREATE TABLE notes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, lease TEXT NOT NULL, task TEXT NOT NULL, author INTEGER NOT NULL,
+    type TEXT NOT NULL, content TEXT NOT NULL, flags TEXT NOT NULL DEFAULT '[]', at TEXT NOT NULL
+  );
+  CREATE TABLE counters (prefix TEXT PRIMARY KEY, next INTEGER NOT NULL);
+  CREATE TABLE audit (
+    seq INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, op TEXT NOT NULL, object TEXT NOT NULL,
+    prior_state TEXT, new_state TEXT, reason TEXT, request_id TEXT NOT NULL, data TEXT,
+    prev_hash TEXT NOT NULL, hash TEXT NOT NULL
+  );
+  CREATE INDEX audit_object ON audit(object);
+  CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+  CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+  CREATE TABLE ledger (
+    seq INTEGER PRIMARY KEY, person INTEGER NOT NULL, centipoints INTEGER NOT NULL, event TEXT NOT NULL,
+    subject TEXT NOT NULL, policy_version TEXT NOT NULL, at TEXT NOT NULL, agent TEXT, reverses INTEGER
+  );
+  CREATE TRIGGER ledger_no_update BEFORE UPDATE ON ledger BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+  CREATE TRIGGER ledger_no_delete BEFORE DELETE ON ledger BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+  CREATE TABLE idempotency (
+    identity TEXT NOT NULL, key TEXT NOT NULL, input_hash TEXT NOT NULL, status INTEGER NOT NULL,
+    body TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (identity, key)
+  );
+  CREATE TABLE deliveries (id TEXT PRIMARY KEY, at TEXT NOT NULL);
+  CREATE TABLE reports (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, reporter INTEGER NOT NULL, object TEXT NOT NULL, url TEXT,
+    note TEXT, at TEXT NOT NULL, state TEXT NOT NULL
+  );
+  CREATE TABLE intake (
+    id TEXT PRIMARY KEY, pr INTEGER NOT NULL, pr_url TEXT NOT NULL, title TEXT NOT NULL, claim TEXT NOT NULL,
+    body TEXT NOT NULL, finding_type TEXT NOT NULL, claimed_severity TEXT NOT NULL, author INTEGER NOT NULL,
+    author_login TEXT NOT NULL, received_at TEXT NOT NULL, state TEXT NOT NULL, redaction TEXT
+  );
+  CREATE TABLE prs (pr INTEGER PRIMARY KEY, author INTEGER NOT NULL, state TEXT NOT NULL, failing_since TEXT, lease TEXT, updated_at TEXT NOT NULL);
+  CREATE TABLE controls (scope TEXT PRIMARY KEY, value TEXT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL);
+  CREATE TABLE runner_approvals (pr INTEGER NOT NULL, head_sha TEXT NOT NULL, by INTEGER NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (pr, head_sha));
+  CREATE TABLE bot_requests (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, signature TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
+  CREATE TABLE human_confirmations (review TEXT PRIMARY KEY, person INTEGER NOT NULL, at TEXT NOT NULL);
+  CREATE TABLE quota_jobs (job_id TEXT PRIMARY KEY, person INTEGER NOT NULL, job_type TEXT NOT NULL, day TEXT NOT NULL, allowed INTEGER NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL);
+  CREATE TABLE review_history (reviewer INTEGER NOT NULL, author INTEGER NOT NULL, subject TEXT NOT NULL, at TEXT NOT NULL, matched INTEGER, violation INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, UNIQUE (reviewer, author, subject));
+  CREATE TABLE merges (subject TEXT PRIMARY KEY, merged_at TEXT NOT NULL);
+  CREATE TABLE advisory (kind TEXT NOT NULL, object TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (kind, object));
+  CREATE TABLE triage_proposals (id TEXT PRIMARY KEY, source_report TEXT NOT NULL, object TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
+  CREATE TABLE orchestrator_runs (id TEXT PRIMARY KEY, at TEXT NOT NULL, data TEXT NOT NULL);
+  `,
+];
+
+export function openDb(path = ":memory:"): Db {
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA busy_timeout = 5000;");
+  if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL;");
+  migrate(db);
+  return db;
+}
+
+export function migrate(db: Db): void {
+  db.exec("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)");
+  const row = db.prepare("SELECT version FROM schema_version").get() as { version: number } | undefined;
+  let v = row?.version ?? 0;
+  if (!row) db.prepare("INSERT INTO schema_version (version) VALUES (0)").run();
+  while (v < MIGRATIONS.length) {
+    const sql = MIGRATIONS[v] as string;
+    const next = v + 1;
+    tx(db, () => {
+      db.exec(sql);
+      db.prepare("UPDATE schema_version SET version = ?").run(next);
+    });
+    v = next;
+  }
+}
+
+const depth = new WeakMap<Db, number>();
+
+/** Run fn inside BEGIN IMMEDIATE (nested calls join the outer transaction). */
+export function tx<T>(db: Db, fn: () => T): T {
+  const d = depth.get(db) ?? 0;
+  if (d > 0) {
+    depth.set(db, d + 1);
+    try {
+      return fn();
+    } finally {
+      depth.set(db, (depth.get(db) ?? 1) - 1);
+    }
+  }
+  db.exec("BEGIN IMMEDIATE");
+  depth.set(db, 1);
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  } finally {
+    depth.set(db, 0);
+  }
+}
+
+export function all<T>(db: Db, sql: string, ...params: Param[]): T[] {
+  return db.prepare(sql).all(...params) as unknown as T[];
+}
+export function get<T>(db: Db, sql: string, ...params: Param[]): T | undefined {
+  return db.prepare(sql).get(...params) as unknown as T | undefined;
+}
+export function run(db: Db, sql: string, ...params: Param[]): { changes: number | bigint; lastInsertRowid: number | bigint } {
+  return db.prepare(sql).run(...params);
+}
+
+export function getMeta(db: Db, key: string): string | undefined {
+  return get<{ value: string }>(db, "SELECT value FROM meta WHERE key = ?", key)?.value;
+}
+export function setMeta(db: Db, key: string, value: string): void {
+  run(db, "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+}

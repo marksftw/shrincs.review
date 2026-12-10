@@ -1,0 +1,76 @@
+import { loadGovernance, loadPolicy, type GovernanceRoster, type Policy, type RepoContent } from "@shrincs/checker";
+import type { Db } from "./db.ts";
+import type { GitHubClient } from "./github.ts";
+import type { Clock } from "./util.ts";
+
+export interface ApiConfig {
+  siteOrigin: string;
+  apiBase: string;
+  protocolVersion: string;
+  contentRepo: string;
+  /** Isolated-runner jobs per identity per UTC day (ADR 4006). */
+  jobQuotaPerDay: number;
+  /** Maintainer browser sign-in freshness for admin mutations (01 §6.1). */
+  maintainerFreshMinutes: number;
+  /** Lifetime of an orchestrator per-run credential. */
+  orchestratorRunMinutes: number;
+  minisignPubkey: string | null;
+}
+
+export interface ApiSecrets {
+  /** Shared HMAC key for /internal/* (03 §2.3 A). */
+  internalHmacKey: string;
+  /** Key for keyed hashes of source addresses (REQ-1318). */
+  addressHashKey: string;
+  /** Key signing requests queued for the bot (accept-answer, REQ-1005). */
+  botRequestKey: string;
+}
+
+export interface Deps {
+  db: Db;
+  clock: Clock;
+  github: GitHubClient;
+  repoRoot: string;
+  config: ApiConfig;
+  secrets: ApiSecrets;
+  /** Random source in [0,1) for dispatch choice and jitter; injectable for tests. */
+  random?: () => number;
+  /** Override policy (tests). Defaults to loadPolicy(repoRoot). */
+  policy?: Policy;
+}
+
+export interface Ctx extends Deps {
+  policy: Policy;
+  governance: GovernanceRoster;
+  /** Last imported checkout of main (work packets embed subject files from it). */
+  repo: RepoContent | null;
+  random: () => number;
+  now(): Date;
+}
+
+export function makeCtx(deps: Deps): Ctx {
+  const policy = deps.policy ?? loadPolicy(deps.repoRoot);
+  const ctx: Ctx = {
+    ...deps,
+    policy,
+    governance: loadGovernance(deps.repoRoot),
+    repo: null,
+    random: deps.random ?? Math.random,
+    now: () => deps.clock.now(),
+  };
+  return ctx;
+}
+
+export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
+  return {
+    siteOrigin: "https://shrincs.review",
+    apiBase: "https://shrincs.review/api/v1",
+    protocolVersion: "0.1.0",
+    contentRepo: "shrincs-review/shrincs.review",
+    jobQuotaPerDay: 10,
+    maintainerFreshMinutes: 15,
+    orchestratorRunMinutes: 60,
+    minisignPubkey: null,
+    ...over,
+  };
+}

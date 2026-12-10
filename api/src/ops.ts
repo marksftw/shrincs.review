@@ -1,0 +1,482 @@
+// Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations.
+import type { Tier } from "@shrincs/checker";
+import { appendAudit } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { deleteControl, setControl } from "./controls.ts";
+import { all, get, run, tx } from "./db.ts";
+import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from "./leases.ts";
+import { effectiveTier, isBadge, isMaintainer, limits, refreshTier, requirePerson } from "./people.ts";
+import { importRepo, recordReviewHistory } from "./tasks.ts";
+import { ApiError, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, safeEqual, sha256, utcDay } from "./util.ts";
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const BANNED_SLUGS = new Set(["none", "self", "n-a", "na", "null"]);
+
+function slugs(v: unknown, field: string): string[] {
+  if (!isStringArray(v)) throw new ApiError("invalid-input", `${field} must be an array of slugs ([] when none)`);
+  for (const s of v) if (!SLUG.test(s) || BANNED_SLUGS.has(s)) throw new ApiError("invalid-input", `${field}: "${s}" is not a canonical lowercase slug`);
+  return [...new Set(v)].sort();
+}
+
+export function updateProfile(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const employers = slugs(body.employers, "employers");
+  const funders = slugs(body.funders, "funders");
+  const ties = body.shrincs_author_ties === undefined || body.shrincs_author_ties === null ? null : String(body.shrincs_author_ties).slice(0, 500);
+  const cap = (body.capability ?? {}) as Record<string, unknown>;
+  const capability = {
+    tracks: isStringArray(cap.tracks) ? cap.tracks : [],
+    tools: isStringArray(cap.tools) ? cap.tools : [],
+    time_budget_minutes: typeof cap.time_budget_minutes === "number" ? cap.time_budget_minutes : null,
+    languages: isStringArray(cap.languages) ? cap.languages : [],
+  };
+  return tx(ctx.db, () => {
+    const p = requirePerson(ctx, person);
+    run(ctx.db, "UPDATE people SET employers = ?, funders = ?, author_ties = ?, capability = ?, profile_declared = 1, updated_at = ? WHERE id = ?",
+      JSON.stringify(employers), JSON.stringify(funders), ties, JSON.stringify(capability), iso(ctx.now()), person);
+    appendAudit(ctx.db, {
+      at: iso(ctx.now()), actor: `u${person}`, op: "person.profile", object: `u${person}`,
+      prior_state: canonical({ employers: parseJson(p.employers, []), funders: parseJson(p.funders, []) }), new_state: canonical({ employers, funders }),
+      request_id: requestId, data: { employers, funders, shrincs_author_ties: ties, capability },
+    });
+    return { employers, funders, shrincs_author_ties: ties, capability };
+  });
+}
+
+export function me(ctx: Ctx, person: number): Record<string, unknown> {
+  const p = requirePerson(ctx, person);
+  const now = ctx.now();
+  const since = iso(new Date(now.getTime() - 24 * HOUR));
+  const count = (sql: string, ...a: (string | number)[]) => get<{ n: number }>(ctx.db, sql, ...a)?.n ?? 0;
+  return {
+    id: p.id,
+    login: p.login,
+    tier: p.tier,
+    effective_tier: effectiveTier(ctx, p),
+    tier_inputs: parseJson(p.tier_inputs, {}),
+    probation: p.probation_started !== null,
+    limits: limits(ctx, p),
+    counters: {
+      active_leases: count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'active'", p.id),
+      non_submitted_releases_24h: count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'released' AND release_reason != 'submitted' AND ended_at >= ?", p.id, since),
+      fulfilled_leases: count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'fulfilled'", p.id),
+    },
+    cooldown_until: p.cooldown_until,
+    badge: isBadge(ctx, p.id),
+    maintainer: isMaintainer(ctx, p.id),
+    employers: parseJson(p.employers, []),
+    funders: parseJson(p.funders, []),
+    shrincs_author_ties: p.author_ties,
+    profile_declared: p.profile_declared === 1,
+    capability: parseJson(p.capability, {}),
+  };
+}
+
+// ---- ledger (REQ-901–903) ---------------------------------------------------------------------------
+
+export interface LedgerInput {
+  person: number;
+  centipoints: number;
+  event: string;
+  subject: string;
+  agent?: unknown;
+}
+
+/** Post one ledger entry. SEAM: amounts come from the outcome engine (checker points rules) via /internal/events. */
+export function postLedger(ctx: Ctx, e: LedgerInput, actor: string, requestId: string, reverses: number | null = null): number {
+  return tx(ctx.db, () => {
+    if (!Number.isInteger(e.centipoints)) throw new ApiError("invalid-input", "centipoints must be an integer");
+    const seq = (get<{ m: number | null }>(ctx.db, "SELECT MAX(seq) AS m FROM ledger")?.m ?? 0) + 1;
+    const at = iso(ctx.now());
+    const pv = ctx.policy.points.version;
+    run(ctx.db, "INSERT INTO ledger (seq, person, centipoints, event, subject, policy_version, at, agent, reverses) VALUES (?,?,?,?,?,?,?,?,?)",
+      seq, e.person, e.centipoints, e.event, e.subject, pv, at, e.agent ? JSON.stringify(e.agent) : null, reverses);
+    appendAudit(ctx.db, { at, actor, op: "ledger.post", object: e.subject, new_state: String(e.centipoints), reason: e.event, request_id: requestId, data: { seq, person: e.person, centipoints: e.centipoints, event: e.event, subject: e.subject, policy_version: pv, at, agent: e.agent ?? null, reverses } });
+    if (get(ctx.db, "SELECT 1 AS x FROM people WHERE id = ?", e.person)) {
+      const t = refreshTier(ctx, e.person);
+      if (t.prior !== t.tier) appendAudit(ctx.db, { at, actor: "system:tier", op: "person.tier", object: `u${e.person}`, prior_state: t.prior, new_state: t.tier, reason: "outcome", request_id: requestId, data: { inputs: t.inputs } });
+    }
+    return seq;
+  });
+}
+
+export function reverseLedger(ctx: Ctx, seq: number, actor: string, requestId: string): number {
+  const e = get<{ person: number; centipoints: number; subject: string; reverses: number | null }>(ctx.db, "SELECT * FROM ledger WHERE seq = ?", seq);
+  if (!e) throw new ApiError("invalid-input", "not-found: ledger entry", undefined, 404);
+  if (get(ctx.db, "SELECT 1 AS x FROM ledger WHERE reverses = ?", seq)) throw new ApiError("invalid-input", "already-reversed");
+  return postLedger(ctx, { person: e.person, centipoints: -e.centipoints, event: "reversal", subject: e.subject }, actor, requestId, seq);
+}
+
+export function myLedger(ctx: Ctx, person: number): Record<string, unknown> {
+  const entries = all<Record<string, unknown>>(ctx.db, "SELECT * FROM ledger WHERE person = ? ORDER BY seq", person).map((e): Record<string, unknown> => ({ ...e, agent: parseJson<unknown>(e.agent as string, null) }));
+  return { entries, total_centipoints: entries.reduce((s, e) => s + Number(e.centipoints), 0), holds: [], policy_version: ctx.policy.points.version };
+}
+
+// ---- reports (REQ-556, REQ-573) -------------------------------------------------------------------------
+
+export function report(ctx: Ctx, person: number, kind: "prior-work" | "content-concern", body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const object = body.object;
+  if (typeof object !== "string" || !/^[A-Za-z]+-[A-Za-z0-9-#]+$/.test(object)) throw new ApiError("invalid-input", "object id");
+  const url = typeof body.url === "string" ? body.url : null;
+  if (kind === "prior-work" && (!url || !/^https?:\/\//.test(url))) throw new ApiError("invalid-input", "url required");
+  const note = typeof body.note === "string" ? body.note.slice(0, 3000) : null;
+  return tx(ctx.db, () => {
+    const now = iso(ctx.now());
+    const id = `RPT-${randomToken(8)}`;
+    run(ctx.db, "INSERT INTO reports (id, kind, reporter, object, url, note, at, state) VALUES (?,?,?,?,?,?,?, 'open')", id, kind, person, object, url, note, now);
+    appendAudit(ctx.db, { at: now, actor: `u${person}`, op: `report.${kind}`, object, new_state: "open", request_id: requestId, data: { report: id, url } });
+    const triage = `TRI-${randomToken(8)}`;
+    run(ctx.db, "INSERT INTO triage_proposals (id, source_report, object, at, state) VALUES (?,?,?,?, 'proposed')", triage, id, object, now);
+    appendAudit(ctx.db, { at: now, actor: "system:dispatcher", op: "triage.propose", object: triage, new_state: "proposed", reason: `${kind} report ${id}`, request_id: requestId });
+    return { report: id, triage_proposal: triage, state: "open" };
+  });
+}
+
+// ---- badge actions (REQ-512, REQ-1005) ----------------------------------------------------------------
+
+export function confirmHuman(ctx: Ctx, person: number, review: string, requestId: string): Record<string, unknown> {
+  if (!/^REV-\d{6,}$/.test(review)) throw new ApiError("invalid-input", "review id");
+  if (!isBadge(ctx, person)) throw new ApiError("not-eligible", "badge-required");
+  return tx(ctx.db, () => {
+    const prev = get<{ person: number; at: string }>(ctx.db, "SELECT * FROM human_confirmations WHERE review = ?", review);
+    if (prev) {
+      if (prev.person !== person) throw new ApiError("not-eligible", "confirmed-by-another-person");
+      return { review, confirmed_at: prev.at };
+    }
+    const owned = get(ctx.db, "SELECT 1 AS x FROM lease_ids WHERE id = ? AND person = ?", review, person);
+    if (!owned) throw new ApiError("not-eligible", "review-not-assigned-to-caller");
+    const now = iso(ctx.now());
+    run(ctx.db, "INSERT INTO human_confirmations (review, person, at) VALUES (?,?,?)", review, person, now);
+    appendAudit(ctx.db, { at: now, actor: `u${person}`, op: "review.confirm-human", object: review, new_state: "confirmed", request_id: requestId });
+    return { review, confirmed_at: now };
+  });
+}
+
+export function acceptAnswer(ctx: Ctx, person: number, discussion: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  if (!isBadge(ctx, person)) throw new ApiError("not-eligible", "badge-required");
+  const comment = body.comment_id;
+  if (typeof comment !== "string" || !comment) throw new ApiError("invalid-input", "comment_id");
+  const id = `BOT-${sha256(`${discussion}:${comment}`).slice(0, 16)}`;
+  return tx(ctx.db, () => {
+    const prev = get<{ id: string; at: string }>(ctx.db, "SELECT id, at FROM bot_requests WHERE id = ?", id);
+    if (prev) return { request: prev.id, state: "queued", at: prev.at };
+    const now = iso(ctx.now());
+    const payload = canonical({ op: "markDiscussionCommentAsAnswer", discussion, comment_id: comment, on_behalf_of: person, at: now });
+    const signature = `sha256=${hmacHex(ctx.secrets.botRequestKey, payload)}`;
+    run(ctx.db, "INSERT INTO bot_requests (id, kind, payload, signature, at, state) VALUES (?, 'accept-answer', ?, ?, ?, 'queued')", id, payload, signature, now);
+    appendAudit(ctx.db, { at: now, actor: `u${person}`, op: "question.accept-answer", object: `discussion:${discussion}`, new_state: "queued", request_id: requestId, data: { request: id, comment_id: comment } });
+    return { request: id, state: "queued", at: now };
+  });
+}
+
+// ---- admin (maintainer / orchestrator) ------------------------------------------------------------------
+
+function reasonOf(body: Record<string, unknown>): string {
+  const r = body.reason;
+  if (typeof r !== "string" || r.trim().length < 3) throw new ApiError("invalid-input", "reason string required");
+  return r.trim().slice(0, 1000);
+}
+
+export function reassign(ctx: Ctx, actor: string, id: string, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const reason = reasonOf(body);
+  return tx(ctx.db, () => {
+    const l = leaseRow(ctx, id);
+    if (!l) throw new ApiError("invalid-input", `not-found: ${id}`, undefined, 404);
+    if (l.reassigned_at) return { lease: id, task: l.task, slot: l.slot, state: "requeued", replayed: true };
+    if (l.state !== "expired" && l.state !== "released") throw new ApiError("invalid-input", `lease-${l.state}: only expired or released slots can be reassigned`);
+    const now = iso(ctx.now());
+    run(ctx.db, "UPDATE leases SET reassigned_at = ? WHERE id = ?", now, id);
+    run(ctx.db, "UPDATE tasks SET base_state = 'open' WHERE id = ? AND base_state = 'done'", l.task);
+    appendAudit(ctx.db, { at: now, actor, op: "lease.reassign", object: id, prior_state: l.state, new_state: l.state, reason, request_id: requestId, data: { task: l.task, slot: l.slot } });
+    return { lease: id, task: l.task, slot: l.slot, state: "requeued" };
+  });
+}
+
+export function revoke(ctx: Ctx, actor: string, id: string, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const reason = reasonOf(body);
+  return tx(ctx.db, () => {
+    const l = leaseRow(ctx, id);
+    if (!l) throw new ApiError("invalid-input", `not-found: ${id}`, undefined, 404);
+    if (l.state === "revoked") return { lease: leasePublic(ctx, l), replayed: true };
+    if (l.state !== "active") throw new ApiError("invalid-input", `lease-${l.state}: only active leases can be revoked`);
+    const now = iso(ctx.now());
+    run(ctx.db, "UPDATE leases SET state = 'revoked', ended_at = ?, public_reason = ? WHERE id = ?", now, reason, id);
+    appendAudit(ctx.db, { at: now, actor, op: "lease.revoke", object: id, prior_state: "active", new_state: "revoked", reason, request_id: requestId, data: { ended_at: now } });
+    return { lease: leasePublic(ctx, leaseRow(ctx, id) as LeaseRow) };
+  });
+}
+
+export function approveRunner(ctx: Ctx, person: number, pr: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const reason = reasonOf(body);
+  const sha = body.head_sha;
+  if (typeof sha !== "string" || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) throw new ApiError("invalid-input", "head_sha (40 or 64 hex)");
+  if (!Number.isInteger(pr) || pr < 1) throw new ApiError("invalid-input", "pr");
+  return tx(ctx.db, () => {
+    const now = iso(ctx.now());
+    const r = run(ctx.db, "INSERT OR IGNORE INTO runner_approvals (pr, head_sha, by, reason, at) VALUES (?,?,?,?,?)", pr, sha, person, reason, now);
+    if (Number(r.changes) > 0) appendAudit(ctx.db, { at: now, actor: `u${person}`, op: "runner.approve", object: `PR#${pr}`, new_state: sha, reason, request_id: requestId });
+    return { pr, head_sha: sha, approved: true };
+  });
+}
+
+const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "tier-override", "redact", "flag-cluster", "suspend", "reimport"] as const;
+
+export function control(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const reason = reasonOf(body);
+  const action = body.action as (typeof CONTROL_ACTIONS)[number];
+  if (!CONTROL_ACTIONS.includes(action)) throw new ApiError("invalid-input", `action must be one of ${CONTROL_ACTIONS.join(",")}`);
+  const by = `u${person}`;
+  const now = iso(ctx.now());
+  if (action === "reimport") return { action, ...importRepo(ctx, requestId, by) };
+  return tx(ctx.db, () => {
+    const audit = (object: string, prior: string | null, next: string | null, data?: Record<string, unknown>) =>
+      appendAudit(ctx.db, { at: now, actor: by, op: `control.${action}`, object, prior_state: prior, new_state: next, reason, request_id: requestId, data: data ?? null });
+    switch (action) {
+      case "pause":
+      case "resume": {
+        const scope = typeof body.scope === "string" ? body.scope : "global";
+        if (!/^(global|kind:[a-z-]+|task:[A-Za-z0-9-]+)$/.test(scope)) throw new ApiError("invalid-input", "scope: global | kind:<kind> | task:<id>");
+        if (action === "pause") setControl(ctx, `pause:${scope}`, { paused: true }, reason, by);
+        else deleteControl(ctx, `pause:${scope}`);
+        if (scope.startsWith("task:")) run(ctx.db, "UPDATE tasks SET base_state = ? WHERE id = ? AND base_state IN ('open','paused')", action === "pause" ? "paused" : "open", scope.slice(5));
+        audit(scope, action === "pause" ? "running" : "paused", action === "pause" ? "paused" : "running");
+        return { action, scope };
+      }
+      case "mode": {
+        const m = body.mode;
+        if (m !== "normal" && m !== "degraded-no-leases") throw new ApiError("invalid-input", "mode: normal | degraded-no-leases");
+        setControl(ctx, "mode", { mode: m }, reason, by);
+        audit("mode", null, m);
+        return { action, mode: m };
+      }
+      case "cap": {
+        const scope = body.scope;
+        const leases = body.leases;
+        if (typeof scope !== "string" || !/^(tier:(T[0-3]|E|M)|person:\d+)$/.test(scope)) throw new ApiError("invalid-input", "scope: tier:<T> | person:<id>");
+        if (typeof leases !== "number" || !Number.isInteger(leases) || leases < 0) throw new ApiError("invalid-input", "leases");
+        setControl(ctx, `cap:${scope}`, { leases }, reason, by);
+        audit(scope, null, String(leases), { leases });
+        return { action, scope, leases };
+      }
+      case "tier-override": {
+        const target = body.person;
+        const tier = body.tier as Tier;
+        if (typeof target !== "number" || !(tier in TIER_RANK)) throw new ApiError("invalid-input", "person, tier");
+        setControl(ctx, `tier:${target}`, { tier }, reason, by);
+        let prior: string | null = null;
+        if (get(ctx.db, "SELECT 1 AS x FROM people WHERE id = ?", target)) prior = refreshTier(ctx, target).prior;
+        audit(`u${target}`, prior, tier, { tier });
+        return { action, person: target, tier };
+      }
+      case "suspend": {
+        const target = body.person;
+        if (typeof target !== "number") throw new ApiError("invalid-input", "person");
+        run(ctx.db, "UPDATE people SET suspended_reason = ? WHERE id = ?", reason, target);
+        audit(`u${target}`, "active", "suspended");
+        return { action, person: target };
+      }
+      case "flag-cluster": {
+        const members = body.members;
+        if (!Array.isArray(members) || members.length < 2 || !members.every((m) => Number.isInteger(m))) throw new ApiError("invalid-input", "members");
+        const id = sha256(canonical([...members].sort())).slice(0, 12);
+        setControl(ctx, `cluster:${id}`, { members }, reason, by);
+        audit(`cluster:${id}`, null, "flagged", { members });
+        return { action, cluster: id, members };
+      }
+      case "redact": {
+        const object = body.object;
+        const category = body.category;
+        if (typeof object !== "string" || !["illegal-content", "pii", "license-violation"].includes(category as string)) throw new ApiError("invalid-input", "object, category: illegal-content | pii | license-violation");
+        const row = get<{ title: string; claim: string; body: string; state: string }>(ctx.db, "SELECT * FROM intake WHERE id = ?", object);
+        if (!row) throw new ApiError("invalid-input", `not-found: ${object}`, undefined, 404);
+        const hash = sha256(canonical({ title: row.title, claim: row.claim, body: row.body }));
+        run(ctx.db, "UPDATE intake SET state = 'redacted', title = '[redacted]', claim = '', body = '', redaction = ? WHERE id = ?", JSON.stringify({ category, content_sha256: hash, reason, at: now }), object);
+        audit(object, row.state, "redacted", { category, content_sha256: hash });
+        return { action, object, category, content_sha256: hash };
+      }
+    }
+    throw new ApiError("invalid-input", "action");
+  });
+}
+
+// ---- internal (HMAC) ---------------------------------------------------------------------------------
+
+export interface HmacHeaders {
+  timestamp: string | undefined;
+  delivery: string | undefined;
+  signature: string | undefined;
+}
+
+/** Verify `X-Shrincs-Signature-256: sha256=<hex>` = HMAC-SHA256(key, timestamp + "." + delivery + "." + body) (ADR 4002). */
+export function verifyHmac(ctx: Ctx, h: HmacHeaders, body: string, opts: { dedupe: boolean }): string {
+  if (!h.timestamp || !h.delivery || !h.signature) throw new ApiError("unauthenticated", "missing-signature-headers");
+  if (!/^\d{9,12}$/.test(h.timestamp) || !/^[A-Za-z0-9._:-]{1,128}$/.test(h.delivery)) throw new ApiError("unauthenticated", "malformed-signature-headers");
+  const expected = `sha256=${hmacHex(ctx.secrets.internalHmacKey, `${h.timestamp}.${h.delivery}.${body}`)}`;
+  if (!safeEqual(expected, h.signature)) throw new ApiError("unauthenticated", "bad-signature");
+  const skew = Math.abs(ctx.now().getTime() / 1000 - Number(h.timestamp));
+  if (skew > 300) throw new ApiError("unauthenticated", "outside-replay-window");
+  if (opts.dedupe) {
+    const r = run(ctx.db, "INSERT OR IGNORE INTO deliveries (id, at) VALUES (?, ?)", h.delivery, iso(ctx.now()));
+    if (Number(r.changes) === 0) throw new ApiError("idempotency-conflict", "duplicate-delivery", undefined, 409);
+  }
+  return h.delivery;
+}
+
+interface FindingPayload { id: string; title: string; claim: string; body?: string; finding_type: string; claimed_severity: string; evidence?: string; targets?: string[] }
+
+export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const type = ev.type;
+  const actor = "internal:webhook";
+  const now = iso(ctx.now());
+  const num = (v: unknown, f: string): number => {
+    if (typeof v !== "number" || !Number.isInteger(v)) throw new ApiError("invalid-input", f);
+    return v;
+  };
+  switch (type) {
+    case "pr.opened":
+    case "pr.synchronized": {
+      const pr = num(ev.pr, "pr");
+      const author = num(ev.author, "author");
+      const lease = typeof ev.lease === "string" ? ev.lease : null;
+      const failing = ev.checks === "failing";
+      return tx(ctx.db, () => {
+        run(ctx.db, `INSERT INTO prs (pr, author, state, failing_since, lease, updated_at) VALUES (?,?, 'open', ?, ?, ?)
+          ON CONFLICT(pr) DO UPDATE SET state = 'open', lease = excluded.lease, updated_at = excluded.updated_at,
+          failing_since = CASE WHEN ? = 1 THEN COALESCE(prs.failing_since, excluded.updated_at) ELSE NULL END`, pr, author, failing ? now : null, lease, now, failing ? 1 : 0);
+        const out: Record<string, unknown> = { pr, recorded: true };
+        const f = ev.finding as FindingPayload | undefined;
+        if (f && ev.submission_gate === "passed") {
+          // REQ-1211 intake page only once submission-gate has passed.
+          const prUrl = typeof ev.pr_url === "string" ? ev.pr_url : `https://github.com/${ctx.config.contentRepo}/pull/${pr}`;
+          const prev = get<{ state: string }>(ctx.db, "SELECT state FROM intake WHERE id = ?", f.id);
+          if (prev?.state !== "redacted") {
+            run(ctx.db, `INSERT INTO intake (id, pr, pr_url, title, claim, body, finding_type, claimed_severity, author, author_login, received_at, state) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'intake')
+              ON CONFLICT(id) DO UPDATE SET title = excluded.title, claim = excluded.claim, body = excluded.body, finding_type = excluded.finding_type, claimed_severity = excluded.claimed_severity, state = 'intake'`,
+              f.id, pr, prUrl, String(f.title).slice(0, 300), String(f.claim).slice(0, 5000), String(f.body ?? "").slice(0, 256 * 1024), f.finding_type, f.claimed_severity, author, String(ev.author_login ?? ""), now);
+            appendAudit(ctx.db, { at: now, actor, op: "intake.record", object: f.id, prior_state: prev?.state ?? null, new_state: "intake", request_id: requestId, data: { pr } });
+            out.intake = f.id;
+          }
+          if (lease) {
+            const l = leaseRow(ctx, lease);
+            if (l && l.holder === author) out.link = linkSubmission(ctx, actor, l, { pr, pr_url: prUrl, claim: f.claim, evidence: f.evidence ?? "", targets: f.targets ?? [], finding_id: f.id }, requestId);
+          }
+        } else if (f && ev.submission_gate === "failed") {
+          const prev = get<{ state: string }>(ctx.db, "SELECT state FROM intake WHERE id = ?", f.id);
+          if (prev && prev.state === "intake") {
+            run(ctx.db, "UPDATE intake SET state = 'intake-rejected' WHERE id = ?", f.id);
+            appendAudit(ctx.db, { at: now, actor, op: "intake.state", object: f.id, prior_state: "intake", new_state: "intake-rejected", request_id: requestId });
+          }
+        }
+        return out;
+      });
+    }
+    case "pr.closed":
+    case "pr.merged": {
+      const pr = num(ev.pr, "pr");
+      return tx(ctx.db, () => {
+        run(ctx.db, "UPDATE prs SET state = ?, failing_since = NULL, updated_at = ? WHERE pr = ?", type === "pr.merged" ? "merged" : "closed", now, pr);
+        const row = get<{ id: string; state: string }>(ctx.db, "SELECT id, state FROM intake WHERE pr = ?", pr);
+        if (row && row.state !== "redacted") {
+          const next = type === "pr.merged" ? "merged" : "withdrawn";
+          run(ctx.db, "UPDATE intake SET state = ? WHERE id = ?", next, row.id);
+          appendAudit(ctx.db, { at: now, actor, op: "intake.state", object: row.id, prior_state: row.state, new_state: next, request_id: requestId });
+        }
+        const subject = typeof ev.subject === "string" ? ev.subject : row?.id;
+        if (type === "pr.merged" && subject) run(ctx.db, "INSERT OR IGNORE INTO merges (subject, merged_at) VALUES (?, ?)", subject, typeof ev.merged_at === "string" ? ev.merged_at : now);
+        return { pr, state: type === "pr.merged" ? "merged" : "closed" };
+      });
+    }
+    case "pr.checks": {
+      const pr = num(ev.pr, "pr");
+      run(ctx.db, "UPDATE prs SET failing_since = CASE WHEN ? = 'failure' THEN COALESCE(failing_since, ?) ELSE NULL END, updated_at = ? WHERE pr = ?", String(ev.conclusion), now, now, pr);
+      return { pr };
+    }
+    case "lease.link": {
+      const l = typeof ev.lease === "string" ? leaseRow(ctx, ev.lease) : undefined;
+      if (!l) throw new ApiError("invalid-input", "not-found: lease", undefined, 404);
+      return linkSubmission(ctx, actor, l, ev, requestId);
+    }
+    case "push": {
+      if (ev.ref !== "refs/heads/main") return { ignored: true };
+      return { reimported: importRepo(ctx, requestId, "internal:push") };
+    }
+    case "ledger.post": {
+      const seq = postLedger(ctx, { person: num(ev.person, "person"), centipoints: num(ev.centipoints, "centipoints"), event: String(ev.event), subject: String(ev.subject), agent: ev.agent }, "internal:outcome", requestId);
+      return { seq };
+    }
+    case "ledger.reverse":
+      return { seq: reverseLedger(ctx, num(ev.seq, "seq"), "internal:outcome", requestId) };
+    case "review.result": {
+      const reviewer = num(ev.reviewer, "reviewer");
+      const authors = Array.isArray(ev.authors) ? (ev.authors as number[]) : [];
+      return tx(ctx.db, () => {
+        recordReviewHistory(ctx, reviewer, authors, String(ev.subject), typeof ev.at === "string" ? ev.at : now, "outcome");
+        run(ctx.db, "UPDATE review_history SET matched = ?, violation = ? WHERE reviewer = ? AND subject = ?", ev.matched === true ? 1 : ev.matched === false ? 0 : null, ev.violation === true ? 1 : 0, reviewer, String(ev.subject));
+        appendAudit(ctx.db, { at: now, actor: "internal:outcome", op: "review.result", object: String(ev.subject), new_state: ev.matched === true ? "matched" : ev.matched === false ? "mismatched" : "counted", request_id: requestId, data: { reviewer, authors, matched: ev.matched ?? null, violation: ev.violation === true } });
+        if (get(ctx.db, "SELECT 1 AS x FROM people WHERE id = ?", reviewer)) refreshTier(ctx, reviewer);
+        return { reviewer };
+      });
+    }
+    case "question.needs-expert": {
+      run(ctx.db, "INSERT OR IGNORE INTO advisory (kind, object, at) VALUES ('needs-expert', ?, ?)", String(ev.object), now);
+      return { recorded: true };
+    }
+    case "orchestrator.run": {
+      const run_ = ev.run as Record<string, unknown> | undefined;
+      if (!run_ || typeof run_.id !== "string") throw new ApiError("invalid-input", "run");
+      tx(ctx.db, () => {
+        run(ctx.db, "INSERT OR REPLACE INTO orchestrator_runs (id, at, data) VALUES (?,?,?)", run_.id as string, now, JSON.stringify(run_));
+        appendAudit(ctx.db, { at: now, actor: "orchestrator", op: "orchestrator.run", object: run_.id as string, new_state: "recorded", request_id: requestId });
+      });
+      return { recorded: true };
+    }
+    default:
+      throw new ApiError("invalid-input", `unknown event type ${String(type)}`);
+  }
+}
+
+export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const jobId = body.job_id;
+  const person = body.person;
+  if (typeof jobId !== "string" || !jobId || typeof person !== "number") throw new ApiError("invalid-input", "job_id, person");
+  const jobType = typeof body.job_type === "string" ? body.job_type : "harness-untrusted";
+  return tx(ctx.db, () => {
+    const prev = get<{ allowed: number; reason: string; day: string }>(ctx.db, "SELECT * FROM quota_jobs WHERE job_id = ?", jobId);
+    const day = utcDay(ctx.now());
+    const used = () => get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM quota_jobs WHERE person = ? AND day = ? AND allowed = 1", person, day)?.n ?? 0;
+    if (prev) return { job_id: jobId, allowed: prev.allowed === 1, reason: prev.reason, remaining: Math.max(0, ctx.config.jobQuotaPerDay - used()), replayed: true };
+    const p = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", person);
+    const approved = typeof body.pr === "number" && typeof body.head_sha === "string" && !!get(ctx.db, "SELECT 1 AS x FROM runner_approvals WHERE pr = ? AND head_sha = ?", body.pr, body.head_sha);
+    let allowed = false;
+    let reason = "ok";
+    if (approved) {
+      allowed = true;
+      reason = "maintainer-approved-sha";
+    } else if (!p || (TIER_RANK[p.tier] ?? 0) < 1) reason = "below-entry-bar";
+    else if (used() >= ctx.config.jobQuotaPerDay) reason = "quota-exhausted";
+    else allowed = true;
+    run(ctx.db, "INSERT INTO quota_jobs (job_id, person, job_type, day, allowed, reason, at) VALUES (?,?,?,?,?,?,?)", jobId, person, jobType, day, allowed ? 1 : 0, reason, iso(ctx.now()));
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor: "internal:dispatcher", op: "quota.consume", object: `job:${jobId}`, new_state: allowed ? "allowed" : "denied", reason, request_id: requestId, data: { person, job_type: jobType } });
+    return { job_id: jobId, allowed, reason, remaining: Math.max(0, ctx.config.jobQuotaPerDay - used()) };
+  });
+}
+
+export function verifyLease(ctx: Ctx, q: { lease?: string; holder?: string; finding?: string }): Record<string, unknown> {
+  if (!q.lease) throw new ApiError("invalid-input", "lease");
+  const l = leaseRow(ctx, q.lease);
+  if (!l) return { lease: q.lease, valid: false, reason: "unknown-lease" };
+  const now = ctx.now();
+  const grace = (l.state === "expired" || (l.state === "released" && l.release_reason === "submitted")) && inGrace(ctx, l, now);
+  let valid = l.state === "active" || l.state === "fulfilled" || grace;
+  let reason = valid ? "ok" : `lease-${l.state}`;
+  if (valid && q.holder && Number(q.holder) !== l.holder) {
+    valid = false;
+    reason = "holder-mismatch";
+  }
+  const reserved = all<{ id: string }>(ctx.db, "SELECT id FROM lease_ids WHERE lease = ?", l.id).map((r) => r.id);
+  if (valid && q.finding && !reserved.includes(q.finding)) {
+    valid = false;
+    reason = "finding-id-not-reserved";
+  }
+  const holderTier = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", l.holder)?.tier ?? "T0";
+  return { lease: l.id, valid, reason, state: l.state, in_grace: grace, holder: l.holder, holder_tier: holderTier, kind: l.kind, task: l.task, reserved_ids: reserved };
+}
