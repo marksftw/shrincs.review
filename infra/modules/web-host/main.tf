@@ -74,14 +74,35 @@ locals {
     release_prefix = "releases/api-host/"
   })
 
+  # First-boot readiness (ADR 5070): every host the boot needs must give a real, allowed answer through the
+  # proxy (apt mirror: 2xx/3xx; CONNECT hosts: tunnel 200 + origin 1xx-4xx) or directly (S3 gateway endpoint).
+  egress_targets = [
+    "proxy:http://ports.ubuntu.com/ubuntu-ports/dists/noble-updates/InRelease",
+    "proxy:http://ports.ubuntu.com/ubuntu-ports/dists/noble-security/InRelease",
+    "proxy:https://secretsmanager.${var.region}.amazonaws.com/",
+    "proxy:https://ssm.${var.region}.amazonaws.com/",
+    "direct:https://${aws_s3_bucket.artifacts.bucket}.s3.${var.region}.amazonaws.com/",
+  ]
+  boot_conf = join("", concat(
+    ["proxy=${var.proxy_url}\n"],
+    [for t in local.egress_targets : "target=${t}\n"],
+    [for name in sort(keys(var.api_apt_packages)) : "package=${name}=${var.api_apt_packages[name]}\n"],
+  ))
+
   user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
-    proxy_url       = var.proxy_url
-    no_proxy        = local.no_proxy
-    packages        = var.api_apt_packages
-    api_env         = local.api_env
-    install_script  = local.install_script
-    release_version = var.api_release_version
-    release_sha256  = var.api_release_sha256
+    proxy_url              = var.proxy_url
+    no_proxy               = local.no_proxy
+    packages               = var.api_apt_packages
+    api_env                = local.api_env
+    install_script         = local.install_script
+    release_version        = var.api_release_version
+    release_sha256         = var.api_release_sha256
+    egress_targets         = local.egress_targets
+    boot_conf              = local.boot_conf
+    wait_egress_script     = file("${path.module}/boot/wait-egress.sh")
+    ensure_packages_script = file("${path.module}/boot/ensure-packages.sh")
+    first_boot_script      = file("${path.module}/boot/first-boot.sh")
+    check_no_ssh_script    = file("${path.module}/boot/check-no-ssh.sh")
   })
 }
 
@@ -863,7 +884,8 @@ resource "aws_instance" "api" {
     delete_on_termination = true
   }
 
-  user_data = local.user_data
+  # gzip: cloud-init decompresses it, and the rendered boot scripts would not fit EC2's 16 KiB user-data limit.
+  user_data_base64 = base64gzip(local.user_data)
 
   # Boot order: the proxy instance, the S3 gateway endpoint and the subnet's route table (boot_dependencies)
   # and this SG's egress rules must exist before cloud-init runs apt and fetches the release.
@@ -882,7 +904,11 @@ resource "aws_instance" "api" {
   # Boot configuration runs once. Upgrades use `shrincs-install-release` over SSM Run Command, and a config
   # change (hostnames at launch) is applied with `tofu apply -replace=...aws_instance.api` (infra/README.md).
   lifecycle {
-    ignore_changes = [ami, user_data]
+    ignore_changes = [ami, user_data, user_data_base64]
+    precondition {
+      condition     = length(base64gzip(local.user_data)) * 3 / 4 <= 16384
+      error_message = "API host user data exceeds EC2's 16 KiB limit even gzip-compressed."
+    }
     precondition {
       condition     = trimspace(var.github_login_client_id) != ""
       error_message = "github_login_client_id is empty: register shrincs-review-login first (api.env needs GITHUB_CLIENT_ID)."

@@ -40,7 +40,7 @@ directory without `src/`), `release.json`, `SHA256SUMS`.
 `install.sh` is idempotent. It verifies `SHA256SUMS`, validates `/etc/shrincs/api.env`, creates the system user
 `shrincs` and `/var/lib/shrincs` (0750; SQLite in WAL mode, `export/`, `tmp/`), copies the release to
 `/opt/shrincs/releases/<version>`, renders `/etc/shrincs/litestream.yml`, installs and enables the units, switches
-`/opt/shrincs/current` atomically, restarts, waits up to `SHRINCS_HEALTHZ_TIMEOUT` (default 180) seconds for `http://127.0.0.1:$API_PORT/healthz`, and keeps the three
+`/opt/shrincs/current` atomically, restarts, waits up to `SHRINCS_HEALTHZ_TIMEOUT` (default 300) seconds for `http://127.0.0.1:$API_PORT/healthz`, and keeps the three
 newest previous releases. Roll back by re-running an older release's `install.sh`.
 
 | Unit | What |

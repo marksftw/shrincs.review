@@ -41,6 +41,8 @@ locals {
   user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
     packages   = var.apt_packages
     squid_conf = local.squid_conf
+    # Shared with the API host (ADR 5071): phase-exit evidence that nothing listens on tcp/22.
+    check_no_ssh_script = file("${path.module}/../web-host/boot/check-no-ssh.sh")
   })
 }
 
