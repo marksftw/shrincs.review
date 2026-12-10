@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
+import { EnvError, makeLogger, readEnv, redact } from "../lib/env.ts";
+import { fakeFetch, jsonResponse, type FakeRequest } from "../lib/fakes.ts";
+import { TaskApiClient, TaskApiError } from "../lib/task-api.ts";
+
+const KEY = "internal-test-key";
+const NOW = new Date("2026-12-10T12:00:00Z");
+
+function verified(r: FakeRequest) {
+  return verifyInternal(KEY, { timestamp: r.headers["x-shrincs-timestamp"], delivery: r.headers["x-shrincs-delivery"], signature: r.headers["x-shrincs-signature-256"] }, r.method === "GET" ? "" : r.body, NOW);
+}
+
+function client(...routes: Parameters<typeof fakeFetch>) {
+  const f = fakeFetch(...routes);
+  const api = new TaskApiClient({ base: "https://api.shrincs.test", secret: async () => KEY, fetch: f, sleep: async () => {}, now: () => NOW });
+  return { api, f };
+}
+
+describe("TaskApiClient", () => {
+  it("signs POST /internal/events over the exact body, reusing the given delivery id", async () => {
+    const { api, f } = client((r) => (verified(r).ok && r.url.pathname === "/internal/events" ? jsonResponse({ delivery: r.headers["x-shrincs-delivery"], result: { ok: 1 } }) : jsonResponse({ error: "unauthenticated" }, 401)));
+    const r = await api.postEvent({ type: "push", ref: "refs/heads/main" }, "gh-delivery-1");
+    expect(r).toEqual({ duplicate: false, result: { ok: 1 } });
+    expect(f.requests[0]!.headers["x-shrincs-delivery"]).toBe("gh-delivery-1");
+    expect(JSON.parse(f.requests[0]!.body)).toEqual({ type: "push", ref: "refs/heads/main" });
+  });
+
+  it("signs GET /internal/leases/verify with an empty body and passes the query", async () => {
+    const { api, f } = client((r) => (verified(r).ok ? jsonResponse({ lease: "7", valid: true, reason: "ok", in_grace: false }) : jsonResponse({}, 401)));
+    expect((await api.verifyLease({ lease: "7", holder: 42, finding: "FND-000010" })).valid).toBe(true);
+    expect(Object.fromEntries(f.requests[0]!.url.searchParams)).toEqual({ lease: "7", holder: "42", finding: "FND-000010" });
+  });
+
+  it("retries idempotent calls on 503 with the same signed headers; 409 duplicate on retry means applied", async () => {
+    let n = 0;
+    const { api, f } = client(() => (++n === 1 ? jsonResponse({ error: "unavailable" }, 503) : jsonResponse({ error: "idempotency-conflict", reason: "duplicate-delivery" }, 409)));
+    expect(await api.postEvent({ type: "pr.checks", pr: 1, conclusion: "success" }, "d-2")).toEqual({ duplicate: true, result: undefined });
+    expect(f.requests[0]!.headers["x-shrincs-signature-256"]).toBe(f.requests[1]!.headers["x-shrincs-signature-256"]);
+  });
+
+  it("does not retry 4xx or the non-idempotent credential call", async () => {
+    const bad = client(() => jsonResponse({ error: "invalid-input", reason: "pr" }, 400));
+    const e = await bad.api.postEvent({ type: "x" }).catch((x) => x);
+    expect(e).toBeInstanceOf(TaskApiError);
+    expect(e.reason).toBe("pr");
+    expect(bad.f.requests.length).toBe(1);
+    const down = client(() => jsonResponse({ error: "unavailable" }, 503));
+    await expect(down.api.orchestratorCredential("run-1")).rejects.toBeInstanceOf(TaskApiError);
+    expect(down.f.requests.length).toBe(1);
+  });
+
+  it("consumes quota with a job-derived delivery id and replays on duplicate", async () => {
+    const seen: string[] = [];
+    let first = true;
+    const { api } = client((r) => {
+      seen.push(r.headers["x-shrincs-delivery"]!);
+      if (first) {
+        first = false;
+        return jsonResponse({}, 502);
+      }
+      if (r.headers["x-shrincs-delivery"] === "quota-job-1") return jsonResponse({ error: "idempotency-conflict", reason: "duplicate-delivery" }, 409);
+      return jsonResponse({ job_id: "job-1", allowed: true, reason: "ok", remaining: 4, replayed: true });
+    });
+    expect(await api.consumeQuota({ job_id: "job-1", person: 7 })).toMatchObject({ allowed: true, replayed: true });
+    expect(seen.slice(0, 2)).toEqual(["quota-job-1", "quota-job-1"]);
+    expect(seen[2]).not.toBe("quota-job-1");
+  });
+
+  it("reads grace leases signed and public routes unsigned", async () => {
+    const { api, f } = client((r) => {
+      if (r.url.pathname === "/api/v1/leases") return verified(r).ok && r.url.searchParams.get("include_grace") === "1" ? jsonResponse({ leases: [{ id: "1" }] }) : jsonResponse({}, 401);
+      if (r.url.pathname === "/api/v1/snapshot") return jsonResponse({ people: [] });
+      return undefined;
+    });
+    expect((await api.leasesWithGrace()).leases).toEqual([{ id: "1" }]);
+    expect(await api.publicGet("/api/v1/snapshot")).toEqual({ people: [] });
+    expect(f.requests[1]!.headers["x-shrincs-signature-256"]).toBeUndefined();
+    await expect(api.publicGet("/internal/events")).rejects.toThrow(/api\/v1/);
+  });
+});
+
+describe("env and logger", () => {
+  it("lists every missing variable and shape-checks repos and the API origin", () => {
+    expect(readEnv(["A", "B"], ["C"], { A: "1", B: "2" })).toEqual({ A: "1", B: "2" });
+    const e = (() => {
+      try {
+        readEnv(["A", "B", "CONTENT_REPO", "TASK_API_BASE"], [], { A: "1", CONTENT_REPO: "not a repo", TASK_API_BASE: "http://example.com" });
+      } catch (x) {
+        return x as EnvError;
+      }
+    })()!;
+    expect(e).toBeInstanceOf(EnvError);
+    expect(e.missing).toEqual(["B"]);
+    expect(e.invalid).toEqual(["CONTENT_REPO", "TASK_API_BASE"]);
+    expect(readEnv(["TASK_API_BASE"], [], { TASK_API_BASE: "https://shrincs.review" }).TASK_API_BASE).toBe("https://shrincs.review");
+  });
+
+  it("never logs tokens, JWTs, HMACs or secret-named fields", () => {
+    const lines: string[] = [];
+    const log = makeLogger({ fn: "t" }, (l) => void lines.push(l));
+    log.info("got ghs_abcdefghijklmnopqrstuvwxyz0123", { token: "x", nested: { Authorization: "Bearer y", note: "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxIn0.c2ln" }, sig: `sha256=${"a".repeat(64)}`, ok: 5 });
+    const rec = JSON.parse(lines[0]!);
+    expect(rec.msg).toBe("got [redacted]");
+    expect(rec.token).toBe("[redacted]");
+    expect(rec.nested).toEqual({ Authorization: "[redacted]", note: "[redacted]" });
+    expect(rec.sig).toBe("[redacted]");
+    expect(rec.ok).toBe(5);
+    expect(redact(new Error("key ghp_abcdefghijklmnopqrstuvwxyz"))).toEqual({ name: "Error", message: "key [redacted]" });
+  });
+});

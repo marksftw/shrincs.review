@@ -11,7 +11,16 @@ export interface IngestRequest {
   body: string; // raw body, exactly as received
 }
 
-export type Route = "jobs" | "api" | "hygiene";
+export type Route = "jobs" | "api" | "hygiene" | SideRoute;
+/** Extra consumers wired by main.ts (ADR 5024): enabled with `IngestDeps.sideRoutes`. */
+export type SideRoute = "merge-queue" | "site-deployer" | "orchestrator";
+
+export interface SideRouteConfig {
+  /** Path of the site workflow whose successful `workflow_run` on the default branch triggers `site-deployer`. */
+  siteWorkflowPath: string;
+  /** Repository the site workflow runs in (PLATFORM_REPO). */
+  platformRepo: string;
+}
 
 export interface NormalizedEvent {
   kind: string; // e.g. "pull_request.opened"
@@ -32,7 +41,10 @@ export interface NormalizedEvent {
     merge_commit_sha: string | null;
   };
   push?: { ref: string; before: string; after: string };
-  merge_group?: { head_sha: string; head_ref: string };
+  merge_group?: { head_sha: string; head_ref: string; base_sha?: string; base_ref?: string };
+  workflow_run?: { id: number; path: string; head_branch: string; head_sha: string; event: string; status: string; conclusion: string | null };
+  check?: { head_sha: string; status: string; conclusion: string | null; app_slug: string | null; name: string | null; pull_requests: number[] };
+  review?: { pr: number; state: string; user_id: number | null; commit_id: string | null };
   discussion?: { number: number; category: string | null; author_id: number | null };
 }
 
@@ -41,6 +53,8 @@ export interface IngestDeps {
   /** Conditional put (`If-None-Match: *`). Resolves false when the key already exists. */
   putIfAbsent(key: string, body: string): Promise<boolean>;
   send(route: Route, event: NormalizedEvent): Promise<void>;
+  /** When set, also route to merge-queue / site-deployer / orchestrator (sideRoutesFor). */
+  sideRoutes?: SideRouteConfig;
 }
 
 export interface IngestResult {
@@ -99,7 +113,28 @@ export function normalize(eventName: string, delivery: string, p: Json): Normali
   }
   if (eventName === "push") ev.push = { ref: str(p.ref) ?? "", before: str(p.before) ?? "", after: str(p.after) ?? "" };
   if (eventName === "merge_group" && p.merge_group) {
-    ev.merge_group = { head_sha: str(p.merge_group.head_sha) ?? "", head_ref: str(p.merge_group.head_ref) ?? "" };
+    ev.merge_group = {
+      head_sha: str(p.merge_group.head_sha) ?? "", head_ref: str(p.merge_group.head_ref) ?? "",
+      base_sha: str(p.merge_group.base_sha) ?? "", base_ref: str(p.merge_group.base_ref) ?? "",
+    };
+  }
+  if (eventName === "workflow_run" && p.workflow_run) {
+    const w = p.workflow_run;
+    ev.workflow_run = {
+      id: num(w.id) ?? 0, path: str(w.path) ?? "", head_branch: str(w.head_branch) ?? "", head_sha: str(w.head_sha) ?? "",
+      event: str(w.event) ?? "", status: str(w.status) ?? "", conclusion: str(w.conclusion),
+    };
+  }
+  if ((eventName === "check_run" || eventName === "check_suite") && (p.check_run || p.check_suite)) {
+    const c = p.check_run ?? p.check_suite;
+    const prs: unknown[] = Array.isArray(c.pull_requests) ? c.pull_requests : [];
+    ev.check = {
+      head_sha: str(c.head_sha) ?? "", status: str(c.status) ?? "", conclusion: str(c.conclusion), app_slug: str(c.app?.slug), name: str(c.name),
+      pull_requests: prs.map((x) => num((x as Json)?.number)).filter((x): x is number => x !== null),
+    };
+  }
+  if (eventName === "pull_request_review" && p.review && p.pull_request) {
+    ev.review = { pr: num(p.pull_request.number) ?? 0, state: str(p.review.state) ?? "", user_id: num(p.review.user?.id), commit_id: str(p.review.commit_id) };
   }
   if ((eventName === "discussion" || eventName === "discussion_comment") && p.discussion) {
     ev.discussion = { number: num(p.discussion.number) ?? 0, category: str(p.discussion.category?.slug), author_id: num(p.discussion.user?.id) };
@@ -138,6 +173,37 @@ export function routesFor(eventName: string, action: string | null, p: Json): Ro
   }
 }
 
+/** Extra fan-out for main.ts: merge-queue, site-deployer and the orchestrator event queue (ADR 5024). */
+export function sideRoutesFor(eventName: string, action: string | null, p: Json, cfg: SideRouteConfig): SideRoute[] {
+  const r: SideRoute[] = [];
+  const defaultBranch = str(p.repository?.default_branch) ?? "main";
+  // merge-queue re-evaluates when something that gates enqueueing changes.
+  if ((eventName === "check_run" || eventName === "check_suite") && action === "completed") r.push("merge-queue");
+  if (eventName === "pull_request_review" && (action === "submitted" || action === "dismissed")) r.push("merge-queue");
+  if (eventName === "merge_group" && action === "destroyed") r.push("merge-queue");
+  if (eventName === "pull_request" && (action === "ready_for_review" || action === "labeled" || action === "unlabeled")) r.push("merge-queue");
+  // site-deployer: a successful push-triggered run of the site workflow on the platform repo's default branch.
+  const w = p.workflow_run;
+  if (eventName === "workflow_run" && action === "completed" && w && str(p.repository?.full_name) === cfg.platformRepo &&
+      str(w.path) === cfg.siteWorkflowPath && str(w.head_branch) === defaultBranch && str(w.event) === "push" && str(w.conclusion) === "success") {
+    r.push("site-deployer");
+  }
+  // Orchestrator event passes are triggered by new submissions (03 §2.3 C); it debounces itself.
+  if (eventName === "pull_request" && (action === "opened" || action === "reopened" || action === "closed")) r.push("orchestrator");
+  if ((eventName === "discussion" || eventName === "discussion_comment") && action === "created") r.push("orchestrator");
+  return r;
+}
+
+/**
+ * The `/internal/events` body for an event routed to `api`, or null when the Task API has no event type for it
+ * (PR intake is posted by `hygiene` after `submission-gate`, not here).
+ */
+export function toApiEvent(ev: NormalizedEvent): Record<string, unknown> | null {
+  if (ev.pr && ev.kind === "pull_request.closed") return ev.pr.merged ? { type: "pr.merged", pr: ev.pr.number } : { type: "pr.closed", pr: ev.pr.number };
+  if (ev.push) return { type: "push", ref: ev.push.ref, after: ev.push.after };
+  return null;
+}
+
 export async function ingest(req: IngestRequest, deps: IngestDeps): Promise<IngestResult> {
   if (Buffer.byteLength(req.body, "utf8") > MAX_BODY_BYTES) return { status: 413, outcome: "too-large" };
   if (!verifyGithubSignature(deps.webhookSecret, req.body, req.headers["x-hub-signature-256"])) {
@@ -157,7 +223,8 @@ export async function ingest(req: IngestRequest, deps: IngestDeps): Promise<Inge
   if ((action === "labeled" || action === "unlabeled") && BOT_SENDERS.has(str(payload.sender?.login) ?? "")) {
     return { status: 202, outcome: "ignored-bot-label" };
   }
-  const routes = routesFor(eventName, action, payload);
+  const routes: Route[] = routesFor(eventName, action, payload);
+  if (deps.sideRoutes) routes.push(...sideRoutesFor(eventName, action, payload, deps.sideRoutes));
   if (!(await deps.putIfAbsent(`audit/${delivery}`, req.body))) return { status: 200, outcome: "duplicate" };
   if (routes.length === 0) return { status: 202, outcome: "ignored-event" };
   const ev = normalize(eventName, delivery, payload);
