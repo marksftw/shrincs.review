@@ -354,3 +354,74 @@ Once B2 is on, only maintainers can push `build/**` to GitHub.
 - `MIN_SITE_SHA` must be a commit already on `main`, otherwise the deployer errors instead of rejecting.
 - Earlier gaps unchanged: Bedrock ARNs/prices, `${ec2:InstanceId}` in runner IAM, snapshot integrity at site build,
   Discussions not wired, HMAC v1 (ADR 0011).
+
+## Session 4 (2026-12-10, production launch follow-ups)
+
+Next checkpoint tag: `ckpt-15`. Kickoff: `/work/kickoff/KICKOFF.md`. Several supervisor restarts cost ~35 min; no
+worktree agents used.
+
+| Time (UTC) | Event |
+|---|---|
+| ~19:00 | Start. Item 1 cause: `GitHubClient.request` parsed any body whose content-type *contains* `json`; GitHub labels raw file bodies `application/vnd.github.raw+json`. Fixed (e9517ae). |
+| ~19:50 | Items 2–5 committed (f519d2c ADR 0014, 69e0b76 ADR 5005, signing text, first-boot apt + runbooks). `bun run check` green (826 unit, 142 e2e). |
+
+## Hand-off (session 4, 2026-12-10)
+
+Latest checkpoint: **ckpt-15** (`build/2026-12-10`; `integration` equals it).
+
+### What changed
+1. **hygiene / merge-queue crash (item 1).** `infra/lambdas/lib/github.ts`: new `isJsonBody()` parses only
+   `application/json` and `+json` types that are not GitHub's raw/html/text/diff/patch renderings;
+   `getFileContent` always reads text and returns `undefined` only for a JSON listing (directory). Every test fake
+   that serves file contents now uses the real `application/vnd.github.raw+json; charset=utf-8`; the new tests
+   (YAML starting with `#`, a `.json` file, a directory) fail on the old code. The orchestrator and hygiene's
+   policy loader use the same path, so they were affected too.
+2. **graph-curation PRs fail `unit` (item 2).** ADR 0014 (PROPOSED): the seed generators are bootstrap-only.
+   Their R0 output is frozen in `scripts/seed/SEED-R0.sha256` (240 files, equal to `ckpt-14`); `seed.test.ts`
+   checks the generators against that manifest and checks live nodes/tasks/pins only for invariants (with
+   `bun run validate` as the full gate). Re-running a generator skips files changed since the seed unless
+   `--force` (`scripts/seed/guard.ts`). The same conflict existed for `triage` (tasks) and `baseline-update`
+   (pins); both resolved the same way. **PR #3 needs a re-run of `check` after this is on `main`** (rebase or
+   merge `main` into it).
+3. **KMS permanent diff (item 3).** ADR 5005 (PROPOSED): `aws_kms_external_key.app` no longer sets `enabled`
+   (Optional+Computed in the provider), so a PendingImport key and an imported key both plan clean. Policy test
+   added. UNVERIFIED here: no `tofu plan` against AWS in this session.
+4. **Protocol signing text (item 4).** `protocol/README.md` §Signing describes the two marks (owner-signed git
+   tag; minisign signature + key) without claiming either state; root `README.md` table row; `/join` says
+   "Tagged original"; `/status` says "not published yet" for a null minisign key. `/api/v1/status` only returns
+   `minisign_pubkey: null` (no text claim, unchanged). A test refuses "unsigned/untagged" claims in those files.
+5. **Proxy first boot (item 5).** Runbooks: launch step 19 and new `deploy-first-test.md` § "Egress proxy
+   replacement window" (up to 20 min, private hosts off SSM, how to watch via console output). Both cloud-inits
+   write `/etc/apt/apt.conf.d/90shrincs-boot` before the package step: no translations, AppStream or
+   command-not-found indexes, 5 retries, 30 s timeout. Pins and package selection unchanged; the speed-up is not
+   measured. Not done (ideas): a regional EC2 mirror (`<region>.clouds.ports.ubuntu.com`) would need allow-list
+   and readiness-probe changes; a pre-baked AMI conflicts with "stock Ubuntu + cloud-init".
+
+### Plan changes to expect on production (envs/prod, normal plan without `-exclude`)
+- **replace** `module.egress_proxy.aws_instance.proxy` (user data: the apt conf file). **This is another proxy
+  window (≤ 20 min, private hosts off SSM).** Schedule it, or hold this one change back by applying with
+  `-exclude=module.egress_proxy.aws_instance.proxy` until a quiet hour (nothing else depends on it in this change).
+- **update in place** `module.github_app_broker.aws_lambda_function.broker[*]` (6): `source_code_hash` only
+  (code already uploaded by the operator; same package).
+- **update in place** (new zips; `lib/github.ts` changed): the Lambdas whose sources import the GitHub client —
+  `…fn["hygiene"]`, `["merge-queue"]`, `["sweeper"]`, `["dispatcher"]`, `["result-collector"]`,
+  `["orchestrator"]` (if enabled), `module.web_host.aws_lambda_function.deployer`, and `broker[*]` (which then
+  also clears their stale hash). Others (reconciler, webhook-ingest, reaper, …) should not move; compare the zip
+  hashes from `bun run package` with the deployed ones. Only `source_code_hash` should change.
+- **no change** to `aws_kms_external_key.app["orchestrator-1"]` / `["bot-1"]` (the permanent diff is gone; stop
+  if either shows a change other than nothing).
+- **no change** to `module.web_host.aws_instance.api` (user data is ignored there; the apt conf reaches the API
+  host only on a replacement).
+- Stop if anything else is replaced or destroyed. bootstrap, envs/mail: no change.
+
+### API host release
+**Not needed.** Nothing under `api/` or `infra/host/` changed; the `/status` and `/join` wording is site-only.
+Re-deploy the **site** from the next attested `site-current` (or `deploy-manual.sh`) to publish the new text.
+
+### Open PROPOSED ADRs
+Previous list plus **0014, 5005**.
+
+### Known gaps (new)
+- KMS fix and the apt speed-up are unverified against AWS/Ubuntu.
+- The seed manifest is checked by test only; nothing stops a maintainer from editing it in a PR (it is CODEOWNERS
+  territory via `scripts/**`, platform paths).
