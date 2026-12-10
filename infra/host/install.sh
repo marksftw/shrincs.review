@@ -93,6 +93,23 @@ chown root:"$SVC_USER" "$LS_CONF.tmp"
 chmod 0640 "$LS_CONF.tmp"
 mv -f "$LS_CONF.tmp" "$LS_CONF"
 
+# ---- first boot of a replaced host: restore SQLite from the Litestream replica -------------------------
+# A new instance (launch-time replacement, rebuild after loss) starts with an empty data dir. If a replica exists,
+# restore it before the API starts, so the API never creates a fresh database over existing history.
+# UNVERIFIED: flag names follow Litestream 0.3 (`restore -if-db-not-exists -if-replica-exists`).
+if [ ! -e "${CFG[DB_PATH]}" ] && [ "${SHRINCS_SKIP_RESTORE:-0}" != 1 ]; then
+  log "no database at ${CFG[DB_PATH]}; restoring from s3://${CFG[BACKUP_BUCKET]}/backups/web-wal if a replica exists"
+  env AWS_REGION="${CFG[AWS_REGION]}" NO_PROXY="${CFG[NO_PROXY]}" no_proxy="${CFG[NO_PROXY]}" \
+    "$DEST/bin/litestream" restore -config "$LS_CONF" -if-db-not-exists -if-replica-exists "${CFG[DB_PATH]}" \
+    || die "litestream restore failed; refusing to start with an empty database (set SHRINCS_SKIP_RESTORE=1 only for a deliberate fresh start)"
+  if [ -e "${CFG[DB_PATH]}" ]; then
+    chown "$SVC_USER":"$SVC_USER" "${CFG[DB_PATH]}"
+    log "restored ${CFG[DB_PATH]} from the replica"
+  else
+    log "no replica found: first deployment, the API creates a new database"
+  fi
+fi
+
 # ---- systemd units -------------------------------------------------------------------------------------
 UNITS=(shrincs-api.service litestream.service shrincs-snapshot.service shrincs-snapshot.timer shrincs-export.service shrincs-export.timer)
 for u in "${UNITS[@]}"; do

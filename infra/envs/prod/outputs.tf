@@ -58,3 +58,32 @@ output "dns_records" {
 output "launch_template_ids" {
   value = one(module.runner_fleet[*].launch_template_ids)
 }
+
+output "site_bucket" {
+  value = module.web_host.site_bucket
+}
+
+output "distribution_id" {
+  value = module.web_host.distribution_id
+}
+
+output "artifacts_distribution_id" {
+  value = module.web_host.artifacts_distribution_id
+}
+
+output "backups_bucket" {
+  value = module.web_host.backups_bucket
+}
+
+output "site_deployer_function_name" {
+  value = module.web_host.deployer_function_name
+}
+
+output "egress_proxy_instance_id" {
+  value = module.egress_proxy.instance_id
+}
+
+output "lambda_function_names" {
+  description = "Base-deploy Lambda names (webhook-ingest, hygiene, merge-queue, reconciler, sweeper)."
+  value       = module.github_app_broker.function_names
+}

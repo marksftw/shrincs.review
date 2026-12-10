@@ -11,7 +11,7 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 ## A. Gates before the flip (all must be true)
 
 1. [ ] The first-test runbook is complete, and `bun run smoke -- --base https://staging.shrincs.review` passes.
-2. [ ] `bun run smoke -- phase-exit 1` and `phase-exit 2` pass, and the manual evidence they list is saved under
+2. [ ] `bun run smoke -- phase-exit --phase 1 --base https://staging.shrincs.review` and `--phase 2` pass, and the manual evidence they list is saved under
    `infra/evidence/` in a PR: SSM works; the host role is denied `ec2:*`, `sqs:*` and `kms:*`; Litestream and the
    snapshot restore test; the proxy blocks `github.com` from the orchestrator subnet.
 3. [ ] **OWNER** The protocol document is signed and tagged: `minisign -S` on `protocol/protocol.txt` (v0.2.0),
@@ -30,9 +30,9 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 
 ## B. DNS and edge (phase 3)
 
-10. [ ] Copy `launch.tfvars.example` to `launch.tfvars`. It sets `launch = true` and puts the apex and `www` in
-    `site_hostnames`, with the apex first (the canonical origin). Keep `staging.shrincs.review` in the list until
-    you're done.
+10. [ ] Copy `launch.tfvars.example` to `launch.tfvars` and carry over the operator values from `staging.tfvars`.
+    It sets `launch = true` and `site_hostnames = ["shrincs.review", "staging.shrincs.review"]`, with the apex first
+    (the canonical origin). With `launch = true` the module adds `www` itself and redirects it to the apex.
 11. [ ] `tofu plan -var-file=launch.tfvars -out launch.plan`. Review the plan:
     - The ACM certificate is replaced create-before-destroy and covers apex, `www`, `staging` and `artifacts`.
     - Records **added**: apex A/AAAA aliases, `www` alias, apex CAA (`0 issue "amazon.com"`, `0 issuewild ";"`,
@@ -40,6 +40,17 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
     - The apex TXT `v=spf1 -all` stays. Nothing else in the zone changes, and `dev` is not recreated.
     - The CloudFront aliases are updated, and the `www` → apex redirect function is attached.
 12. [ ] **OWNER** approves the plan in the infra PR. Then `tofu apply launch.plan`.
+12a. [ ] Point the API host at the new canonical origin in place. Its `user_data` changes are ignored after the
+    first boot, so no replacement is needed. Through SSM, set `SITE_ORIGIN=https://shrincs.review` and
+    `API_BASE=https://shrincs.review/api/v1` in `/etc/shrincs/api.env`, then run `systemctl restart shrincs-api`:
+    ```sh
+    aws ssm send-command --instance-ids "$(tofu output -raw api_host_instance_id)" --document-name AWS-RunShellScript \
+      --parameters 'commands=["sed -i -e s#^SITE_ORIGIN=.*#SITE_ORIGIN=https://shrincs.review# -e s#^API_BASE=.*#API_BASE=https://shrincs.review/api/v1# /etc/shrincs/api.env","systemctl restart shrincs-api","curl -fsS localhost:8080/healthz"]'
+    ```
+    A later host replacement renders the same values from `launch.tfvars`, and restores the database from the
+    Litestream replica automatically (`infra/docs/runbooks/restore.md`).
+12b. [ ] **OWNER** On the `shrincs-review-login` App, add `https://shrincs.review/auth/github/callback` to the
+    callback URLs. Keep the staging callback until staging is retired.
 13. [ ] Verify against `1.1.1.1`, `8.8.8.8`, `9.9.9.9` and `169.254.169.253`:
     `for r in 1.1.1.1 8.8.8.8 9.9.9.9; do dig +short shrincs.review @$r; dig +short CAA shrincs.review @$r; done`,
     then `curl -sI https://shrincs.review/healthz` and `curl -sI https://www.shrincs.review/` (expect a 301 to the apex).

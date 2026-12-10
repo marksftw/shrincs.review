@@ -21,3 +21,7 @@ output "squid_conf" {
   description = "Rendered squid.conf (for review in the plan; not secret)."
   value       = local.squid_conf
 }
+
+output "instance_id" {
+  value = aws_instance.proxy.id
+}

@@ -1,15 +1,38 @@
 # Runbook: restore (03 §2.3 A "If compromised", §2.3 G, REQ-614, REQ-1309)
 
-**API host rebuild** (after a compromise or a lost host):
-1. Publish a short public incident note (C5).
-2. Replace the instance from the baked AMI: taint or replace `module.web_host.aws_instance.web`, then plan and apply. It keeps the same EIP.
-3. Restore SQLite. Take the newest `backups/web-snapshots/` snapshot (Governance-locked for 30 days), then replay `backups/web-wal/` with Litestream up to the newest point that is consistent. If the WAL may have been tampered with, restore from the snapshot only.
-4. If the database is lost entirely, rebuild it from the repo plus the audit-log export under `data/api/*` (REQ-614). Live auth tokens are not recoverable, so users sign in again.
-5. Rotate the four web-host secrets (the sign-in App client secret, the session/API signing key, the `/internal/events` HMAC key and the TLS keys). See `key-rotation.md`.
-6. Exit test: the restore must be shown to work in staging before launch (phase 1).
+**API host rebuild** (after a compromise, a lost host, or a deliberate replacement):
+1. After a compromise, publish a short public incident note (C5).
+2. Replace the instance: `tofu apply -var-file=<env>.tfvars -replace=module.web_host.aws_instance.api`. The host is
+   private and has no public IP. CloudFront reaches it through the VPC origin, which points at the new instance
+   after the apply.
+3. **Automatic restore.** On the new host, `host/install.sh` finds no database at `DB_PATH` and runs
+   `litestream restore -if-db-not-exists -if-replica-exists` from `s3://<backups>/backups/web-wal/` before the API
+   starts. If the restore fails, the install stops: the API never starts on an empty database while a replica
+   exists. Check in the SSM session with `journalctl -u cloud-final | grep -i restore`.
+4. **If the WAL replica may have been tampered with** (host compromise), restore from a Governance-locked snapshot
+   instead:
+   ```sh
+   aws s3 ls s3://<backups>/backups/web-snapshots/ --recursive | tail -3
+   # on the host, as root, with shrincs-api stopped:
+   aws s3 cp s3://<backups>/backups/web-snapshots/<path>.sqlite.zst /var/lib/shrincs/restore.sqlite.zst
+   zstd -d /var/lib/shrincs/restore.sqlite.zst -o /var/lib/shrincs/api.sqlite
+   sqlite3 /var/lib/shrincs/api.sqlite 'PRAGMA integrity_check;'
+   chown shrincs:shrincs /var/lib/shrincs/api.sqlite && systemctl start litestream shrincs-api
+   ```
+   The host has no AWS CLI. Run the copy from the admin machine to a presigned URL, or use
+   `/opt/shrincs/current/bin/bun /opt/shrincs/current/app/hostctl.js` (see `infra/host/README.md`).
+5. If the database is lost entirely, rebuild it from the repo plus the audit-log export under `data/api/*`
+   (REQ-614). Live auth tokens can't be recovered, so users sign in again.
+6. After a compromise, rotate the host's secrets: the sign-in App client secret, `address-hash-key`,
+   `bot-request-key` and the shared `internal-hmac` key (which also needs the Lambdas to pick up the new value). See
+   `key-rotation.md`. No TLS keys live on the host: viewer TLS ends at CloudFront with ACM.
+7. Exit test (phase 1): show that a replacement restores the data. Create a lease on staging, replace the host,
+   and check that the lease is still there.
 
 **EBS restore.** DLM keeps 7 daily snapshots tagged `shrincs:backup=daily`. Create a volume from one and swap it in.
 
-**Git and Discussions.** GitHub is the record. The nightly `git clone --mirror` and the GraphQL JSON sync in S3 are the fallback.
+**Git and Discussions.** GitHub is the record. The nightly mirror and GraphQL sync (`broker-backup`) are disabled
+for now (ADR 0009). After the public flip, `git clone --mirror` needs no token.
 
-**CloudTrail** is kept for 90 days under COMPLIANCE lock and cannot be erased from inside the account. The organization trail in `884773773973` is the second copy.
+**CloudTrail** is kept for 90 days under COMPLIANCE lock and can't be erased from inside the account. The
+organization trail in `884773773973` is the second copy.
