@@ -21,9 +21,10 @@ Read this first after a restart, then PLAN.md, `git status`, `git worktree list`
 | 10:34 | WP2 site merged (349 pages from real content, 112 e2e pass; ADRs 2001–2003). webhook-ingest lambda + ADR 0007 in. |
 | 10:36 | **ckpt-2** = 59116e7 (fresh-clone verified). Waiting on WP1 checker, WP4 api. |
 | 10:40 | WP1 checker merged (125 tests; full outcome rule, links, lints, PR checks, points; ADRs 1001–1005). ADR 0008 supermajority rounding. Exact derived-state e2e added. **ckpt-3** = c326117. |
+| 10:39 | axe WCAG 2.2 AA e2e scan (16 pages, 0 serious/critical). hygiene `shrincs-gate` decision core in infra/lambdas/hygiene (tests). Waiting on WP4 api (time box ~11:20). |
 
 ## In progress
-- WP1 checker, WP2 site, WP3 content, WP4 api — agents in worktrees (`git worktree list`). On restart: if a worktree branch has commits, merge it; if an agent died mid-way, re-launch with the same scope.
+- WP4 api — agent in worktree (WP1–3 merged) (`git worktree list`). On restart: if a worktree branch has commits, merge it; if an agent died mid-way, re-launch with the same scope.
 
 ## Next
 - Integrate WP1–WP4 (merge order: checker → content → api → site), fix cross-package breaks, add derived-state e2e assertions, checkpoint.
