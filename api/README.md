@@ -1,0 +1,55 @@
+# @shrincs/api — Task API (01 §6)
+
+Hono + SQLite (`node:sqlite`, WAL, `busy_timeout=5000`, `BEGIN IMMEDIATE` per mutation; ADR 0002) on Bun.
+
+## Run
+
+    bun api/src/server.ts          # from the repo root
+    bunx vitest run api            # tests (in-memory DB, fake clock, fake GitHub)
+
+`createApp(deps)` (`src/app.ts`) takes `{ db, clock, github, repoRoot, config, secrets, random?, policy? }`, imports
+`tasks/` from `repoRoot` on start, and returns `{ app, ctx, sweep }`. The server runs `sweep()` every 30 s and
+`exportData(EXPORT_DIR)` every 15 min.
+
+## Environment
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | yes | Sign-in App 0 (device + web flow) |
+| `GITHUB_APP_READ_TOKEN` | no | Zero-permission credential for Recheck tier public queries |
+| `INTERNAL_HMAC_KEY` | yes | `/internal/*` HMAC key (ADR 4002) |
+| `ADDRESS_HASH_KEY` | yes | Keyed hash of source addresses (REQ-1318) |
+| `BOT_REQUEST_KEY` | yes | Signs queued bot requests (accept-answer) |
+| `CONTENT_ROOT` | no | Repo checkout (default: repo root; needs `config/project.json`, `policy/`) |
+| `DATABASE_PATH` | no | SQLite file (default `api/data/api.sqlite`) |
+| `EXPORT_DIR` | no | Where `api-manifest.json` + segments are written |
+| `SITE_ORIGIN`, `API_BASE`, `CONTENT_REPO`, `PROTOCOL_VERSION`, `MINISIGN_PUBKEY`, `JOB_QUOTA_PER_DAY`, `PORT`, `HOST` | no | Overrides |
+
+## Routes
+
+Public (15 s cached, per-address rate limit): `GET /api/v1/protocol/:version`, `/status`, `/tasks`, `/tasks/:id`,
+`/leases` (`?include_grace=1` HMAC only), `/leases/:id`, `/audit?after=&limit=&object=&op=`, `/audit/verify`,
+`/snapshot`; `GET /findings/:id` (intake HTML, CSP, noindex).
+
+Auth: `POST /api/v1/auth/device/start`, `/device/poll`, `/refresh`, `/recheck-tier`; `GET /auth/sessions`,
+`DELETE /auth/sessions/:id`; browser flow `GET /auth/github/login`, `/auth/github/callback`.
+
+Contributor (Bearer token, `Idempotency-Key` on mutations): `GET /me`, `PUT /me/profile`, `GET /me/attention`,
+`GET /me/ledger`, `POST /leases/next`, `/leases/claim`, `/leases/:id/heartbeat|extend|notes|release|submissions`,
+`/ids/reserve`, `/reviews/:id/confirm-human` (browser session, badge), `/questions/:n/accept-answer` (badge),
+`/reports/prior-work`, `/reports/content-concern`.
+
+Maintainer (browser session ≤15 min, Origin + `X-CSRF-Token` for cookies): `POST /admin/leases/:id/reassign`
+(also orchestrator), `/admin/leases/:id/revoke`, `/admin/prs/:pr/approve-runner`, `/admin/control`
+(`pause|resume|mode|cap|tier-override|suspend|flag-cluster|redact|reimport`, each with `reason`).
+
+Internal (HMAC): `POST /internal/events` (`pr.opened|pr.synchronized|pr.closed|pr.merged|pr.checks|lease.link|push|ledger.post|ledger.reverse|review.result|question.needs-expert|orchestrator.run`),
+`POST /internal/quotas/consume`, `GET /internal/leases/verify`, `POST /internal/orchestrator/credential`.
+
+Errors: `{error, reason?, retry_after?}` (ADR 4001). Design choices: ADRs 4001–4006.
+
+## Seams
+
+- Ledger amounts come from the outcome engine via `ledger.post` events (no checker points function yet).
+- Note lint is a local minimal REQ-576 check (`src/lint.ts`) over `policy/content-lint.yaml`; swap for the checker lint when exported.
+- Finding/node review-slot synthesis uses `deriveFinding` / `deriveNodeStatus` from the checker.

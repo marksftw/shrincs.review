@@ -225,7 +225,6 @@ describe("leasing", () => {
     // REQ-555
     for (const [id, login] of [[260, "p1"], [261, "p2"], [262, "p3"]] as const) {
       const t = await contributor(env, id, login);
-      if (id === 262) env.ctx.db.prepare("DELETE FROM leases WHERE task = 'TASK-000001' AND state = 'released'").run;
       const l = ((await (await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "TASK-000001" } })).json()) as any).lease;
       await env.req("POST", `/api/v1/leases/${l.id}/release`, { token: t, body: { reason: id === 260 ? "premise-doubtful" : "blocked-knowledge" } });
     }
@@ -303,5 +302,28 @@ describe("leasing", () => {
     env.clock.advance(11_000);
     expect(await (await env.req("POST", "/api/v1/leases/next", { token: a, body: { agent: AGENT } })).json()).toMatchObject({ error: "paused" });
     expect(((await (await env.req("GET", "/api/v1/status")).json()) as any).mode).toBe("paused");
+  });
+});
+
+describe("review debt (REQ-546)", () => {
+  it("blocks finding-producing kinds after 3 findings unless open review slots < active callers", async () => {
+    const env = makeEnv();
+    env.clock.advance(16 * MIN);
+    const t = await contributor(env, 500, "debt");
+    setTier(env, 500, "T2");
+    for (let i = 0; i < 4; i++) {
+      const u = (await (await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "unsolicited-finding" } })).json()) as any;
+      await env.req("POST", `/api/v1/leases/${u.lease.id}/submissions`, { token: t, body: { pr: 100 + i, claim: "c", finding_id: u.reserved_ids[0] } });
+    }
+    const blocked = await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "TASK-000001" } });
+    expect(await blocked.json()).toMatchObject({ error: "not-eligible", reason: "review-debt" });
+    const next = (await (await env.req("POST", "/api/v1/leases/next", { token: t, body: { agent: AGENT } })).json()) as any;
+    expect(next.task.kind).toBe("finding-review");
+    // waiver: with more active callers than open review slots, research is allowed again
+    for (let i = 0; i < 4; i++) {
+      const o = await contributor(env, 510 + i, `o${i}`);
+      await env.req("POST", "/api/v1/leases/claim", { token: o, body: { agent: AGENT, task: "unsolicited-finding" } });
+    }
+    expect((await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "TASK-000001" } })).status).toBe(200);
   });
 });
