@@ -9,7 +9,7 @@ function setTier(env: TestEnv, id: number, tier: string): void {
   refreshTier(env.ctx, id);
 }
 
-const profile = { employers: [], funders: [], capability: { tracks: ["cryptography", "engineering"], tools: ["python"] } };
+const profile: { employers: string[]; funders: string[]; capability: { tracks: string[]; tools: string[] } } = { employers: [], funders: [], capability: { tracks: ["cryptography", "engineering"], tools: ["python"] } };
 
 async function contributor(env: TestEnv, id: number, login: string, prof = profile): Promise<string> {
   const t = await env.signIn(id, login);
