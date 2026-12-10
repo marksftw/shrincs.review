@@ -19,6 +19,8 @@ links:
     target: "SPC-relation-to-slh-dsa"
   - type: "explains"
     target: "SPC-stateless-parameters"
+  - type: "instance-of"
+    target: "CON-digital-signature"
 license: "MIT"
 ---
 

@@ -19,6 +19,8 @@ links:
     target: "SPC-overview"
   - type: "explains"
     target: "SPC-shrincs-composite"
+  - type: "instance-of"
+    target: "CON-digital-signature"
 license: "MIT"
 ---
 

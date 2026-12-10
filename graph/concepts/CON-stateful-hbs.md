@@ -19,6 +19,8 @@ links:
     target: "SPC-statefulness-safety"
   - type: "explains"
     target: "SPC-on-managing-state"
+  - type: "instance-of"
+    target: "CON-digital-signature"
 license: "MIT"
 ---
 
