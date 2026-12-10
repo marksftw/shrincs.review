@@ -63,3 +63,13 @@ output "main_vpc_resolver_cidr" {
 output "runner_vpc_resolver_cidr" {
   value = "${cidrhost(aws_vpc.runners.cidr_block, 2)}/32"
 }
+
+output "api_route_table_association_id" {
+  description = "The API subnet's route-table association (the API host boots only after it exists)."
+  value       = aws_route_table_association.api.id
+}
+
+output "public_default_route_id" {
+  description = "The public subnets' default route to the IGW (the egress proxy boots only after it exists)."
+  value       = aws_route.public_default.id
+}

@@ -76,3 +76,8 @@ variable "llm_monthly_cap_usd" {
   type        = number
   default     = 1000
 }
+
+variable "site_deployer_function_name" {
+  description = "site-deployer Lambda; its `site-deployer.rejected` log lines feed an alarm."
+  type        = string
+}

@@ -15,12 +15,13 @@ data "aws_ec2_managed_prefix_list" "s3" {
 }
 
 locals {
-  account_id    = data.aws_caller_identity.current.account_id
-  template_arns = [for t in aws_launch_template.job : t.arn]
-  lambda_names  = toset(["dispatcher", "result-collector", "reaper"])
-  zips          = { for n in local.lambda_names : n => "${var.lambda_dist_dir}/${n}.zip" }
-  lambda_arn    = "arn:aws:lambda:${var.region}:${local.account_id}:function"
-  collector_fn  = "${var.name_prefix}-result-collector"
+  account_id     = data.aws_caller_identity.current.account_id
+  template_arns  = [for t in aws_launch_template.job : t.arn]
+  instance_types = sort(distinct([for t in var.job_templates : t.instance_type]))
+  lambda_names   = toset(["dispatcher", "result-collector", "reaper"])
+  zips           = { for n in local.lambda_names : n => "${var.lambda_dist_dir}/${n}.zip" }
+  lambda_arn     = "arn:aws:lambda:${var.region}:${local.account_id}:function"
+  collector_fn   = "${var.name_prefix}-result-collector"
   broker_arns = {
     dispatcher = "${local.lambda_arn}:${var.broker_dispatcher_function_name}"
     collector  = "${local.lambda_arn}:${var.broker_collector_function_name}"
@@ -405,11 +406,22 @@ resource "aws_iam_role_policy" "dispatcher" {
         # The dispatcher passes TagSpecifications (shrincs:role) explicitly in the RunInstances call, so the
         # request-tag condition holds regardless of the tags the launch template adds. The instance may
         # carry only the shrincs-runner-io profile.
+        # Instance type and IMDS settings are checked here too, so a request that overrides the template fails.
         Condition = {
-          ArnLike    = { "ec2:LaunchTemplate" = local.template_arns }
-          StringLike = { "aws:RequestTag/shrincs:role" = ["job", "checker"] }
-          ArnEquals  = { "ec2:InstanceProfile" = aws_iam_instance_profile.runner_io.arn }
+          ArnLike       = { "ec2:LaunchTemplate" = local.template_arns }
+          StringLike    = { "aws:RequestTag/shrincs:role" = ["job", "checker"] }
+          ArnEquals     = { "ec2:InstanceProfile" = aws_iam_instance_profile.runner_io.arn }
+          StringEquals  = { "ec2:InstanceType" = local.instance_types, "ec2:MetadataHttpTokens" = "required" }
+          NumericEquals = { "ec2:MetadataHttpPutResponseHopLimit" = "1" }
         }
+      },
+      {
+        # Spot launches (instance_market_options in the templates) also create a spot-instances-request.
+        Sid       = "SpotRequestsFromOurTemplatesOnly"
+        Effect    = "Allow"
+        Action    = "ec2:RunInstances"
+        Resource  = "arn:aws:ec2:${var.region}:${local.account_id}:spot-instances-request/*"
+        Condition = { ArnLike = { "ec2:LaunchTemplate" = local.template_arns } }
       },
       {
         Sid      = "VolumesAndEnisFromOurTemplatesOnly"
@@ -435,7 +447,7 @@ resource "aws_iam_role_policy" "dispatcher" {
         Sid       = "TagOnCreateOnly"
         Effect    = "Allow"
         Action    = "ec2:CreateTags"
-        Resource  = ["arn:aws:ec2:${var.region}:${local.account_id}:instance/*", "arn:aws:ec2:${var.region}:${local.account_id}:volume/*"]
+        Resource  = ["arn:aws:ec2:${var.region}:${local.account_id}:instance/*", "arn:aws:ec2:${var.region}:${local.account_id}:volume/*", "arn:aws:ec2:${var.region}:${local.account_id}:spot-instances-request/*"]
         Condition = { StringEquals = { "ec2:CreateAction" = "RunInstances" } }
       },
       {

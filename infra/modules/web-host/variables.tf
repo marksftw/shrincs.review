@@ -253,3 +253,19 @@ variable "site_workflow_path" {
   type        = string
   default     = ".github/workflows/site.yml"
 }
+
+variable "boot_dependencies" {
+  description = "IDs the API host must wait for before it boots: the egress proxy instance, the S3 gateway endpoint, the API subnet's route-table association."
+  type        = list(string)
+  default     = []
+}
+
+variable "min_site_sha" {
+  description = "Optional site-deployer MIN_SITE_SHA (a commit the deployed site must descend from); empty leaves it unset."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.min_site_sha == "" || can(regex("^[0-9a-f]{40}$", var.min_site_sha))
+    error_message = "min_site_sha must be empty or a 40-hex commit SHA."
+  }
+}

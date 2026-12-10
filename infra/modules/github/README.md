@@ -5,7 +5,7 @@ The repository rulesets and the label set for the `CONTENT_REPO` (`var.content_r
 - **Ruleset M** (`~DEFAULT_BRANCH`): PR required, Code Owners review on, no force-push and no deletion, **no bypass actors**. The required check is `shrincs-gate`, **pinned to the `shrincs-review-bot` App ID** (T-22). The merge queue is squash-only and takes up to 50 entries or waits 15 minutes.
 - **Ruleset B1** (`refs/heads/orchestrator/**`): restricts create, update, delete and force-push. The bypass actors are the maintainers team and `shrincs-review-orchestrator`.
 - **Ruleset B2** (every branch except main, `orchestrator/**` and `gh-readonly-queue/**`): the same restrictions, with only maintainers as bypass actors.
-- **Ruleset T1** (`refs/tags/protocol-v*`, `refs/tags/site-current`): the bypass actors are maintainers and the publish workflow.
+- **Ruleset T1**, in two rulesets: `refs/tags/protocol-v*` with maintainers as the only bypass actor, and `refs/tags/site-current` with maintainers plus the GitHub Actions integration (the site-publish workflow moves the pointer).
 - **Labels** follow the 01 §7.4 namespaces: `kind:`, `state:`, `sev:claimed-*` and `sev:verified-*` (the C25 levels), `hygiene:`, `triage:` and `gate:ok-to-run`.
 
 Implements: 03 §2.3 D (Rulesets, CODEOWNERS interplay), §2.3 E. Requirements: REQ-701, REQ-751, REQ-755, REQ-585. Threats: T-21, T-22, T-23, T-31.

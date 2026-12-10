@@ -64,7 +64,7 @@ See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.
 7. **Fill the secret containers** from the admin box (`tofu output secret_containers`), never through state: `aws secretsmanager put-secret-value --secret-id <arn> --secret-string file:///dev/shm/<file>`. At minimum `internal-hmac`, `api-host/*`, `github-webhook-secret`. Then restart the API service over SSM. Set the bot App's webhook URL (`aws lambda get-function-url-config`) and activate it.
 8. **Verify** (phase 1 exit): `https://staging.shrincs.review/healthz` over CloudFront with a valid ACM certificate; SSM Session Manager works on both hosts; the API host role is denied `ec2:*`/`sqs:*`/`kms:*`; from the API host, `curl -x $HTTPS_PROXY https://github.com` works and `https://example.com` gets 403; restore of a Litestream backup and a snapshot is tested.
 
-**Upgrades.** A new API release: upload the tarball, then run `sudo /usr/local/sbin/shrincs-install-release <version> <sha256>` through SSM Run Command (and update the two variables). A change that alters `/etc/shrincs/api.env` (for example new hostnames at launch): `tofu apply -var-file=... -replace=module.web_host.aws_instance.api`; the new host restores its database from the Litestream replica automatically in `install.sh` (`docs/runbooks/restore.md`).
+**Upgrades.** A new API release: upload the tarball, then run `sudo /usr/local/sbin/shrincs-install-release <version> <sha256>` through SSM Run Command (and update the two variables). At launch `api.env` is edited in place over SSM (`docs/runbooks/launch.md` step 12a). `tofu apply -var-file=... -replace=module.web_host.aws_instance.api` is only for rebuilds; the new host restores its database from the Litestream replica automatically in `install.sh` (`docs/runbooks/restore.md`). Setting `enable_prelaunch_brokers = false` changes the proxy allow-list, which rebuilds the egress proxy (`user_data_replace_on_change`): a short egress outage for the private hosts.
 
 **Launch (phase 3).** Use `launch.tfvars.example` (`launch = true`, apex first in `site_hostnames`), plan, review that the only apex changes are the A/AAAA alias, CAA, MX, `_dmarc` and the `www` CNAME, apply, then update `SITE_ORIGIN`/`API_BASE` in `/etc/shrincs/api.env` in place over SSM (`docs/runbooks/launch.md` step 12a). Rollback: set `launch = false`, apply, then UPSERT the three Squarespace records from `docs/runbooks/cutover.md`.
 
@@ -92,7 +92,7 @@ Secrets are created as **empty containers**; their values never enter state. The
 16. Create the offline minisign protocol signing key.
 17. Use hardware 2FA on the owner's GitHub and registrar accounts, and give the owner's agents a fine-grained token limited to the repo.
 18. Turn on transfer lock for `shrincsnet.com`.
-19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd` in noble-updates), the Bedrock foundation-model ARNs and the GitHub Actions integration ID.
+19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd` in noble-updates; root variables `proxy_apt_packages` and `api_apt_packages`), the API subnet AZ (`api_subnet_az`: CloudFront VPC origins are not supported in every AZ ID, so check the AZ ID first), the Bedrock foundation-model ARNs and the GitHub Actions integration ID.
 
 Also done by hand: close 80/443 on `launch-wizard-1`, encrypt the admin box root volume, set the admin box IMDS hop limit to 1, and delete `dev.shrincs.review`.
 

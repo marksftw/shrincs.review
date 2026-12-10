@@ -66,3 +66,9 @@ variable "main_vpc_bucket_names" {
   description = "Project buckets reachable through the main-VPC S3 gateway endpoint (API host and orchestrator subnets)."
   type        = list(string)
 }
+
+variable "api_subnet_az" {
+  description = "AZ of the private API subnet. CloudFront VPC origins are not supported in every AZ ID: check the AZ ID (aws ec2 describe-availability-zones) against the VPC-origin documentation first."
+  type        = string
+  default     = "us-east-1a"
+}

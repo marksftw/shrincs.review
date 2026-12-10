@@ -10,6 +10,9 @@ apt:
   security:
     - arches: [default]
       uri: http://ports.ubuntu.com/ubuntu-ports
+# Wait (bounded, 10 minutes) until the egress proxy answers, before apt and the release install.
+bootcmd:
+  - [sh, -c, ${jsonencode("for i in $(seq 120); do curl -s -o /dev/null --max-time 5 -x ${proxy_url} http://ports.ubuntu.com/ubuntu-ports/ && exit 0; sleep 5; done; echo 'egress proxy not answering after 10 minutes' >&2; exit 0")}]
 package_update: true
 package_upgrade: false
 packages:
@@ -41,6 +44,7 @@ write_files:
     permissions: "0755"
     content: ${jsonencode(install_script)}
 runcmd:
+  - [sh, -c, ${jsonencode("for i in $(seq 120); do curl -s -o /dev/null --max-time 5 -x ${proxy_url} http://ports.ubuntu.com/ubuntu-ports/ && exit 0; sleep 5; done; exit 0")}]
   - [systemctl, daemon-reload]
   - [systemctl, daemon-reexec]
   - [systemctl, restart, snap.amazon-ssm-agent.amazon-ssm-agent.service]

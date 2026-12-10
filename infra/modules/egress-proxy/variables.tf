@@ -77,3 +77,9 @@ variable "apt_packages" {
     squid = "6.13-0ubuntu0.24.04.3" # UNVERIFIED: operator confirms the current noble-updates version before plan
   }
 }
+
+variable "boot_dependencies" {
+  description = "IDs the proxy must wait for before it boots (the public subnet's default route)."
+  type        = list(string)
+  default     = []
+}
