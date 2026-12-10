@@ -1,6 +1,6 @@
 // Every key in each infra/lambdas/<name> REQUIRED_ENV is set by the HCL for that function (AWS_REGION excepted:
 // Lambda reserves and sets it). Catches renames on either side.
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { INFRA, read, resources, stripComments } from "./hcl.ts";
@@ -52,6 +52,7 @@ const sources: Record<string, () => string> = {
   reaper: () => fnBody(RF, "fn") + caps() + entry(hcl(RF), "fn_env", "reaper"),
   orchestrator: () => fnBody("modules/orchestrator/main.tf", "orchestrator"),
   "site-deployer": () => fnBody("modules/web-host/main.tf", "deployer"),
+  "mail-forwarder": () => fnBody("envs/mail/main.tf", "forwarder"),
 };
 
 describe("Lambda environment matches each REQUIRED_ENV", () => {
@@ -65,4 +66,9 @@ describe("Lambda environment matches each REQUIRED_ENV", () => {
       expect(text, `${name}: AWS_REGION is reserved`).not.toMatch(/(^|[\s{,])AWS_REGION\s+=/);
     });
   }
+  it("covers every infra/lambdas/<name>/main.ts", () => {
+    const dirs = readdirSync(LAMBDAS).filter((n) => existsSync(join(LAMBDAS, n, "main.ts")));
+    expect(dirs.length).toBeGreaterThan(10);
+    for (const d of dirs) expect(Object.keys(sources), d).toContain(d);
+  });
 });
