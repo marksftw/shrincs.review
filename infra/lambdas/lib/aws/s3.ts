@@ -1,10 +1,64 @@
 // S3 adapter for ObjectStore. Conditional create uses `If-None-Match: *` (03 §2.3 B/D).
-import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import type { ObjectStore } from "../ports.ts";
+import {
+  AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, GetObjectCommand,
+  ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand,
+} from "@aws-sdk/client-s3";
+import type { StreamingObjectStore } from "../ports.ts";
 import { httpStatus, type SdkClient } from "./sdk.ts";
 
-export class S3ObjectStore implements ObjectStore {
+/** S3 minimum part size (all parts but the last). */
+export const MIN_PART_BYTES = 5 * 1024 * 1024;
+
+export class S3ObjectStore implements StreamingObjectStore {
   constructor(private readonly client: SdkClient = new S3Client({})) {}
+
+  /**
+   * Streaming upload of unknown length (additive, ADR 5037): bodies up to one part go out as a single PutObject;
+   * larger ones as a multipart upload with `partBytes` buffered at a time (default 8 MiB). Any stream or S3 error
+   * aborts the multipart upload, so no partial object is ever visible.
+   */
+  async putStream(bucket: string, key: string, body: ReadableStream<Uint8Array>, opts: { contentType?: string; partBytes?: number } = {}): Promise<number> {
+    const partBytes = Math.max(MIN_PART_BYTES, opts.partBytes ?? 8 * 1024 * 1024);
+    const reader = body.getReader();
+    let buf: Uint8Array[] = [];
+    let buffered = 0;
+    let total = 0;
+    let uploadId: string | undefined;
+    const parts: { ETag: string; PartNumber: number }[] = [];
+    const flush = async () => {
+      const chunk = Buffer.concat(buf);
+      buf = [];
+      buffered = 0;
+      if (!uploadId) {
+        const c = await this.client.send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key, ContentType: opts.contentType }));
+        uploadId = String(c.UploadId);
+      }
+      const n = parts.length + 1;
+      const r = await this.client.send(new UploadPartCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: n, Body: chunk }));
+      parts.push({ ETag: String(r.ETag), PartNumber: n });
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf.push(value);
+        buffered += value.byteLength;
+        total += value.byteLength;
+        if (buffered >= partBytes) await flush();
+      }
+      if (!uploadId) {
+        await this.client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: Buffer.concat(buf), ContentType: opts.contentType }));
+        return total;
+      }
+      if (buffered > 0) await flush();
+      await this.client.send(new CompleteMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId, MultipartUpload: { Parts: parts } }));
+      return total;
+    } catch (e) {
+      await reader.cancel().catch(() => {});
+      if (uploadId) await this.client.send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId })).catch(() => {});
+      throw e;
+    }
+  }
 
   async get(bucket: string, key: string): Promise<Buffer | undefined> {
     try {
