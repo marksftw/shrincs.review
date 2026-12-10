@@ -141,6 +141,8 @@ export interface FindingFrontMatter extends CommonFrontMatter {
   co_finder_shares?: Record<string, number>;
   upstream_status?: string;
   author_response?: string;
+  /** Input fact, not a status: 2 after the finder's single pre-quorum amendment (REQ-412, ADR-1002). Default 1. */
+  review_round?: number;
 }
 
 export interface ReviewFrontMatter extends CommonFrontMatter {
@@ -168,6 +170,8 @@ export interface DecisionFrontMatter extends CommonFrontMatter {
   reason: string;
   dual_role_disclosure?: string;
   verified_severity?: Severity;
+  /** Canonical earlier finding when `outcome` is `duplicate` (ADR-1002). */
+  duplicate_of?: string;
 }
 
 export interface WithdrawalFrontMatter {
@@ -267,8 +271,8 @@ export interface PersonFile {
 }
 
 export interface GovernanceRoster {
-  maintainers: { id: number; login: string; since: string; reason: string; granted_by: string }[];
-  badges: { id: number; login: string; path: 1 | 2 | 3 | 4; reason: string; granted_by: string; date: string; revoked?: string }[];
+  maintainers: { id: number; login: string; since: string; reason: string; granted_by: string; unverified?: boolean }[];
+  badges: { id: number; login: string; path: 1 | 2 | 3 | 4; reason: string; granted_by: string; date: string; revoked?: string; unverified?: boolean }[];
   tier_overrides: { id: number; login: string; tier: Tier; reason: string; by: string; date: string }[];
   conflicts: { id?: number; login?: string; name?: string; relationship: string; source: string; date: string }[];
 }

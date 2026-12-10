@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import { defaultContext, deriveAll, deriveFinding, deriveGraveyard, deriveNodeStatus } from "../src/derive.ts";
+import type { CommonFrontMatter, ReviewFrontMatter } from "../src/model.ts";
+import { bundle, common, conRec, ctx, decisionRec, emptyRepo, findingData, policy, rec, reviewRec } from "./fixtures.ts";
+
+const F = "FND-000001";
+const human = { agent: { tool: "t", model: "m", autonomy: "supervised" as const, operator_reviewed: true, protocol_version: "0.1.0" }, human_confirmed: true };
+
+describe("initial consensus (§5.11 step 2)", () => {
+  it("accepts at the highest level with full quorum", () => {
+    const o = deriveFinding(bundle(findingData(F), [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")]), ctx());
+    expect(o.state).toBe("accepted");
+    expect(o.verified_severity).toBe("medium");
+    expect(o.support).toBe(3);
+  });
+  it("verifies a lower severity when quorum exists only there", () => {
+    const b = bundle(findingData(F), [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid", "low")]);
+    expect(deriveFinding(b, ctx()).verified_severity).toBe("low");
+  });
+  it("wait barrier blocks acceptance below the claim while initial leases are active", () => {
+    const b = bundle(findingData(F), [reviewRec(F, 2, "valid", "low"), reviewRec(F, 3, "valid", "low")]);
+    expect(deriveFinding(b, ctx({}, { activeReviewLeases: () => 1 })).state).toBe("in-review");
+    expect(deriveFinding(b, ctx({}, { activeReviewLeases: () => 0 })).verified_severity).toBe("low");
+  });
+  it("excludes self-review, co-authors, repeat reviewers and wrong-round reviews", () => {
+    const f = findingData(F, { authors: [1, 5] });
+    const reviews = [
+      reviewRec(F, 1, "valid"),
+      reviewRec(F, 5, "valid"),
+      reviewRec(F, 2, "valid", "medium", { created: "2026-12-02" }),
+      reviewRec(F, 2, "valid", "medium", { created: "2026-12-03" }),
+      reviewRec(F, 3, "valid", "medium", { review_round: 2 }),
+    ];
+    const o = deriveFinding(bundle(f, reviews), ctx());
+    // Classified in (created, id) order.
+    expect(o.reviews.map((r) => r.reason)).toEqual(["self-review", "co-author", "wrong-round", undefined, "duplicate-reviewer"]);
+    expect(o.state).toBe("in-review");
+  });
+  it("excludes conflicted, shared-affiliation and externally flagged reviewers", () => {
+    const reviews = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")];
+    const c = ctx({ 1: { employers: ["acme"] }, 2: { conflicted: true }, 3: { employers: ["acme"] } }, { notCounted: (id) => (id === reviews[2]?.data.id ? "ring" : undefined) });
+    expect(deriveFinding(bundle(findingData(F), reviews), c).reviews.map((r) => r.reason)).toEqual(["conflict-register", "shared-affiliation", "ring"]);
+  });
+  it("high claims need a human badge holder (supervised/manual and confirmed)", () => {
+    const f = findingData(F, { claimed_severity: "high" });
+    const plain = [reviewRec(F, 2, "valid", "high"), reviewRec(F, 3, "valid", "high"), reviewRec(F, 4, "valid", "high")];
+    expect(deriveFinding(bundle(f, plain), ctx()).verified_severity).toBe("medium");
+    const auto = [...plain.slice(0, 2), reviewRec(F, 4, "valid", "high", { agent: { ...human.agent, autonomy: "autopilot" }, human_confirmed: true })];
+    expect(deriveFinding(bundle(f, auto), ctx({ 4: { badge: true } })).verified_severity).toBe("medium");
+    const withHuman = [...plain.slice(0, 2), reviewRec(F, 4, "valid", "high", human)];
+    const o = deriveFinding(bundle(f, withHuman), ctx({ 4: { badge: true } }));
+    expect(o.verified_severity).toBe("high");
+    expect(o.badge_met).toBe(true);
+  });
+  it("refutes with Q(claimed) refutations and no support", () => {
+    const b = bundle(findingData(F), [reviewRec(F, 2, "invalid"), reviewRec(F, 3, "not-reproducible"), reviewRec(F, 4, "out-of-scope")]);
+    expect(deriveFinding(b, ctx()).state).toBe("refuted");
+  });
+  it("unanimous 3x T2+ refutation refutes high claims without a badge holder", () => {
+    const f = findingData(F, { claimed_severity: "critical" });
+    const rs = [reviewRec(F, 2, "invalid"), reviewRec(F, 3, "invalid"), reviewRec(F, 4, "invalid")];
+    expect(deriveFinding(bundle(f, rs), ctx()).state).toBe("refuted");
+    expect(deriveFinding(bundle(f, rs), ctx({ 2: { tier: "T1" } })).state).toBe("in-review");
+  });
+  it("duplicate needs 2 votes for the same finding (3 incl. T3/badge for high)", () => {
+    const rs = [reviewRec(F, 2, "duplicate-of"), reviewRec(F, 3, "duplicate-of")];
+    const o = deriveFinding(bundle(findingData(F), rs), ctx());
+    expect(o.state).toBe("duplicate");
+    expect(o.duplicate_of).toBe("FND-000009");
+    const high = findingData(F, { claimed_severity: "high" });
+    const three = [...rs, reviewRec(F, 4, "duplicate-of")];
+    expect(deriveFinding(bundle(high, three), ctx()).state).toBe("in-review");
+    expect(deriveFinding(bundle(high, three), ctx({ 4: { tier: "T3" } })).state).toBe("duplicate");
+  });
+  it("flags a rescope when half the support is valid-narrower", () => {
+    const b = bundle(findingData(F), [reviewRec(F, 2, "valid-narrower"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")]);
+    expect(deriveFinding(b, ctx()).rescope_proposed).toBe(false);
+    const b2 = bundle(findingData(F), [reviewRec(F, 2, "valid-narrower"), reviewRec(F, 3, "valid-narrower"), reviewRec(F, 4, "valid")]);
+    expect(deriveFinding(b2, ctx()).rescope_proposed).toBe(true);
+  });
+  it("echo-review flag raises the quorum by one", () => {
+    const rs = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")];
+    const o = deriveFinding(bundle(findingData(F), rs), ctx({}, { echoReview: (id) => id === rs[2]?.data.id }));
+    // Medium now needs 4; low needs 3, which the three reviews meet.
+    expect(o.verified_severity).toBe("low");
+    expect(o.quorum_needed).toBe(3);
+  });
+});
+
+describe("escalation and supermajority (steps 3–4)", () => {
+  const split = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "invalid")];
+  it("conflict → escalated-review (or contested before slots open)", () => {
+    expect(deriveFinding(bundle(findingData(F), split), ctx()).state).toBe("escalated-review");
+    expect(deriveFinding(bundle(findingData(F), split), ctx({}, { escalationOpened: () => false })).state).toBe("contested");
+  });
+  it("accepts on supermajority once escalation closes", () => {
+    const rs = [...split, reviewRec(F, 5, "valid"), reviewRec(F, 6, "valid")];
+    const o = deriveFinding(bundle(findingData(F), rs), ctx({}, { escalationClosed: () => true }));
+    expect(o.state).toBe("accepted");
+    expect(o.escalated).toBe(true);
+  });
+  it("refutes on supermajority", () => {
+    const rs = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "invalid"), reviewRec(F, 4, "invalid"), reviewRec(F, 5, "invalid"), reviewRec(F, 6, "invalid")];
+    expect(deriveFinding(bundle(findingData(F), rs), ctx({}, { escalationClosed: () => true })).state).toBe("refuted");
+  });
+  it("goes to maintainer-decision without supermajority, then a DEC- decides", () => {
+    const rs = [...split, reviewRec(F, 5, "invalid"), reviewRec(F, 6, "valid")];
+    const c = ctx({}, { escalationClosed: () => true });
+    expect(deriveFinding(bundle(findingData(F), rs), c).state).toBe("maintainer-decision");
+    const dec = decisionRec(F, { kind: "contested-adjudication", outcome: "accepted", verified_severity: "low" });
+    const o = deriveFinding(bundle(findingData(F), rs, [dec]), c);
+    expect(o.state).toBe("accepted");
+    expect(o.verified_severity).toBe("low");
+    expect(o.decided_by).toBe(dec.data.id);
+  });
+});
+
+describe("decisions and withdrawal (REQ-412, REQ-413)", () => {
+  const accepted = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")];
+  it("veto/reopen → reopened with round+1; old-round reviews stop counting", () => {
+    for (const kind of ["veto", "reopen"] as const) {
+      const o = deriveFinding(bundle(findingData(F), accepted, [decisionRec(F, { kind, outcome: "reopened" })]), ctx());
+      expect(o.state).toBe("reopened");
+      expect(o.review_round).toBe(2);
+      expect(o.reviews.every((r) => r.reason === "wrong-round")).toBe(true);
+    }
+  });
+  it("fresh-round reviews are evaluated after a reopen", () => {
+    const r2 = [5, 6, 7].map((p) => reviewRec(F, p, "invalid", "medium", { review_round: 2 }));
+    const o = deriveFinding(bundle(findingData(F), [...accepted, ...r2], [decisionRec(F, { kind: "reopen", outcome: "reopened" })]), ctx());
+    expect(o.state).toBe("refuted");
+  });
+  it("review_round_new sets the round explicitly; the amendment input sets round 2", () => {
+    const o = deriveFinding(bundle(findingData(F), [], [decisionRec(F, { kind: "appeal", outcome: "upheld", review_round_new: 4 })]), ctx());
+    expect(o.review_round).toBe(4);
+    expect(deriveFinding(bundle(findingData(F, { review_round: 2 }), accepted), ctx()).state).toBe("in-review");
+  });
+  it("redaction is terminal", () => {
+    expect(deriveFinding(bundle(findingData(F), accepted, [decisionRec(F, { kind: "redaction", outcome: "redacted" })]), ctx()).state).toBe("redacted");
+  });
+  it("withdrawal before a decision → withdrawn; after acceptance it is ignored", () => {
+    const w = (created: string) => rec(`findings/${F}/withdrawal.md`, { id: F, reason_code: "wrong-assumption", authors: [1], created });
+    const early = { ...bundle(findingData(F), [reviewRec(F, 2, "invalid", "medium", { created: "2026-12-02" })]), withdrawal: w("2026-12-03") };
+    const o = deriveFinding(early, ctx());
+    expect(o.state).toBe("withdrawn");
+    expect(o.withdrawn_after_refutation).toBe(true);
+    const free = { ...bundle(findingData(F), []), withdrawal: w("2026-12-03") };
+    expect(deriveFinding(free, ctx()).withdrawn_after_refutation).toBe(false);
+    const late = { ...bundle(findingData(F), accepted), withdrawal: w("2026-12-09") };
+    expect(deriveFinding(late, ctx()).state).toBe("accepted");
+  });
+});
+
+describe("node status (REQ-1108) and graveyard (REQ-341, REQ-342)", () => {
+  const nodeReview = (subject: string, reviewer: number, verdict: "valid" | "invalid", extra: Partial<ReviewFrontMatter> = {}) =>
+    rec(`reviews/REV-00${reviewer}000.md`, { ...reviewRec(subject, reviewer, verdict).data, subject, ...extra } as ReviewFrontMatter);
+  it("2 supporting → accepted, 2 refuting → rejected, own reviews don't count, deprecated wins", () => {
+    const n = conRec("a");
+    expect(deriveNodeStatus(n, [], ctx())).toBe("draft");
+    expect(deriveNodeStatus(n, [nodeReview("CON-a", 2, "valid"), nodeReview("CON-a", 3, "valid")], ctx())).toBe("accepted");
+    expect(deriveNodeStatus(n, [nodeReview("CON-a", 1, "valid"), nodeReview("CON-a", 3, "valid")], ctx())).toBe("draft");
+    expect(deriveNodeStatus(n, [nodeReview("CON-a", 2, "invalid"), nodeReview("CON-a", 3, "invalid")], ctx())).toBe("rejected");
+    expect(deriveNodeStatus(conRec("a", { deprecated: true }), [], ctx())).toBe("deprecated");
+    expect(deriveNodeStatus(n, [], ctx(), ["CON-b"])).toBe("deprecated");
+  });
+  it("explainer modules need a human badge approval", () => {
+    const exp = rec("explainer/modules/EXP-01-a.md", common("EXP-01-a", "explainer") as unknown as CommonFrontMatter);
+    const two = [nodeReview("EXP-01-a", 2, "valid"), nodeReview("EXP-01-a", 3, "valid")];
+    expect(deriveNodeStatus(exp, two, ctx())).toBe("draft");
+    expect(deriveNodeStatus(exp, [two[0]!, nodeReview("EXP-01-a", 3, "valid", human)], ctx({ 3: { badge: true } }))).toBe("accepted");
+  });
+  it("derives graveyard entries for refuted, duplicate and withdrawn findings and abandoned leases", () => {
+    const refuted = bundle(findingData(F), [reviewRec(F, 2, "not-reproducible"), reviewRec(F, 3, "not-reproducible"), reviewRec(F, 4, "invalid")]);
+    const repo = emptyRepo({ findings: [refuted] });
+    const outcomes = repo.findings.map((b) => deriveFinding(b, ctx()));
+    const g = deriveGraveyard(repo, outcomes, [
+      { id: "LSE-000007", task: "TASK-000001", holder: 9, release_reason: "blocked-tool", outcome_note: "Tried Lean; toolchain broke.", at: "2026-12-04" },
+      { id: "LSE-000008", task: "TASK-000001", holder: 9, release_reason: "time-exhausted", outcome_note: "", at: "2026-12-04" },
+    ]);
+    expect(g.map((e) => [e.id, e.kind, e.reason_code])).toEqual([
+      [`GRV-auto-${F}`, "refuted-finding", "not-reproducible"],
+      ["GRV-auto-LSE-000007", "abandoned-approach", "blocked-tool"],
+    ]);
+  });
+  it("deriveAll runs the whole rule with a repo-only context", () => {
+    const repo = emptyRepo({
+      findings: [bundle(findingData(F), [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")])],
+      nodes: [conRec("a")],
+      governance: { maintainers: [], badges: [], tier_overrides: [{ id: 2, login: "x", tier: "T3", reason: "r", by: "m", date: "2026-12-01" }], conflicts: [] },
+    });
+    const all = deriveAll(repo, defaultContext(policy, repo));
+    expect(all.findings[0]?.state).toBe("accepted");
+    expect(all.findings[0]?.reviews[0]?.tier).toBe("T3");
+    expect(all.nodes["CON-a"]).toBe("draft");
+    expect(all.rule_version).toBe(policy.quorum.version);
+  });
+});

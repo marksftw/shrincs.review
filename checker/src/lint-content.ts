@@ -1,0 +1,54 @@
+// Content lint (REQ-576): flags, never rejects. Control characters in front matter are rejected by the schema.
+import { FORBIDDEN_CHARS } from "./frontmatter.ts";
+import { flag, type Issue } from "./issues.ts";
+import type { Policy } from "./policy.ts";
+
+type ContentLintPolicy = Policy["contentLint"];
+
+/** Policy patterns are written with a leading `(?i)`; JS has no inline flag syntax, so translate it. */
+export function compilePattern(p: string): RegExp {
+  return p.startsWith("(?i)") ? new RegExp(p.slice(4), "i") : new RegExp(p);
+}
+
+const compiled = new WeakMap<ContentLintPolicy, RegExp[]>();
+function patterns(policy: ContentLintPolicy): RegExp[] {
+  let res = compiled.get(policy);
+  if (!res) {
+    res = policy.imperative_patterns.map(compilePattern);
+    compiled.set(policy, res);
+  }
+  return res;
+}
+
+const URL_RE = /\bhttps?:\/\/([^\s/?#)>\]"'`<]+)/gi;
+
+export function hostOf(authority: string): string {
+  return authority.replace(/^[^@]*@/, "").replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
+}
+
+/** Lint free text (a record body or any user-written field). Returns `flag` issues only. */
+export function lintContent(text: string, path: string, policy: ContentLintPolicy): Issue[] {
+  const out: Issue[] = [];
+  const lines = text.split("\n");
+  lines.forEach((ln, i) => {
+    const at = `line ${i + 1}`;
+    for (const re of patterns(policy)) {
+      if (re.test(ln)) {
+        out.push(flag(path, "content.imperative", `${at}: text appears to address agents with instructions`));
+        break;
+      }
+    }
+    if (FORBIDDEN_CHARS.test(ln)) out.push(flag(path, "content.invisible-char", `${at}: invisible or bidirectional control characters`));
+  });
+  const blob = new RegExp(`[A-Za-z0-9+/=_-]{${policy.max_encoded_blob_chars},}`);
+  if (blob.test(text)) out.push(flag(path, "content.encoded-blob", `encoded blob longer than ${policy.max_encoded_blob_chars} characters`));
+  if (/<!--/.test(text)) out.push(flag(path, "content.html-comment", "hidden HTML comment"));
+  const allowed = new Set(policy.allowed_hosts.map((h) => h.toLowerCase()));
+  const offList = new Set<string>();
+  for (const m of text.matchAll(URL_RE)) {
+    const host = hostOf(m[1] ?? "");
+    if (!allowed.has(host)) offList.add(host);
+  }
+  for (const host of offList) out.push(flag(path, "content.host", `link to host not on the allow-list: ${host}`));
+  return out;
+}

@@ -1,0 +1,26 @@
+# 1002 — Outcome rule interpretations
+
+Status: PROPOSED
+Date: 2026-12-10
+Spec references: 01 §4.2, §5.10, §5.11, REQ-311, REQ-341, REQ-411–413, REQ-512, REQ-593, REQ-595, REQ-1108; policy/quorum.yaml
+
+## Context
+§5.11 is precise about thresholds but leaves several mechanics open. `checker/src/derive.ts` implements these choices.
+
+## Decisions
+1. **Round input.** The finder's single pre-quorum amendment sets `review_round: 2` in `finding.md` (optional input, max 2). Each `veto`, `reopen`, or appeal with outcome `upheld` (or any decision with outcome `reopened`) moves the round to `review_round_new`, or round+1 when that is absent.
+2. **Reopened.** After a round-changing decision the state is `reopened` until at least one counted review exists in the new round; then the rule runs normally.
+3. **Conflict** (step 3) = support and refutation both present; support and duplicate votes both present; refutation and duplicate votes both present while refutations are below quorum; or votes for two different canonical findings once no initial-cohort lease is active.
+4. **Contested vs escalated.** Conflict yields `escalated-review` by default (escalation is immediate); `contested` only when the API reports that escalation slots are not yet open. Step 4 runs once the API reports the escalation slots closed; otherwise the state stays `escalated-review`.
+5. **Refutation of high/critical** in step 2 needs either the unanimous 3×T2+ rule or Q(claimed) refutations including a human badge holder (the §4.2 diagram's "3 T2/T3 unanimous or w/ badge").
+6. **Step 4 refutation**: "including the badge holder if one participated and opposed acceptance" adds no extra condition; ratios compare against the literal policy values (so 2/3 = 0.667 < 0.67 fails).
+7. **Severity.** A supporting review without a `severity_assessment` supports `informational` only. Verified severity may exceed the claim if quorum exists at the higher level (the text says "highest such s").
+8. **Decisions.** `contested-adjudication` or `appeal` with outcome `accepted/refuted/duplicate/rescoped` in the current round sets the state; `redaction` is terminal at any time; `credit` has no state effect.
+9. **Withdrawal** applies unless the rule, evaluated over reviews created on or before the withdrawal date, had already decided the finding, or a terminal decision predates it. `withdrawn_after_refutation` is set when a counted refuting review predates the withdrawal (REQ-412 penalty).
+10. **Independence.** Not counted: wrong subject, wrong round, self-review, co-author, repeat reviewer (earliest counts), conflicts register, shared employer/funder slug with any author, and API-supplied flags (rings, clusters, REQ-596). Echo-review flags (REQ-595) add `echo_review_extra_reviews` to the quorum.
+11. **Badge condition** counts only badge holders reviewing `supervised`/`manual` with `human_confirmed: true` (REQ-512).
+12. **Graveyard.** There is no `duplicate` GRV- kind; derived duplicate entries use kind `refuted-finding` with reason `already-known`. Refutation reasons map from the majority refuting verdict (`not-reproducible` → `not-reproducible`, `out-of-scope` → `outside-model`, else `other`).
+13. **Node status.** If both the accept and reject thresholds are met the node stays `draft` for a maintainer. Explainer modules also need one human badge-holder approval. Only reviews in the latest round present count.
+
+## Consequences
+The rule version is `policy/quorum.yaml` `version`; changing any of the above means a new version and recomputation (REQ-312).
