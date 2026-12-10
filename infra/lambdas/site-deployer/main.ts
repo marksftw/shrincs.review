@@ -7,7 +7,7 @@ import { CloudFrontCdn } from "../lib/aws/cloudfront.ts";
 import { LambdaInvoker } from "../lib/aws/lambda.ts";
 import { S3ObjectStore } from "../lib/aws/s3.ts";
 import { AnonymousTokenSource, BrokerTokenSource } from "../lib/broker-client.ts";
-import { DEFAULT_REPO, intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
+import { intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient } from "../lib/github.ts";
 import type { Cdn, FetchLike, FunctionInvoker, Sleep, TokenSource, VersionedObjectStore } from "../lib/ports.ts";
 import { loadTrustedRoots, type LoadedRoots, type TrustedRoot } from "./attestation.ts";
@@ -15,14 +15,14 @@ import { deploy, validatePrefix, type CdnPort, type DeployConfig, type DeployRes
 // Imported (not read from disk) so `bun build` inlines it into index.mjs.
 import trustedRootsFile from "./trusted-roots.json" with { type: "json" };
 
-export const REQUIRED_ENV = ["SITE_BUCKET", "DISTRIBUTION_ID", "CONTENT_REPO", "BROKER_FUNCTION_NAME", "AWS_REGION"] as const;
-export const OPTIONAL_ENV = ["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"] as const;
-/** Defaults for CONTENT_REPO and the optional names. */
+/** Everything the HCL sets that this function reads (AWS_REGION comes from the Lambda runtime). */
+export const REQUIRED_ENV = ["SITE_BUCKET", "DISTRIBUTION_ID", "PLATFORM_REPO", "ATTESTATION_SIGNER_WORKFLOW", "BROKER_FUNCTION_NAME", "AWS_REGION"] as const;
+export const OPTIONAL_ENV = ["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "ATTESTATION_REF", "MIN_SITE_SHA", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"] as const;
 export const DEFAULTS = {
-  CONTENT_REPO: DEFAULT_REPO,
   SITE_PREFIX: "site/",
   RELEASE_TAG: "site-current",
   WORKFLOW_PATH: ".github/workflows/site.yml",
+  ATTESTATION_REF: "refs/heads/main",
 } as const;
 
 export interface SiteDeployerConfig extends DeployConfig {
@@ -34,21 +34,39 @@ export interface SiteDeployerConfig extends DeployConfig {
   callBudget: number;
 }
 
+const WORKFLOW_RE = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+
+/**
+ * The site is platform code, so the release, the compare API and the attestation signer all live in
+ * PLATFORM_REPO. ATTESTATION_SIGNER_WORKFLOW (`<owner>/<repo>/.github/workflows/<file>`) pins the signer; it must
+ * agree with PLATFORM_REPO and, when set, WORKFLOW_PATH. CONTENT_REPO is not used.
+ */
 export function loadConfig(env: Record<string, string | undefined> = process.env): SiteDeployerConfig {
-  const e = readEnv(REQUIRED_ENV, OPTIONAL_ENV, { ...env, CONTENT_REPO: env.CONTENT_REPO || DEFAULTS.CONTENT_REPO });
-  const workflowPath = e.WORKFLOW_PATH ?? DEFAULTS.WORKFLOW_PATH;
-  if (!/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(workflowPath)) throw new Error("site-deployer: WORKFLOW_PATH must be .github/workflows/<file>.yml");
+  const e = readEnv(REQUIRED_ENV, OPTIONAL_ENV, env);
+  const signer = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/(\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml)$/.exec(e.ATTESTATION_SIGNER_WORKFLOW);
+  if (!signer) throw new Error("site-deployer: ATTESTATION_SIGNER_WORKFLOW must be <owner>/<repo>/.github/workflows/<file>.yml");
+  const [, signerRepo, signerPath] = signer as unknown as [string, string, string];
+  if (signerRepo.toLowerCase() !== e.PLATFORM_REPO.toLowerCase()) throw new Error(`site-deployer: ATTESTATION_SIGNER_WORKFLOW repo ${signerRepo} is not PLATFORM_REPO ${e.PLATFORM_REPO}`);
+  const workflowPath = e.WORKFLOW_PATH ?? signerPath;
+  if (!WORKFLOW_RE.test(workflowPath)) throw new Error("site-deployer: WORKFLOW_PATH must be .github/workflows/<file>.yml");
+  if (workflowPath !== signerPath) throw new Error(`site-deployer: WORKFLOW_PATH ${workflowPath} disagrees with ATTESTATION_SIGNER_WORKFLOW ${signerPath}`);
+  const ref = e.ATTESTATION_REF ?? DEFAULTS.ATTESTATION_REF;
+  if (ref !== DEFAULTS.ATTESTATION_REF) throw new Error("site-deployer: ATTESTATION_REF must be refs/heads/main (03 §2.3 A)");
+  const minSha = e.MIN_SITE_SHA;
+  if (minSha !== undefined && !/^[0-9a-f]{40}$/.test(minSha)) throw new Error("site-deployer: MIN_SITE_SHA must be a 40-hex commit");
   return {
     bucket: e.SITE_BUCKET,
     distributionId: e.DISTRIBUTION_ID,
     brokerFunctionName: e.BROKER_FUNCTION_NAME,
     region: e.AWS_REGION,
-    repo: e.CONTENT_REPO,
+    repo: e.PLATFORM_REPO,
     sitePrefix: validatePrefix(e.SITE_PREFIX ?? DEFAULTS.SITE_PREFIX),
     releaseTag: e.RELEASE_TAG ?? DEFAULTS.RELEASE_TAG,
     workflowPath,
+    ref,
+    minSha,
     githubApiBase: e.GITHUB_API_BASE,
-    // Release lookup + 3 downloads (+ redirects) + compare, with room for retries.
+    // Release lookup + 3 downloads (+ redirects) + up to 2 compares, with room for retries.
     callBudget: intEnv(e.GITHUB_CALL_BUDGET, 30, 5, 200),
   };
 }
@@ -90,7 +108,7 @@ export function githubPort(gh: GitHubClient): GithubPort {
     async getRelease(tag) {
       const r = await gh.getReleaseByTag(tag);
       if (!r || r.draft) return undefined;
-      return { assets: r.assets.map((a) => ({ id: a.id, name: a.name, size: a.size })) };
+      return { assets: r.assets.map((a) => ({ id: a.id, name: a.name, size: a.size, uploader: a.uploader?.login })) };
     },
     async downloadAsset(asset, maxBytes) {
       if (asset.size > maxBytes) throw new Error(`download: ${asset.name} is ${asset.size} bytes, cap ${maxBytes}`);
@@ -114,7 +132,7 @@ export function storePort(store: VersionedObjectStore, bucket: string): StorePor
       if (!ok) throw new Error(`site-deployer: ${key} changed during the deploy (concurrent run?)`);
     },
     list: async (prefix) => (await store.list(bucket, prefix, 100_000)).map((o) => o.key),
-    put: (o) => store.put(bucket, o.key, Buffer.from(o.body), { contentType: o.contentType, cacheControl: o.cacheControl }),
+    put: (o) => store.put(bucket, o.key, Buffer.from(o.body.buffer, o.body.byteOffset, o.body.byteLength), { contentType: o.contentType, cacheControl: o.cacheControl }),
     async delete(keys) {
       for (const k of keys) await store.delete(bucket, k);
     },
@@ -150,9 +168,16 @@ export function makeSiteDeployer(cfg: SiteDeployerConfig, ports: SiteDeployerPor
   return async (event?: unknown): Promise<DeployResult> => {
     const delivery = typeof (event as { delivery?: unknown } | null)?.delivery === "string" ? (event as { delivery: string }).delivery : undefined;
     const gh = new GitHubClient({ tokens, repo: cfg.repo, baseUrl: cfg.githubApiBase, fetch: ports.fetch, sleep: ports.sleep, budget: cfg.callBudget });
-    const result = await deploy(cfg, { github: githubPort(gh), store, cdn, roots, log: (msg, fields) => log.info(`site-deployer.${msg.replace(/\s+/g, "-")}`, { delivery, ...fields }) }, ports.now);
-    // Rejections are returned, not thrown: an async retry would fail the same way. The log line feeds the alarm.
-    if (result.outcome === "rejected") log.warn("site-deployer.rejected", { delivery, code: result.code, reason: result.reason });
+    // One structured line per outcome. Rejections are `{"level":"warn","msg":"site-deployer.rejected","code":...}`
+    // (CloudWatch metric filter: { $.msg = "site-deployer.rejected" }); they are returned, not thrown, because an
+    // async retry would fail the same way.
+    const result = await deploy(cfg, {
+      github: githubPort(gh),
+      store,
+      cdn,
+      roots,
+      log: (msg, fields) => (msg === "rejected" ? log.warn("site-deployer.rejected", { delivery, ...fields }) : log.info(`site-deployer.${msg.replace(/\s+/g, "-")}`, { delivery, ...fields })),
+    }, ports.now);
     return result;
   };
 }

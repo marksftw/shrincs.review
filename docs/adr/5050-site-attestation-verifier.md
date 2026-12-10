@@ -28,9 +28,9 @@ without network access to Sigstore services (it is a Lambda behind the egress al
   binds this payload hash, signature and certificate (public-good, used for public repos).
 - DSSE: PAE(`application/vnd.in-toto+json`, payload) verified with the leaf key.
 - Fulcio identity from the certificate (SAN URI and the 1.3.6.1.4.1.57264.1.x extensions): issuer; build
-  signer URI and build config URI = `https://github.com/<CONTENT_REPO>/<WORKFLOW_PATH>@refs/heads/main`;
+  signer URI and build config URI = `https://github.com/<PLATFORM_REPO>/<WORKFLOW_PATH>@refs/heads/main`;
   source repository; source ref `refs/heads/main`; source commit = `sha` in `site-current.json`; runner
-  `github-hosted`; trigger `push`; run invocation URI = `run_id` in `site-current.json`.
+  `github-hosted`; trigger `push` or `workflow_dispatch`; run invocation URI = `run_id` in `site-current.json`.
 - Statement: in-toto v1, predicate `https://slsa.dev/provenance/v1`, a subject `site.tgz` whose sha256 equals the
   downloaded tarball's digest, and matching workflow parameters / resolved commit in the predicate.
 

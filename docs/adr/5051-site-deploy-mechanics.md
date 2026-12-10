@@ -18,10 +18,23 @@ prefix and invalidates CloudFront HTML paths. Everything below that line was lef
   written last, with `If-Match` on the previous ETag (create-only the first time). `_deploy/` is reserved:
   archives may not contain it and stale-object deletion skips it. It is publicly readable through CloudFront,
   which is fine (it holds only public build facts).
-- **Progression:** with a previous state, the GitHub compare API must report the new sha `ahead` of the
-  deployed sha; `behind`, `diverged` and `identical` (with a different digest) are rejected. Same sha and digest is
-  a no-op. `site-publish` applies the same forward-only check before it moves the pointer.
-- **Unpacking:** in memory; gunzip output capped (`maxOutputLength`); caps of 100 MiB compressed, 512 MiB
+- **Progression:** with a previous state, the new commit must be `ahead` of the deployed one (GitHub compare
+  API), or be the same commit with a different digest (a rebuild, e.g. after `SITE_ORIGIN` changes; equal is not
+  "behind"). In both cases the workflow run ID must be greater than the deployed run's, and the attestation's
+  signing time not earlier than the deployed one's (`signed_at` in state). Same sha and digest is a no-op.
+  `site-publish` applies the same forward-only rule before it moves the pointer.
+- **Rollback floor:** optional `MIN_SITE_SHA`. When set, the candidate must equal it or be `ahead` of it, checked
+  on every run, so a lost or deleted `state.json` can't be used to roll the site back past it.
+- **Pointer substitution:** anyone with `contents:write` can edit the release. The deployer therefore requires
+  (a) every asset's uploader to be `github-actions[bot]` (site-publish uses `GITHUB_TOKEN`; UNVERIFIED login form),
+  (b) the certificate's source commit and run to equal `site-current.json`'s `sha`/`run_id`, and (c) the run ID to
+  increase. Residual risk: a newer attested build that is not the newest can still be chosen if (a) is bypassed.
+- **Signer identity:** the site is platform code, so release, compare and signer all use `PLATFORM_REPO`;
+  `ATTESTATION_SIGNER_WORKFLOW` (`<owner>/<repo>/.github/workflows/<file>`) must agree with it and with
+  `WORKFLOW_PATH`; `ATTESTATION_REF` must be `refs/heads/main`. Accepted build triggers: `push`, `workflow_dispatch`.
+- **Alarm:** every rejection is one JSON log line `{"level":"warn","msg":"site-deployer.rejected","code":…,"reason":…}`
+  (metric filter `{ $.msg = "site-deployer.rejected" }`).
+- **Unpacking:** in memory (peak: the compressed buffer plus one decompressed tar; file bodies are views, not copies); gunzip output capped (`maxOutputLength`); caps of 100 MiB compressed, 512 MiB
   unpacked, 64 MiB per file, 20,000 files, 512-byte paths. Only regular files and directories; links, devices
   and FIFOs are rejected; paths must be relative, without `..`, `.`, empty segments, backslashes or control
   characters; duplicates rejected; pax `path` and GNU long names are validated the same way.
