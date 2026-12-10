@@ -54,7 +54,7 @@ export interface TaskApiPort {
   /** Contributor tier and open PR count, from the API's people/prs tables. Throws when unreachable. */
   person(id: number): Promise<{ tier: Tier; open_prs: number }>;
   /** Tier and involvement of each approver with this PR's subject (REQ-813). */
-  approvers(pr: number, ids: number[]): Promise<{ user_id: number; tier: Tier; involved: boolean }[]>;
+  approvers(pr: number, ids: number[], subject?: { author: number; commits: CommitInput[] }): Promise<{ user_id: number; tier: Tier; involved: boolean }[]>;
 }
 
 export interface HygieneDeps {
@@ -117,7 +117,8 @@ async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "merge_grou
   const ids = rawApprovals.map((a) => a.user_id);
   let approvals: Approval[] = [];
   if (ids.length > 0) {
-    const info = await deps.api.approvers(number, ids).catch(() => []);
+    // Fails closed: when the API cannot answer, no approval counts.
+    const info = await deps.api.approvers(number, ids, { author: pr.author_id, commits }).catch(() => []);
     approvals = await Promise.all(info.map(async (a) => ({ ...a, maintainer: await gh.isMaintainer(a.user_id) })));
   }
   const changed = files.filter((f) => f.status !== "removed");

@@ -232,6 +232,27 @@ export class PeopleCache {
   }
 }
 
+const NOREPLY = /^(?:(\d+)\+)?([A-Za-z0-9-]+)@users\.noreply\.github\.com$/i;
+
+/**
+ * GitHub user IDs of `Co-authored-by:` trailers that can be resolved: the numeric ID in a GitHub noreply address
+ * (`<id>+<login>@users.noreply.github.com`), else a login (old-style noreply local part, or the trailer name)
+ * found in the people snapshot. Unresolvable co-authors are skipped (they cannot be matched to an approver ID).
+ */
+export function coAuthorIds(commits: CommitInput[], people: Map<number, SnapshotPerson>): number[] {
+  const byLogin = new Map([...people.values()].map((p) => [p.login.toLowerCase(), p.id]));
+  const out = new Set<number>();
+  for (const c of commits) {
+    for (const m of c.message.matchAll(/^co-authored-by:\s*(.*?)\s*<([^>\s]+)>\s*$/gim)) {
+      const name = (m[1] ?? "").trim().toLowerCase();
+      const nr = NOREPLY.exec(m[2] ?? "");
+      const id = nr?.[1] ? Number(nr[1]) : (byLogin.get((nr?.[2] ?? "").toLowerCase()) ?? byLogin.get(name));
+      if (id && Number.isSafeInteger(id) && id > 0) out.add(id);
+    }
+  }
+  return [...out].slice(0, 50);
+}
+
 export function makeTaskApiPort(api: TaskApiClient, gh: GitHubClient, people: PeopleCache, trusted: TrustedConfig, event: NormalizedEvent): TaskApiPort {
   const maintainers = new Set(trusted.governance.maintainers.map((m) => m.id));
   return {
@@ -249,11 +270,20 @@ export function makeTaskApiPort(api: TaskApiClient, gh: GitHubClient, people: Pe
       const open_prs = await gh.searchIssuesCount(`repo:${gh.repo} is:pr is:open author:${p.login}`);
       return { tier: p.tier, open_prs };
     },
-    async approvers(_pr, ids) {
-      const all = await people.get(api);
-      // Involvement with the PR's subject (REQ-813) is not exposed by the API yet: fail closed for non-maintainers,
-      // so T3 approvals do not count until it is (ADR 5025). Maintainer approvals still count.
-      return ids.map((id) => ({ user_id: id, tier: all.get(id)?.tier ?? "T0", involved: !maintainers.has(id) }));
+    async approvers(pr, ids, subject) {
+      if (!subject) {
+        // No author context: fail closed for non-maintainers (only maintainer approvals can count).
+        const all = await people.get(api);
+        return ids.map((id) => ({ user_id: id, tier: all.get(id)?.tier ?? "T0", involved: !maintainers.has(id) }));
+      }
+      const co = coAuthorIds(subject.commits, await people.get(api).catch(() => new Map<number, SnapshotPerson>()));
+      // REQ-813 / ADR 5014: tier + involvement from the Task API. Errors propagate; the handler then counts nothing.
+      const r = await api.approverInvolvement({ pr, author: subject.author, approvers: ids, co_authors: co.filter((id) => id !== subject.author) });
+      const byId = new Map(r.approvers.map((a) => [a.user_id, a]));
+      return ids.map((id) => {
+        const a = byId.get(id);
+        return { user_id: id, tier: (a?.tier ?? "T0") as Tier, involved: a ? a.involved : true };
+      });
     },
   };
 }

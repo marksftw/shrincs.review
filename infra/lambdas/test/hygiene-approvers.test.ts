@@ -1,0 +1,105 @@
+// hygiene approvers port: Co-authored-by resolution and approverInvolvement against the real Task API, feeding the
+// shrincs-gate approval rule (REQ-755 / REQ-813: a maintainer OR 2 independent T3 approvals).
+import { describe, expect, it } from "vitest";
+import { loadPolicy } from "../../../checker/src/policy.ts";
+import { AGENT, makeEnv, type TestEnv } from "../../../api/test/helpers.ts";
+import { coAuthorIds, makeTaskApiPort, PeopleCache, type SnapshotPerson, type TrustedConfig } from "../hygiene/adapters.ts";
+import { evaluateGate, type GateInput } from "../hygiene/gate.ts";
+import type { GitHubClient } from "../lib/github.ts";
+import { TaskApiClient } from "../lib/task-api.ts";
+import type { NormalizedEvent } from "../webhook-ingest/core.ts";
+
+const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
+const trailers = (extra = "") => `proposal: add a task\n\nbody\n\nAgent: x/y\nTask: none\n${extra}Signed-off-by: A <a@b>\n`;
+
+function clientFor(env: TestEnv): TaskApiClient {
+  return new TaskApiClient({
+    base: "https://api.shrincs.test", secret: async () => env.hmacKey, now: () => env.clock.now(), sleep: async () => {}, retries: 0,
+    fetch: async (url, init) => {
+      const u = new URL(url);
+      return env.app.request(`${u.pathname}${u.search}`, init);
+    },
+  });
+}
+
+function port(env: TestEnv, maintainers: number[] = []) {
+  const trusted = { sha: "x", policy, governance: { maintainers: maintainers.map((id) => ({ id, login: `m${id}` })), badges: [], tier_overrides: [], conflicts: [] } } as unknown as TrustedConfig;
+  return makeTaskApiPort(clientFor(env), { repo: "shrincsnet/shrincs.review" } as GitHubClient, new PeopleCache(), trusted, { delivery: "d-1" } as NormalizedEvent);
+}
+
+async function person(env: TestEnv, id: number, login: string, employers: string[] = []): Promise<string> {
+  const t = await env.signIn(id, login);
+  await env.req("PUT", "/api/v1/me/profile", { token: t, body: { employers, funders: [], capability: { tracks: ["cryptography"], tools: [] } } });
+  return t;
+}
+
+function taskPr(approvals: GateInput["approvals"]): GateInput {
+  return {
+    event: "pull_request",
+    pr: { number: 30, head_sha: "b".repeat(40), branch: "p/new-task", title: "proposal: add a task", body: "form", author_id: 1001, author_login: "proposer" },
+    commits: [{ sha: "c".repeat(40), message: trailers() }],
+    files: [{ path: "tasks/TASK-000200.md", status: "added", bytes: 500 }],
+    contents: {}, author: { tier: "T2", open_prs: 1, maintainer: false }, lease: { status: "none" }, approvals, treeIssues: [],
+  };
+}
+
+describe("coAuthorIds", () => {
+  it("resolves noreply IDs and known logins; skips the rest", () => {
+    const people = new Map<number, SnapshotPerson>([[77, { id: 77, login: "Bob", tier: "T3" }], [88, { id: 88, login: "carol", tier: "T2" }]]);
+    const msg = trailers([
+      "Co-authored-by: Alice <123456+alice@users.noreply.github.com>",
+      "Co-authored-by: bob <bob@users.noreply.github.com>",
+      "Co-authored-by: carol <carol@example.org>",
+      "Co-authored-by: Stranger <s@example.org>",
+      "",
+    ].join("\n"));
+    expect(coAuthorIds([{ message: msg }], people)).toEqual([123456, 77, 88]);
+    expect(coAuthorIds([{ message: trailers() }], people)).toEqual([]);
+  });
+});
+
+describe("hygiene approvers port", () => {
+  it("lets two independent T3 approvals pass the gate; involved T3s do not count", async () => {
+    const env = makeEnv();
+    await person(env, 1001, "proposer", ["acme"]);
+    await person(env, 1002, "t3a");
+    await person(env, 1003, "t3b");
+    await person(env, 1004, "colleague", ["acme"]);
+    await person(env, 1005, "coauth");
+    await env.internal("/internal/events", { type: "pr.opened", pr: 30, author: 1001 });
+    env.ctx.db.prepare("UPDATE people SET tier = 'T3' WHERE id IN (1002, 1003, 1004, 1005)").run();
+    const p = port(env);
+
+    const commits = [{ message: trailers() }];
+    const ok = await p.approvers(30, [1002, 1003], { author: 1001, commits });
+    expect(ok).toEqual([{ user_id: 1002, tier: "T3", involved: false }, { user_id: 1003, tier: "T3", involved: false }]);
+    expect(evaluateGate(taskPr(ok.map((a) => ({ ...a, maintainer: false }))), policy).reasons).not.toContain("approval-required");
+
+    // Shared employer with the author, and a resolved co-author (noreply ID), are involved.
+    const withCo = [{ message: trailers("Co-authored-by: coauth <1005+coauth@users.noreply.github.com>\n") }];
+    const bad = await p.approvers(30, [1002, 1004, 1005], { author: 1001, commits: withCo });
+    expect(bad.map((a) => [a.user_id, a.involved])).toEqual([[1002, false], [1004, true], [1005, true]]);
+    expect(evaluateGate(taskPr(bad.map((a) => ({ ...a, maintainer: false }))), policy).reasons).toContain("approval-required");
+  });
+
+  it("fails closed: no subject means only maintainers can be uninvolved; API errors propagate", async () => {
+    const env = makeEnv();
+    await person(env, 1101, "m");
+    await person(env, 1102, "t3");
+    const p = port(env, [1101]);
+    expect((await p.approvers(31, [1101, 1102])).map((a) => a.involved)).toEqual([false, true]);
+    const broken = makeTaskApiPort(new TaskApiClient({ base: "https://api.shrincs.test", secret: async () => "wrong-key", retries: 0, sleep: async () => {}, fetch: async (url, init) => env.app.request(new URL(url).pathname, init) }),
+      { repo: "r/r" } as GitHubClient, new PeopleCache(), { sha: "x", policy, governance: { maintainers: [], badges: [], tier_overrides: [], conflicts: [] } } as unknown as TrustedConfig, { delivery: "d" } as NormalizedEvent);
+    await expect(broken.approvers(31, [1102], { author: 1101, commits: [] })).rejects.toThrow(/401/);
+  });
+
+  it("holders of the lease linked to the PR are involved", async () => {
+    const env = makeEnv();
+    const t = await person(env, 1201, "holder");
+    await person(env, 1202, "author2");
+    const l = (await (await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "unsolicited-finding" } })).json()) as { lease: { id: string } };
+    await env.internal("/internal/events", { type: "pr.opened", pr: 32, author: 1202, lease: l.lease.id });
+    const r = await port(env).approvers(32, [1201], { author: 1202, commits: [] });
+    expect(r[0]?.involved).toBe(true);
+  });
+});
