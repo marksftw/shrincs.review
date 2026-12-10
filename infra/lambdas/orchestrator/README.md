@@ -34,6 +34,10 @@ pricing, guarded gateway), `reader.ts`, `planner.ts`, `executor.ts`, `passes.ts`
 | `INTERNAL_HMAC_SECRET_ARN` | yes | — | Signs `/internal/orchestrator/credential` and `/internal/events` (`checker/src/internal-hmac.ts`). |
 | `BROKER_FUNCTION_NAME` | yes | — | `broker-orchestrator`, which issues installation tokens for the `shrincs-review-orchestrator` App. |
 | `AWS_REGION` | yes | — | Set by Lambda. |
+| `HTTPS_PROXY` | no | — | Egress proxy URL (`http://<proxy>:3128`). Every AWS SDK client and every fetch use it (`lib/proxy.ts`). |
+| `NO_PROXY` | no | — | Comma list of hosts reached directly, e.g. `dynamodb.us-east-1.amazonaws.com` behind a gateway endpoint. |
+| `GITHUB_API_BASE` | no | `https://api.github.com` | GitHub REST base. |
+| `GITHUB_CALL_BUDGET` | no | `150` | GitHub HTTP attempts per invocation. |
 
 Malformed values throw at start-up. The orchestrator never falls back to a wider limit.
 
@@ -69,9 +73,13 @@ Malformed values throw at start-up. The orchestrator never falls back to a wider
   used for `POST /api/v1/admin/leases/:id/reassign`.
 - CloudWatch Logs for its own log group. The function also needs the VPC execution policy if it runs in the
   orchestrator subnet.
-- The run reaches Bedrock through the egress proxy (`bedrock-runtime.us-east-1.amazonaws.com` is on the allow-list) or
-  a VPC interface endpoint. The AWS SDK does not read `HTTPS_PROXY` by itself, so the shared lib must configure a proxy
-  agent.
+- Network: the function sits in the orchestrator subnet with no internet route. `lib/proxy.ts` wires the proxy
+  explicitly, because neither Node's fetch nor the AWS SDK reads `HTTPS_PROXY`:
+  - fetch (GitHub, Task API) uses undici `fetch` with a `ProxyAgent`;
+  - the SDK clients (Bedrock, DynamoDB, Lambda, Secrets Manager) use a `NodeHttpHandler` with an `HttpsProxyAgent` (CONNECT).
+
+  The proxy allow-list in 03 §2.3 C does not include `dynamodb.us-east-1.amazonaws.com`. Either add it to the list,
+  or put it in `NO_PROXY` and rely on the DynamoDB gateway endpoint.
 
 ## Running Bedrock-only
 
@@ -83,9 +91,25 @@ Set `ORCHESTRATOR_PRICES` from the Bedrock price list. Keep `ORCHESTRATOR_DRY_RU
 
 AWS Budgets on Bedrock stays the backstop if the configured prices are wrong.
 
-## Not wired yet
+## Wiring and data sources
 
-`main.ts` wires DynamoDB and Bedrock through dynamic imports of `@aws-sdk/client-dynamodb@3.1188.0` and
-`@aws-sdk/client-bedrock-runtime@3.1188.0`, which must be added to the lambdas workspace with exact pins. The
-`TaskApiPort` and `GithubPort` adapters come from `infra/lambdas/lib`. Until they exist, an enabled pass stops with
-"not wired" before any model call.
+`main.ts` builds the lib clients in a factory, `makeOrchestrator`:
+- `BrokerTokenSource` (broker-orchestrator) → `GitHubClient`, one per invocation;
+- `TaskApiClient`, signed with the internal HMAC.
+
+Pinned dependencies: `@aws-sdk/client-bedrock-runtime@3.1188.0`, `@smithy/node-http-handler@4.14.2`,
+`https-proxy-agent@9.1.0` and `undici@8.14.1`. undici 8 needs Node 22.19 or later; this is UNVERIFIED for the Lambda
+`nodejs22.x` runtime.
+
+Where the adapters (`adapters.ts`) get their data:
+- Pause flag: `GET /api/v1/status` `pauses[].scope` in `global`, `orchestrator` or `kind:orchestrator`.
+- Reassignable leases: `GET /api/v1/leases?include_grace=1` (HMAC), keeping only `expired` and `released`. The API
+  does not expose `reassigned_at`; a repeated reassign is idempotent on the server.
+- Intake: open PRs labelled `state:intake` on finding branches. The title and body are enveloped here.
+- Tasks and queue: `GET /api/v1/tasks`. Release counts per reason are not exposed, so the task refiner idles.
+- Reassign: `POST /internal/orchestrator/credential` once per run, then `POST /api/v1/admin/leases/:id/reassign`
+  with the Bearer token and `Idempotency-Key`.
+- Run report: `POST /internal/events` `{type:"orchestrator.run"}`, delivery `orchestrator-run-<run>`.
+- Graph: the first 30 `graph/concepts/CON-*.md` front-matter summaries, enveloped. Areas come from `graph/spec/SPC-*.md`.
+- PRs: git tree → commit (trailers `Agent: shrincs-review-orchestrator/<model>`, `Task: none`, `Signed-off-by:`; the
+  bot e-mail is UNVERIFIED) → ref → pull. Discussion labels and question intake are not wired yet: they need GraphQL.

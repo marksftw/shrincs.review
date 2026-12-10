@@ -20,6 +20,7 @@ bundled into each zip. Design notes: ADRs 5020–5025.
 | `task-api.ts` `TaskApiClient` | `postEvent(ev, delivery?)`, `consumeQuota`, `verifyLease`, `leasesWithGrace`, `orchestratorCredential`, `publicGet`. Signed with `signInternalNow` |
 | `broker-client.ts` | `BrokerTokenSource(invoker, BROKER_FUNCTION_NAME)` (the caller's broker; no scope sent), `StaticTokenSource` |
 | `env.ts` | `readEnv(REQUIRED, OPTIONAL, env)` throws `EnvError` listing every missing or invalid name. `*_REPO` must be `owner/name` and `TASK_API_BASE` an https origin. Also `intEnv`, `DEFAULT_REPO` = `shrincsnet/shrincs.review`, and `makeLogger()` (JSON lines; redacts secret-named keys, GitHub tokens, JWTs, PEM, `sha256=` HMACs) |
+| `proxy.ts` | Egress proxy from `HTTPS_PROXY`/`NO_PROXY`. `proxiedFetch(cfg)` uses undici `fetch` with a `ProxyAgent`. `sdkRequestHandler(cfg, host)` returns a `NodeHttpHandler` with an `HttpsProxyAgent`; pass it as `requestHandler` to any SDK v3 client. `awsHost(prefix, region)` gives the host for NO_PROXY checks. Neither Node fetch nor the SDK reads `HTTPS_PROXY` by itself |
 | `tar.ts` | `extractTarGz(stream, dir, limits)`: GitHub tarball → dir. Regular files only; top directory stripped; no traversal; size and entry limits |
 | `fakes.ts` | Test only: `MemoryObjectStore`, `MemoryQueue`, `StaticSecrets`, `FakeKmsSigner` (real RSA key, `publicKey`), `FakeInvoker`, `FakeCompute`, `MemoryTable`, `FakeCdn`, `fakeFetch(...routes)` (records `requests`), `jsonResponse` |
 
