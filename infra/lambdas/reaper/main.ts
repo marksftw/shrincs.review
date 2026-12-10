@@ -3,7 +3,7 @@
 import type { EventBridgeEvent } from "./handler.ts";
 import type { ReaperDeps } from "./ports.ts";
 
-export const REQUIRED_ENV = ["AWS_REGION", "JOBS_TABLE", "JOBS_QUEUE_URL", "COLLECTOR_FUNCTION_NAME", "MAX_RUNNING_VMS"] as const;
+export const REQUIRED_ENV = ["AWS_REGION", "JOBS_TABLE", "JOB_QUEUE_URL", "COLLECTOR_FUNCTION_NAME", "MAX_RUNNING_VMS"] as const;
 
 export function configFromEnv(env: Record<string, string | undefined>): ReaperDeps["config"] {
   const missing = REQUIRED_ENV.filter((k) => !env[k]);

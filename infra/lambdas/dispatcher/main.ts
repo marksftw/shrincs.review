@@ -11,7 +11,7 @@ export const REQUIRED_ENV = [
   "BROKER_FUNCTION_NAME", // broker-dispatcher (contents:read)
   "COLLECTOR_FUNCTION_NAME",
   "JOBS_TABLE",
-  "JOBS_QUEUE_URL",
+  "JOB_QUEUE_URL",
   "STAGING_BUCKET",
   "LAUNCH_TEMPLATES", // JSON {job_type: launch-template-id}
   "RUNNER_SUBNETS", // comma-separated
