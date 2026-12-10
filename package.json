@@ -18,6 +18,7 @@
     "check": "bash scripts/check-all.sh"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.65.2",
     "@types/node": "22.20.7",
     "oxlint": "1.97.0",
