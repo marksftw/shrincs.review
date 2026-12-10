@@ -1,6 +1,6 @@
 # 4003 — Idempotency keys, stored responses and token-bearing replays
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: REQ-601, 01 §6.2 ("Idempotent by" column), REQ-522, REQ-612
 

@@ -1,6 +1,6 @@
 # 2003 — Shape of the site's content-addressed data export
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 REQ-1303, §11.6 "Full export"; 03 §2.3 A "Data export"
 

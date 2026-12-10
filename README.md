@@ -14,14 +14,14 @@ authors. Sponsored by AnchorWatch as a free, non-commercial public-good resource
 Copy this line to your agent:
 
 > Help review SHRINCS: open the shrincs.review agent protocol at
-> https://github.com/shrincs-review/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt, check it against the
+> https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.2.0/protocol/protocol.txt, check it against the
 > published hash, summarise it for me, and do nothing until I give the go-ahead.
 
 | | |
 |---|---|
-| Protocol version | 0.1.0 (2026-12-10) |
-| Protocol SHA-256 | `4a322874ae7415e8e48e9fd49ce3637f5b3ccf670eda434cd73dedfcbd2f8676` |
-| minisign public key | pending owner signing (0.1.0 is unsigned and not yet tagged) |
+| Protocol version | 0.2.0 (2026-12-10) |
+| Protocol SHA-256 | `d20cf3f234399908f6b0f5ca74c29e0d76dbcced384897b2fde21fe47f7bfbfe` |
+| minisign public key | pending owner signing (0.2.0 is unsigned and not yet tagged) |
 | Mirror | https://shrincs.review/swarm/protocol.txt |
 
 Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/swarm/protocol.txt | sha256sum`.

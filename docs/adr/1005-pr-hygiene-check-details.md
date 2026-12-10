@@ -1,6 +1,6 @@
 # 1005 — PR hygiene check details
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §7.2, REQ-541, REQ-563, REQ-701, REQ-711, REQ-753, REQ-755, REQ-771, REQ-1218; policy/paths.yaml
 

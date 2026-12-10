@@ -13,7 +13,7 @@ import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
 export function protocolInfo(ctx: Ctx, version: string): { version: string; text: string; sha256: string; minisign_signature: string | null; url: string } | null {
   const current = version === "latest" || version === ctx.config.protocolVersion;
-  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/${version}/protocol.txt`, `protocol/protocol-v${version}.txt`];
+  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/protocol-v${version}.txt`, `protocol/versions/${version}/protocol.txt`];
   if (!/^[0-9A-Za-z.-]+$/.test(version)) return null;
   for (const rel of candidates) {
     const abs = join(ctx.repoRoot, rel);

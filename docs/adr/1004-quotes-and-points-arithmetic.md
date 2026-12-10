@@ -1,6 +1,6 @@
 # 1004 — Quotation detection and points arithmetic
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 REQ-314, REQ-1106, §9.1, §9.2, REQ-906, REQ-907, REQ-909; 02 §3.3; policy/quotes.yaml, policy/points.yaml
 

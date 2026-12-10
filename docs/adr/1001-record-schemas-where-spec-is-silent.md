@@ -1,6 +1,6 @@
 # 1001 — Record schemas where the spec is silent
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §3, §3.4.2, §3.7.1, §3.10, §3.11, §4.3, §11.2, REQ-311, REQ-413, REQ-907, REQ-1101; 02 §7.1
 

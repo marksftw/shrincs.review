@@ -90,9 +90,12 @@ describe("protocol", () => {
     const text = readFileSync(join(root, "protocol/protocol.txt"));
     const sum = createHash("sha256").update(text).digest("hex");
     expect(readFileSync(join(root, "protocol/SHA256SUMS"), "utf8")).toContain(`${sum}  protocol.txt`);
-    expect(readFileSync(join(root, "protocol/versions/protocol-v0.1.0.txt")).equals(text)).toBe(true);
+    expect(readFileSync(join(root, "protocol/versions/protocol-v0.2.0.txt")).equals(text)).toBe(true);
+    // Older versions stay byte-identical and listed (REQ-504).
+    const v1 = readFileSync(join(root, "protocol/versions/protocol-v0.1.0.txt"));
+    expect(readFileSync(join(root, "protocol/SHA256SUMS"), "utf8")).toContain(`${createHash("sha256").update(v1).digest("hex")}  versions/protocol-v0.1.0.txt`);
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(sum);
-    expect(text.toString("utf8").split("\n").slice(0, 3).join("\n")).toMatch(/Version: 0\.1\.0\nDate: 2026-12-10/);
+    expect(text.toString("utf8").split("\n").slice(0, 3).join("\n")).toMatch(/Version: 0\.2\.0\nDate: 2026-12-10/);
   });
   it("has one template per task kind", () => {
     const files = readdirSync(join(root, "protocol/templates")).sort();

@@ -1,6 +1,6 @@
 # 0005 — Policy files are YAML under `policy/`
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §7.1 (`policy/` holds quorum, severity, points, tiers, leases, rates, paths, labels, link types), REQ-323, REQ-547, REQ-603, REQ-5101
 

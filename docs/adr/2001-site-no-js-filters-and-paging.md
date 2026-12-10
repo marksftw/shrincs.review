@@ -1,6 +1,6 @@
 # 2001 — Filters, paging and feeds on a static site without JavaScript
 
-Status: PROPOSED
+Status: ACCEPTED (owner, 2026-12-10)
 Date: 2026-12-10
 Spec references: 01 §12 (findings index filters, board filters, audit "paged, filterable", activity filters, leaderboard windows), REQ-1314, ADR 0003
 

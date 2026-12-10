@@ -118,3 +118,18 @@ All three priorities are done to the point they can be tested here. The last che
   - 4004 tier inputs
   - 4005 dispatch details
   - 4006 audit replay payload
+
+## Session 2 (2026-12-10, kickoff /work/kickoff/KICKOFF.md)
+
+Goal: ready for first test deployment (staging only) and launch. Next checkpoint tag is `ckpt-7`.
+
+| Time (UTC) | Event |
+|---|---|
+| 13:40 | Session 2 start. Read hand-off, 03 in full. Removed 5 merged session-1 worktrees. `local/workflow-drafts` kept (its worktree dir was gone). Suite green in 34 s. |
+| 13:50 | Owner decisions 2–4 in code: `checker/src/internal-hmac.ts` is the one HMAC implementation (API middleware + webhook-ingest re-export; cross-check test `infra/lambdas/test/internal-hmac-crosscheck.test.ts`); job quota 5/day; 4/6 refutation test. |
+| 13:58 | Launched 6 worktree agents (briefs in /tmp/briefs, ADR ranges): INFRA-HCL 5001–5009, HOST-PACKAGE 5010–5019, LAMBDA-ADAPTERS 5020–5029, BACKEND 5030–5039, ORCHESTRATOR 5040–5049, CI-SITE 5050–5059. Lead does ADR/doc decisions 1, 5, 6 meanwhile. |
+
+### Session-2 contracts (lead)
+- Lambda layout: `infra/lambdas/<name>/main.ts` exports `handler` + `REQUIRED_ENV`; `bun run package` zips every such dir to `dist/lambda/<name>.zip` (handler `index.handler`). Shared adapters in `infra/lambdas/lib/` (workspace `@shrincs/lambdas`). Non-lib agents wrote ports + "not wired" main.ts; wiring happens after LAMBDA-ADAPTERS merges.
+- API host release tarball `s3://<artifacts>/releases/api-host/<v>.tar.gz` with `install.sh`; cloud-init writes `/etc/shrincs/api.env` (keys in infra/host/README.md).
+- Hostnames: `site_hostnames` (default staging only), `artifacts_hostname`, `launch` bool (apex/www and apex CAA/MX/DMARC only when true).
