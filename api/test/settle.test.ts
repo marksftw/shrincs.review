@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { all } from "../src/db.ts";
+import { loadRepo } from "@shrincs/checker";
 import { importRepo } from "../src/tasks.ts";
 import { REAL_ROOT, makeEnv } from "./helpers.ts";
 
@@ -25,5 +26,23 @@ describe("ledger settlement from derived outcomes (REQ-901–903)", () => {
     expect(rows.filter((r) => r.subject === "FND-000004")).toEqual([]);
     const again = importRepo(env.ctx, "req-2");
     expect(again.ledger_posted).toBe(0);
+  });
+  it("reverses points once when an outcome goes away, and re-posts once when it returns", () => {
+    const env = makeEnv({ root: CONTENT });
+    const full = loadRepo(CONTENT);
+    const without = { ...full, findings: full.findings.filter((b) => b.finding.data.id !== "FND-000001") };
+    const sum = () => all<{ s: number }>(env.ctx.db, "SELECT COALESCE(SUM(centipoints), 0) AS s FROM ledger WHERE subject = 'FND-000001'")[0]!.s;
+    const count = () => all<{ n: number }>(env.ctx.db, "SELECT COUNT(*) AS n FROM ledger")[0]!.n;
+    expect(sum()).toBeGreaterThan(0);
+    expect(importRepo(env.ctx, "r1", "system:import", without).ledger_posted).toBeGreaterThan(0);
+    expect(sum()).toBe(0);
+    const n = count();
+    expect(importRepo(env.ctx, "r2", "system:import", without).ledger_posted).toBe(0);
+    expect(count()).toBe(n);
+    const unlinked = all<{ n: number }>(env.ctx.db, "SELECT COUNT(*) AS n FROM ledger WHERE event = 'reversal' AND reverses IS NULL")[0]!.n;
+    expect(unlinked).toBe(0);
+    expect(importRepo(env.ctx, "r3", "system:import", full).ledger_posted).toBeGreaterThan(0);
+    expect(sum()).toBeGreaterThan(0);
+    expect(importRepo(env.ctx, "r4", "system:import", full).ledger_posted).toBe(0);
   });
 });

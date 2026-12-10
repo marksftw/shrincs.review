@@ -36,6 +36,17 @@ function isFindingSubject(subject: string): boolean {
   return subject.startsWith("FND-");
 }
 
+/** Latest not-yet-reversed row for the reversed (person, event, subject). */
+function reversalTarget(rows: LedgerRow[], d: LedgerDraft): number | null {
+  const event = d.note?.startsWith("reversal-of:") ? d.note.slice("reversal-of:".length) : undefined;
+  const reversed = new Set(rows.map((r) => r.reverses).filter((x): x is number => x !== null));
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]!;
+    if (r.person === d.person && r.subject === d.subject && r.event === event && !reversed.has(r.seq)) return r.seq;
+  }
+  return null;
+}
+
 export function settleLedger(ctx: Ctx, repo: RepoContent, requestId: string): number {
   const dctx = deriveCtx(ctx);
   const outcomes = repo.findings.map((b) => deriveFinding(b, dctx));
@@ -45,7 +56,9 @@ export function settleLedger(ctx: Ctx, repo: RepoContent, requestId: string): nu
   const posted = postedDrafts(rows).filter((d) => isFindingSubject(d.subject));
   const delta = reconcileLedger(posted, desired, pp.version);
   for (const d of delta) {
-    postLedger(ctx, { person: d.person, centipoints: d.centipoints, event: d.event === "reversal" ? "reversal" : d.event, subject: d.subject }, "system:settle", requestId);
+    // A reversal must point at the row it reverses, so the next settlement counts it (and never reverses twice).
+    const reverses = d.event === "reversal" ? reversalTarget(rows, d) : null;
+    postLedger(ctx, { person: d.person, centipoints: d.centipoints, event: d.event, subject: d.subject }, "system:settle", requestId, reverses);
   }
   return delta.length;
 }
