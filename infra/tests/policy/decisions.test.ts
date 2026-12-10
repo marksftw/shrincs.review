@@ -1,5 +1,5 @@
 // Owner decisions (session 2) encoded as static checks over the HCL. ADRs 5001-5004.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { INFRA, read, rel, resources, stripComments, tfFiles, walk } from "./hcl.ts";
@@ -424,5 +424,15 @@ describe("review fixes (boot order, least privilege)", () => {
     const v = code("envs/prod/variables.tf");
     for (const n of ["api_apt_packages", "proxy_apt_packages", "api_subnet_az"]) expect(v).toMatch(new RegExp(`variable "${n}"`));
     expect(block("modules/observability/main.tf", "aws_cloudwatch_log_metric_filter", "site_deployer_rejected")).toContain("site-deployer.rejected");
+  });
+});
+
+describe("imported App keys plan cleanly before their material exists (ADR 5005)", () => {
+  it("aws_kms_external_key never pins enabled (PendingImport keys cannot be enabled)", () => {
+    const tf = stripComments(readFileSync(join(INFRA, "modules/github-app-broker/main.tf"), "utf8"));
+    const block = /resource "aws_kms_external_key" "app" \{([\s\S]*?)\n\}/.exec(tf)?.[1] ?? "";
+    expect(block).toContain("SIGN_VERIFY");
+    expect(block).not.toMatch(/^\s*enabled\s*=/m);
+    expect(block).not.toMatch(/key_material_base64/);
   });
 });

@@ -100,7 +100,10 @@ resource "aws_kms_external_key" "app" {
   description = "${var.name_prefix} GitHub App ${each.value.app} key (${each.key}), imported, non-exportable"
   key_spec    = "RSA_2048"
   key_usage   = "SIGN_VERIFY"
-  enabled     = true
+  # `enabled` is deliberately not set (ADR 5005). A key without imported material is PendingImport and AWS
+  # cannot enable it, so `enabled = true` planned false -> true on every plan (orchestrator-1 before its App
+  # exists). Left unset, the provider reads the real state: false while PendingImport, true once
+  # `aws kms import-key-material` has run. Disable a key with `aws kms disable-key` (kill-switches runbook).
   # Administration (including the key-material import) for the account, never Sign/Verify; kms:Sign only for
   # this App's broker roles, and an explicit Deny for every other principal.
   policy = jsonencode({
