@@ -1,6 +1,4 @@
 // Pin citation checks (02 §7.1, §7.4; REQ-1104).
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import type { RepoIndex } from "./graph.ts";
 import { PIN_ID } from "./ids.ts";
 import { err, type Issue } from "./issues.ts";
@@ -49,11 +47,11 @@ export function checkPinCitations(repo: RepoContent, index: RepoIndex): Issue[] 
   return issues;
 }
 
-/** `baseline/CURRENT` must name a baseline that exists (REQ-1104), once any pins exist. */
+/** `baseline/CURRENT` must name a baseline that has pin files (REQ-1104), once any pins exist. */
 export function checkBaselineCurrent(repo: RepoContent): Issue[] {
   if (!/^R\d+$/.test(repo.baselineCurrent)) return [err("baseline/CURRENT", "baseline.current", `"${repo.baselineCurrent}" is not a baseline ID`)];
   if (repo.pins.length === 0) return [];
-  if (!existsSync(join(repo.root, "baseline", repo.baselineCurrent)) || !repo.pins.some((p) => p.data.baseline === repo.baselineCurrent)) {
+  if (!repo.pins.some((p) => p.data.baseline === repo.baselineCurrent)) {
     return [err("baseline/CURRENT", "baseline.current", `baseline ${repo.baselineCurrent} has no pin files`)];
   }
   return [];
