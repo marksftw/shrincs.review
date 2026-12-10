@@ -1,11 +1,11 @@
 terraform {
-  # S3 native locking (`use_lockfile`) needs OpenTofu >= 1.10.
-  required_version = ">= 1.10.0"
+  # OpenTofu 1.13 (S3 native locking via `use_lockfile` needs >= 1.10).
+  required_version = ">= 1.13.0, < 1.14.0"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "= 6.20.0" # UNVERIFIED: exact version chosen without registry access; pin with hashes in .terraform.lock.hcl
+      version = "= 6.75.0"
     }
   }
 

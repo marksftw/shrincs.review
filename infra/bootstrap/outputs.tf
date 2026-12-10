@@ -13,3 +13,11 @@ output "trail_bucket" {
 output "admin_box_phase1_policy_arn" {
   value = aws_iam_policy.admin_box_phase1.arn
 }
+
+output "guardduty_detector_id" {
+  value = aws_guardduty_detector.this.id
+}
+
+output "access_analyzer_arn" {
+  value = aws_accessanalyzer_analyzer.account.arn
+}

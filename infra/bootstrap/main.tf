@@ -1,6 +1,19 @@
 # bootstrap: applied first, by hand, from the admin box (03 §4.1, §5 phase 0, §3.3, §2.3 G).
 # State bucket, CloudTrail with a compliance Object Lock bucket, budgets, EBS encryption and IMDSv2 defaults,
-# and the read-only phase-1 admin-box policy. Threats T-28, §7.3.
+# GuardDuty, IAM Access Analyzer, and the read-only phase-1 admin-box policy. Threats T-28, §7.3.
+
+# ---------------------------------------------------------------- threat detection (03 §2.3 G, §5 phase 0)
+# Owner decision (session 2): GuardDuty and IAM Access Analyzer are phase-0 controls, so they live here.
+
+resource "aws_guardduty_detector" "this" {
+  enable                       = true
+  finding_publishing_frequency = "FIFTEEN_MINUTES"
+}
+
+resource "aws_accessanalyzer_analyzer" "account" {
+  analyzer_name = "shrincs-review-account"
+  type          = "ACCOUNT"
+}
 
 # ---------------------------------------------------------------- account-wide defaults (03 §3.3)
 
@@ -28,7 +41,7 @@ resource "aws_kms_key" "state" {
 }
 
 resource "aws_s3_bucket" "state" {
-  bucket = var.state_bucket_name
+  bucket = local.state_bucket_name
   lifecycle {
     prevent_destroy = true
   }
@@ -78,7 +91,7 @@ resource "aws_s3_bucket_policy" "state" {
 # ---------------------------------------------------------------- CloudTrail + compliance-mode Object Lock bucket
 
 resource "aws_s3_bucket" "trail" {
-  bucket              = var.trail_bucket_name
+  bucket              = local.trail_bucket_name
   object_lock_enabled = true
 }
 
@@ -118,8 +131,10 @@ resource "aws_s3_bucket_public_access_block" "trail" {
 }
 
 locals {
-  trail_name = "shrincs-review-management"
-  trail_arn  = "arn:aws:cloudtrail:${var.region}:${var.account_id}:trail/${local.trail_name}"
+  state_bucket_name = coalesce(var.state_bucket_name, "shrincs-review-tofu-state-${var.account_id}")
+  trail_bucket_name = coalesce(var.trail_bucket_name, "shrincs-review-cloudtrail-${var.account_id}")
+  trail_name        = "shrincs-review-management"
+  trail_arn         = "arn:aws:cloudtrail:${var.region}:${var.account_id}:trail/${local.trail_name}"
 }
 
 resource "aws_s3_bucket_policy" "trail" {
