@@ -8,7 +8,7 @@ import { all, get, run, tx } from "./db.ts";
 import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from "./leases.ts";
 import { effectiveTier, isBadge, isMaintainer, limits, refreshTier, requirePerson } from "./people.ts";
 import { importRepo, recordReviewHistory } from "./tasks.ts";
-import { ApiError, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, safeEqual, sha256, utcDay } from "./util.ts";
+import { ApiError, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const BANNED_SLUGS = new Set(["none", "self", "n-a", "na", "null"]);
