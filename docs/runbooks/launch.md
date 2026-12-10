@@ -1,0 +1,74 @@
+# Launch checklist: the public flip (03 §5 phases 3 and 5b)
+
+Run this after the first test deployment (`deploy-first-test.md`) has passed its smoke and phase-exit checks on
+`https://staging.shrincs.review`. Do the steps in order. **OWNER** marks steps only the owner can do, by hand, in a
+browser or on the admin machine. Don't hand them to an agent. Everything else is for the operator on the admin
+machine, in an MFA-backed `aws sso login` session with no coding agent in that shell.
+
+Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existing `shrincs.review` hosted zone),
+`cd infra/envs/prod`.
+
+## A. Gates before the flip (all must be true)
+
+1. [ ] The first-test runbook is complete, and `bun run smoke -- --base https://staging.shrincs.review` passes.
+2. [ ] `bun run smoke -- phase-exit 1` and `phase-exit 2` pass, and the manual evidence they list is saved under
+   `infra/evidence/` in a PR: SSM works; the host role is denied `ec2:*`, `sqs:*` and `kms:*`; Litestream and the
+   snapshot restore test; the proxy blocks `github.com` from the orchestrator subnet.
+3. [ ] **OWNER** The protocol document is signed and tagged: `minisign -S` on `protocol/protocol.txt` (v0.2.0),
+   `git tag -s protocol-v0.2.0`, push the tag. Put the minisign public key in `README.md` and `config` by PR.
+4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
+   (`infra/docs/runbooks/key-rotation.md`), and the downloaded key files are deleted.
+5. [ ] **OWNER** Org settings and rulesets M, B1, B2 and T1 are applied (`infra/modules/github/README.md`). Merge queue
+   is on, required check `shrincs-gate` is pinned to `shrincs-review-bot`, and GitHub Actions is "require SHA pinning".
+6. [ ] At least 200 seed slots are open: `curl -s https://staging.shrincs.review/api/v1/tasks | jq '[.tasks[].slots]|add'`.
+7. [ ] The REQ-1323 dirty-side similarity audit of `protocol.txt`, the templates and the site copy has passed
+   (an owner-run check outside this repo; record the result in the PR).
+8. [ ] Full-history secret scan is clean: `gitleaks git --log-opts="--all" .` on a fresh mirror clone
+   (`git clone --mirror`).
+9. [ ] Budgets: alerts at $200, $500 and $1,000 are confirmed by email. The LLM hard cap ($1,000/month across
+   providers) is set in the orchestrator configuration and at the provider.
+
+## B. DNS and edge (phase 3)
+
+10. [ ] Copy `launch.tfvars.example` to `launch.tfvars`. It sets `launch = true` and puts the apex and `www` in
+    `site_hostnames`, with the apex first (the canonical origin). Keep `staging.shrincs.review` in the list until
+    you're done.
+11. [ ] `tofu plan -var-file=launch.tfvars -out launch.plan`. Review the plan:
+    - The ACM certificate is replaced create-before-destroy and covers apex, `www`, `staging` and `artifacts`.
+    - Records **added**: apex A/AAAA aliases, `www` alias, apex CAA (`0 issue "amazon.com"`, `0 issuewild ";"`,
+      `0 iodef`), `_dmarc` TXT, null MX `0 .`.
+    - The apex TXT `v=spf1 -all` stays. Nothing else in the zone changes, and `dev` is not recreated.
+    - The CloudFront aliases are updated, and the `www` → apex redirect function is attached.
+12. [ ] **OWNER** approves the plan in the infra PR. Then `tofu apply launch.plan`.
+13. [ ] Verify against `1.1.1.1`, `8.8.8.8`, `9.9.9.9` and `169.254.169.253`:
+    `for r in 1.1.1.1 8.8.8.8 9.9.9.9; do dig +short shrincs.review @$r; dig +short CAA shrincs.review @$r; done`,
+    then `curl -sI https://shrincs.review/healthz` and `curl -sI https://www.shrincs.review/` (expect a 301 to the apex).
+14. [ ] Rebuild the site with `SITE_ORIGIN=https://shrincs.review`: set the repository variable `SITE_ORIGIN`
+    and re-run the `site` workflow on `main`, then check that the deployer has deployed it.
+15. [ ] Rollback (only if needed): `infra/docs/runbooks/cutover.md` step 6 (three Squarespace records, never `dev`).
+16. [ ] `bun run smoke -- --base https://shrincs.review`.
+
+## C. Public flip (phase 5b)
+
+17. [ ] **OWNER** Org Actions setting: "Require approval for all external contributors" for the launch window.
+18. [ ] **OWNER** Make `$REPO` public (Settings → General → Danger zone). Then confirm that Secret Scanning, Push
+    Protection and Private Vulnerability Reporting are on.
+19. [ ] Retire the pre-launch read paths: set `enable_prelaunch_brokers = false` (this deletes `broker-webhost` and
+    `broker-deployer`), plan, review and apply. The deployer then reads the public release without a token.
+20. [ ] Verify the join flow end to end from a clean machine: copy the join line from `https://shrincs.review/`, sign
+    in with the device flow, lease a newcomer task, and release it.
+21. [ ] Turn on the orchestrator in dry-run mode only (`enable_orchestrator = true`, `ORCHESTRATOR_DRY_RUN=true`), and
+    review a week of dry-run passes before you turn off dry-run (phase 5 exit criteria).
+22. [ ] Turn on the runner fleet only after the phase 4 isolation suite passes (`infra/tests/isolation`) on a baked
+    runner AMI (`enable_runner_fleet = true`).
+
+## D. After launch (owner)
+
+23. [ ] **OWNER** At Squarespace: registrar lock and hardware 2FA, confirm auto-renew, keep the registration, cancel the
+    website plan.
+24. [ ] **OWNER** Delete `dev.shrincs.review`, and remove 80/443 from `launch-wizard-1`. Delete the DNS record before
+    you release its IP.
+25. [ ] **OWNER** Remove the personal `gh` token from the admin box. Give the owner's agents a fine-grained token
+    limited to `$REPO`.
+26. [ ] Replace `@Rob1Ham` in CODEOWNERS with `@shrincsnet/maintainers` once that team exists (ADR 0010).
+27. [ ] Phase 6: downsize or schedule the admin box, enable DNSSEC with the runbook, and rehearse key rotation.
