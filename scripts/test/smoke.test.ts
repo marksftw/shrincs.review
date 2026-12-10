@@ -47,6 +47,10 @@ function fakeApi(req: IncomingMessage, res: ServerResponse): void {
   if (p === "/internal/events" && req.method === "POST") return state.broken ? json(res, 200, { ok: true }) : json(res, 401, { error: "unauthenticated", reason: "missing-headers" });
   if (p === "/api/v1/status") return json(res, 200, { protocol: { version: "0.1.0", sha256: "a".repeat(64) } });
   if (p === "/api/v1/protocol/latest") return json(res, 200, { version: "0.1.0" });
+  if (p === "/findings/FND-000042") {
+    res.writeHead(200, { "content-type": "text/html", "x-robots-tag": "noindex, nofollow" }).end('<meta name="robots" content="noindex, nofollow"><h1>[UNVERIFIED CLAIM]</h1>');
+    return;
+  }
   if (p.startsWith("/findings/FND-")) {
     res.writeHead(404, { "content-type": "text/html", "x-robots-tag": "noindex, nofollow" }).end('<meta name="robots" content="noindex, nofollow">');
     return;
@@ -148,6 +152,27 @@ describe("smoke runner", () => {
     const p2 = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--base", base, "--allow-http"]));
     expect(p2.results.filter((c) => !c.ok)).toEqual([]);
     expect(p2.manual.map((m) => m.criterion).join("\n")).toMatch(/trailers/);
+    expect(renderHuman(p2)).toMatch(/--signer-workflow shrincsnet\/shrincs\.review\/\.github\/workflows\/site\.yml/);
+    expect(renderHuman(p2)).not.toMatch(/base-missing/);
+  });
+
+  it("phase-exit --post-main adds the checks that need main, and --finding checks the intake page", async () => {
+    expect(() => parseArgs(["phase-exit", "--phase", "1", "--post-main", "--base", base])).toThrow(/--phase 2/);
+    expect(() => parseArgs(["--post-main", "--base", base])).toThrow(/--phase 2/);
+    expect(() => parseArgs(["phase-exit", "--phase", "2", "--finding", "FND-000042", "--base", base])).toThrow(/--post-main/);
+    expect(() => parseArgs(["phase-exit", "--phase", "2", "--post-main", "--finding", "42", "--base", base])).toThrow(/FND-/);
+    const bare = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--post-main", "--base", base, "--allow-http"]));
+    expect(bare.ok).toBe(true);
+    expect(bare.notes).toEqual([expect.stringMatching(/intake page was NOT checked/)]);
+    const text = renderHuman(bare);
+    expect(text).toMatch(/Phase 2 exit \(post-main\)/);
+    for (const s of ["no-lease", "site-deployer.deployed", "git interpret-trailers --parse", "base-missing", "merge_queues", "COMMIT_MESSAGES"]) expect(text, s).toContain(s);
+    const good = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--post-main", "--finding", "FND-000042", "--base", base, "--allow-http"]));
+    expect(good.results.find((c) => c.name === "intake page /findings/FND-000042")).toMatchObject({ ok: true, detail: "200 noindex" });
+    expect(good.notes).toEqual([]);
+    const missing = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--post-main", "--finding", "FND-000043", "--base", base, "--allow-http"]));
+    expect(missing.ok).toBe(false);
+    expect(missing.results.find((c) => c.name === "intake page /findings/FND-000043")?.detail).toMatch(/status 404/);
   });
 
   it("CLI prints JSON, exits 0 when healthy and 1 on failure", async () => {

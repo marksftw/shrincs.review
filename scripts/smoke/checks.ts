@@ -162,12 +162,38 @@ export const PHASE_MANUAL: Record<1 | 2, ManualItem[]> = {
   2: [
     { criterion: "Device flow + refresh tokens work", evidence: "POST /api/v1/auth/device/start, approve at the verification URI, POST /api/v1/auth/device/poll, then POST /api/v1/auth/refresh with the refresh_token; capture the JSON (redact tokens)" },
     { criterion: "Rulesets, Merge Queue enabled on shrincsnet/shrincs.review", evidence: "gh api repos/shrincsnet/shrincs.review/rulesets --jq '.[].name'; gh api repos/shrincsnet/shrincs.review/rulesets/<id> --jq '.rules[].type'" },
-    { criterion: "site-current Artifact Attestations verify", evidence: "gh attestation verify <site artifact> --repo shrincsnet/shrincs.review --signer-workflow shrincsnet/shrincs.review/.github/workflows/<site-publish>.yml" },
+    { criterion: "site-current Artifact Attestations verify", evidence: "gh release download site-current -R shrincsnet/shrincs.review -p site.tgz -D /dev/shm --clobber && gh attestation verify /dev/shm/site.tgz --repo shrincsnet/shrincs.review --signer-workflow shrincsnet/shrincs.review/.github/workflows/site.yml --source-ref refs/heads/main" },
     { criterion: "T0 / no-lease PRs create no intake page", evidence: "open a test PR from a T0 account; after 5 min: curl -s -o /dev/null -w '%{http_code}' https://staging.shrincs.review/findings/<FND-id>   # 404" },
     { criterion: "Valid T1+ leased PR renders at /findings/<FND-id> within 5 min", evidence: "time from PR open to 200 on https://staging.shrincs.review/findings/<FND-id> (noindex meta present, [UNVERIFIED CLAIM] title)" },
     { criterion: "Single-commit squash merge keeps Agent:, Task:, Signed-off-by: trailers", evidence: "git log -1 --format=%B origin/main | git interpret-trailers --parse" },
   ],
 };
+
+/**
+ * Phase-2 checks that need `main` (docs/runbooks/creating-main.md §B). `$REPO` is the platform repo; the operator
+ * sets it in the shell. Each item names the expected output.
+ */
+export const POST_MAIN_MANUAL: ManualItem[] = [
+  { criterion: "main is the default branch and has the squash-only settings", evidence: "gh api repos/$REPO --jq '{default_branch, allow_squash_merge, allow_merge_commit, allow_rebase_merge, squash_merge_commit_title, squash_merge_commit_message}'   # \"main\", true, false, false, \"PR_TITLE\", \"COMMIT_MESSAGES\"" },
+  { criterion: "Ruleset M: shrincs-gate from the bot is the only required check, merge queue squash", evidence: "gh api repos/$REPO/rules/branches/main --jq '.[] | select(.type==\"required_status_checks\" or .type==\"merge_queue\") | .parameters'   # [{context: shrincs-gate, integration_id: <bot App ID>}], merge_method SQUASH" },
+  { criterion: "The bot holds Merge queues: Read and receives merge_group", evidence: "gh api /orgs/shrincsnet/installations --jq '.installations[] | select(.app_slug==\"shrincs-review-bot\") | {merge_queues: .permissions.merge_queues, merge_group: (.events | index(\"merge_group\") != null)}'   # {\"merge_queues\":\"read\",\"merge_group\":true}" },
+  { criterion: "First site run on main published an attested site-current", evidence: "gh run list -R $REPO -w site.yml -b main -L 1 --json conclusion,headSha,event   # success; then gh release download site-current -R $REPO -p site-current.json -O - | jq .   # sha = that headSha" },
+  { criterion: "site-deployer deployed it", evidence: "aws logs filter-log-events --log-group-name /aws/lambda/shrincs-review-site-deployer --filter-pattern '\"site-deployer.deployed\"' --start-time $(( ($(date +%s) - 3600) * 1000 )) --query 'events[].message'   # one line with the same sha" },
+  { criterion: "T0 test PR fails shrincs-gate with no-lease and gets no intake page", evidence: "gh api repos/$REPO/commits/<T0 PR head sha>/check-runs --jq '.check_runs[] | select(.name==\"shrincs-gate\") | {conclusion, title: .output.title, summary: .output.summary}'   # conclusion failure; summary \"reasons:\" includes no-lease (a T0 author also gets tier-t0, and the PR is closed); then curl -s -o /dev/null -w '%{http_code}' $BASE/findings/<its FND-id>   # 404" },
+  { criterion: "Leased test PR passes shrincs-gate on the PR and on its merge group, and merges through the queue", evidence: "gh pr view <n> -R $REPO --json state,mergedAt,mergeCommit   # MERGED; gh api repos/$REPO/commits/<mergeCommit oid>/check-runs --jq '.check_runs[] | select(.name==\"shrincs-gate\") | .conclusion'   # success (the merge-group run)" },
+  { criterion: "The squash commit on main is '<title> (#n)' and keeps Agent:, Task:, Signed-off-by:", evidence: "git fetch origin main && git log -1 --format=%B <mergeCommit oid> | git interpret-trailers --parse   # Agent: <tool>/<model>, Task: <TASK-id>, Signed-off-by: Name <email>; git log -1 --format=%s <oid>   # ends with (#n)" },
+  { criterion: "hygiene no longer logs base-missing", evidence: "aws logs filter-log-events --log-group-name /aws/lambda/shrincs-review-hygiene --filter-pattern base-missing --start-time <time main was created, ms> --query 'length(events)'   # 0" },
+];
+
+/** With `--finding FND-…`: the leased test PR's intake page renders (03 §5 phase 2: within 5 minutes of the PR). */
+export async function postMainChecks(o: SmokeOptions & { finding?: string }, get = getter(o)): Promise<CheckResult[]> {
+  if (!o.finding) return [];
+  const name = `intake page /findings/${o.finding}`;
+  const r = await get(`/findings/${o.finding}`);
+  if ("error" in r) return [fail(name, r.error)];
+  const noindex = /noindex/i.test(r.res.headers.get("x-robots-tag") ?? "") || /<meta name="robots" content="noindex/i.test(r.body);
+  return [r.res.status === 200 && noindex ? pass(name, "200 noindex") : fail(name, `status ${r.res.status}, noindex=${noindex}`)];
+}
 
 export async function phaseChecks(phase: 1 | 2, o: SmokeOptions & { allowHttp?: boolean; deviceFlow?: boolean }): Promise<CheckResult[]> {
   const get = getter(o);
