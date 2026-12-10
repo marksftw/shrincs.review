@@ -1,0 +1,242 @@
+// Sessions and project tokens (REQ-521, REQ-522; 01 §6.1; 03 §2.3 A).
+// Only SHA-256 hashes of tokens are stored. GitHub tokens are used once and discarded.
+import { appendAudit } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { all, get, getMeta, run, setMeta, tx } from "./db.ts";
+import { ApiError, DAY, HOUR, MIN, addMs, iso, randomToken, safeEqual, sha256, utcDay } from "./util.ts";
+import { entryBar, isMaintainer, refreshTier, upsertFromViewer, personRow } from "./people.ts";
+
+export type Role = "contributor" | "maintainer" | "orchestrator";
+export type Channel = "device" | "browser" | "run";
+
+export interface SessionRow {
+  id: string;
+  person: number;
+  role: Role;
+  channel: Channel;
+  access_hash: string;
+  access_expires: string;
+  refresh_hash: string | null;
+  refresh_expires: string | null;
+  prev_refresh_hash: string | null;
+  csrf_hash: string | null;
+  run_id: string | null;
+  created_at: string;
+  authenticated_at: string;
+  revoked_at: string | null;
+}
+
+export interface Auth {
+  session: SessionRow;
+  person: number;
+  viaCookie: boolean;
+}
+
+export const SESSION_COOKIE = "__Host-shrincs_session";
+export const ACCESS_TTL = 24 * HOUR;
+export const REFRESH_TTL = 30 * DAY;
+
+export interface IssuedTokens {
+  access_token: string;
+  refresh_token: string | null;
+  access_expires_at: string;
+  refresh_expires_at: string | null;
+  session_id: string;
+  csrf_token?: string;
+}
+
+export function createSession(ctx: Ctx, person: number, role: Role, channel: Channel, opts: { runId?: string; ttlMs?: number } = {}): IssuedTokens {
+  const now = ctx.now();
+  const access = `shr_at_${randomToken()}`;
+  const refresh = channel === "run" ? null : `shr_rt_${randomToken()}`;
+  const csrf = channel === "browser" ? randomToken(24) : undefined;
+  const id = `ses_${randomToken(12)}`;
+  const accessExp = iso(addMs(now, opts.ttlMs ?? ACCESS_TTL));
+  const refreshExp = refresh ? iso(addMs(now, REFRESH_TTL)) : null;
+  run(
+    ctx.db,
+    "INSERT INTO sessions (id, person, role, channel, access_hash, access_expires, refresh_hash, refresh_expires, csrf_hash, run_id, created_at, authenticated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+    id, person, role, channel, sha256(access), accessExp, refresh ? sha256(refresh) : null, refreshExp, csrf ? sha256(csrf) : null,
+    opts.runId ?? null, iso(now), iso(now),
+  );
+  const out: IssuedTokens = { access_token: access, refresh_token: refresh, access_expires_at: accessExp, refresh_expires_at: refreshExp, session_id: id };
+  if (csrf) out.csrf_token = csrf;
+  return out;
+}
+
+export function sessionByAccess(ctx: Ctx, token: string): SessionRow | undefined {
+  return get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE access_hash = ?", sha256(token));
+}
+
+export function authenticate(ctx: Ctx, authorization: string | undefined, cookie: string | undefined): Auth | null {
+  let token: string | undefined;
+  let viaCookie = false;
+  if (authorization?.startsWith("Bearer ")) token = authorization.slice(7).trim();
+  else if (cookie) {
+    const m = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`).exec(cookie);
+    if (m) {
+      token = m[1];
+      viaCookie = true;
+    }
+  }
+  if (!token) return null;
+  const s = sessionByAccess(ctx, token);
+  if (!s || s.revoked_at || s.access_expires <= iso(ctx.now())) return null;
+  const p = personRow(ctx, s.person);
+  if (s.role !== "orchestrator" && (!p || p.suspended_reason)) return null;
+  return { session: s, person: s.person, viaCookie };
+}
+
+/** Maintainer token checks (01 §6.1): role, roster, ≤15 min fresh browser sign-in. */
+export function checkMaintainerFresh(ctx: Ctx, auth: Auth): void {
+  if (auth.session.role !== "maintainer" || !isMaintainer(ctx, auth.person)) throw new ApiError("not-eligible", "maintainer-role-required");
+  const ageMs = ctx.now().getTime() - new Date(auth.session.authenticated_at).getTime();
+  if (ageMs > ctx.config.maintainerFreshMinutes * MIN) throw new ApiError("unauthenticated", "maintainer-sign-in-stale");
+}
+
+/** CSRF defence for cookie-authenticated mutations: exact Origin match plus the session's CSRF token. */
+export function checkOriginAndCsrf(ctx: Ctx, auth: Auth, origin: string | undefined, csrfToken: string | undefined): void {
+  if (!auth.viaCookie) return;
+  if (!origin || origin !== ctx.config.siteOrigin) throw new ApiError("unauthenticated", "origin-mismatch");
+  if (!csrfToken || !auth.session.csrf_hash || !safeEqual(sha256(csrfToken), auth.session.csrf_hash)) throw new ApiError("unauthenticated", "csrf-token-invalid");
+}
+
+// ---- device flow -----------------------------------------------------------------------------
+
+/** Successful poll/refresh responses are kept in memory only (never persisted) so a retried call replays them. */
+const tokenReplay = new Map<string, { at: number; body: unknown }>();
+const REPLAY_MS = 10 * MIN;
+
+function replayGet(key: string, now: number): unknown {
+  const r = tokenReplay.get(key);
+  if (!r) return undefined;
+  if (now - r.at > REPLAY_MS) {
+    tokenReplay.delete(key);
+    return undefined;
+  }
+  return r.body;
+}
+
+export async function deviceStart(ctx: Ctx, requestId: string): Promise<Record<string, unknown>> {
+  const d = await ctx.github.startDeviceFlow();
+  const poll = `shr_pt_${randomToken()}`;
+  const now = ctx.now();
+  const pollHash = sha256(poll);
+  tx(ctx.db, () => {
+    run(ctx.db, "INSERT INTO device_flows (poll_hash, device_code, interval, expires_at, created_at) VALUES (?,?,?,?,?)",
+      pollHash, d.device_code, d.interval, iso(addMs(now, d.expires_in * 1000)), iso(now));
+    appendAudit(ctx.db, { at: iso(now), actor: "public", op: "auth.device.start", object: `device:${pollHash.slice(0, 16)}`, new_state: "pending", request_id: requestId, reason: "device_code redacted" });
+  });
+  return { user_code: d.user_code, verification_uri: d.verification_uri, poll_token: poll, interval: d.interval, expires_in: d.expires_in };
+}
+
+export async function devicePoll(ctx: Ctx, pollToken: string, requestId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const pollHash = sha256(pollToken);
+  const replay = replayGet(`poll:${pollHash}`, ctx.now().getTime());
+  if (replay) return { status: 200, body: replay as Record<string, unknown> };
+  const flow = get<{ device_code: string; interval: number; expires_at: string; done: number }>(ctx.db, "SELECT * FROM device_flows WHERE poll_hash = ?", pollHash);
+  if (!flow) throw new ApiError("invalid-input", "unknown-poll-token");
+  if (flow.done) throw new ApiError("invalid-input", "poll-token-already-exchanged");
+  if (flow.expires_at <= iso(ctx.now())) return { status: 200, body: { status: "expired" } };
+  const r = await ctx.github.pollDeviceFlow(flow.device_code);
+  if (r.status === "pending") return { status: 200, body: { status: "pending", interval: flow.interval } };
+  if (r.status === "slow_down") {
+    run(ctx.db, "UPDATE device_flows SET interval = ? WHERE poll_hash = ?", r.interval, pollHash);
+    return { status: 200, body: { status: "pending", interval: r.interval } };
+  }
+  if (r.status === "denied" || r.status === "expired") {
+    run(ctx.db, "UPDATE device_flows SET done = 1 WHERE poll_hash = ?", pollHash);
+    return { status: 200, body: { status: r.status } };
+  }
+  const body = await signIn(ctx, r.token, "device", requestId, pollHash);
+  tokenReplay.set(`poll:${pollHash}`, { at: ctx.now().getTime(), body });
+  return { status: 200, body };
+}
+
+/** Exchange a GitHub user token for a project session. The GitHub token goes out of scope here (discarded). */
+export async function signIn(ctx: Ctx, githubToken: string, channel: Channel, requestId: string, pollHash?: string): Promise<Record<string, unknown>> {
+  const now = ctx.now();
+  const viewer = await ctx.github.fetchViewer(githubToken, new Date(now.getTime() - 365 * DAY), now);
+  const bar = entryBar(ctx, viewer, now);
+  return tx(ctx.db, () => {
+    if (pollHash) run(ctx.db, "UPDATE device_flows SET done = 1, device_code = '' WHERE poll_hash = ?", pollHash);
+    const { created } = upsertFromViewer(ctx, viewer);
+    const t = refreshTier(ctx, viewer.databaseId, bar.inputs);
+    const role: Role = channel === "browser" && isMaintainer(ctx, viewer.databaseId) ? "maintainer" : "contributor";
+    const tokens = createSession(ctx, viewer.databaseId, role, channel);
+    const actor = `u${viewer.databaseId}`;
+    if (created || t.prior !== t.tier) {
+      appendAudit(ctx.db, { at: iso(now), actor, op: "person.tier", object: actor, prior_state: created ? null : t.prior, new_state: t.tier, reason: "sign-in", request_id: requestId, data: { login: viewer.login, inputs: t.inputs } });
+    }
+    appendAudit(ctx.db, { at: iso(now), actor, op: "auth.session.create", object: tokens.session_id, new_state: role, reason: channel, request_id: requestId });
+    return { status: "ok", ...tokens, tier: t.tier, role, person: { id: viewer.databaseId, login: viewer.login } };
+  });
+}
+
+export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string): Record<string, unknown> {
+  const h = sha256(refreshToken);
+  const now = ctx.now();
+  const replay = replayGet(`refresh:${h}`, now.getTime());
+  if (replay) return replay as Record<string, unknown>;
+  return tx(ctx.db, () => {
+    const s = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE refresh_hash = ?", h);
+    if (!s) {
+      // Reuse of a rotated refresh token: revoke the whole session (token theft signal).
+      const stolen = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE prev_refresh_hash = ?", h);
+      if (stolen && !stolen.revoked_at) {
+        run(ctx.db, "UPDATE sessions SET revoked_at = ? WHERE id = ?", iso(now), stolen.id);
+        appendAudit(ctx.db, { at: iso(now), actor: "system:auth", op: "auth.session.revoke", object: stolen.id, prior_state: "active", new_state: "revoked", reason: "refresh-token-reuse", request_id: requestId });
+      }
+      throw new ApiError("unauthenticated", "refresh-token-invalid");
+    }
+    if (s.revoked_at || !s.refresh_expires || s.refresh_expires <= iso(now)) throw new ApiError("unauthenticated", "refresh-token-expired");
+    const access = `shr_at_${randomToken()}`;
+    const refresh = `shr_rt_${randomToken()}`;
+    const accessExp = iso(addMs(now, ACCESS_TTL));
+    run(ctx.db, "UPDATE sessions SET access_hash = ?, access_expires = ?, prev_refresh_hash = refresh_hash, refresh_hash = ? WHERE id = ?", sha256(access), accessExp, sha256(refresh), s.id);
+    appendAudit(ctx.db, { at: iso(now), actor: `u${s.person}`, op: "auth.session.refresh", object: s.id, new_state: "active", request_id: requestId });
+    const body = { access_token: access, refresh_token: refresh, access_expires_at: accessExp, refresh_expires_at: s.refresh_expires, session_id: s.id };
+    tokenReplay.set(`refresh:${h}`, { at: now.getTime(), body });
+    return body;
+  });
+}
+
+export function listSessions(ctx: Ctx, person: number): Record<string, unknown>[] {
+  return all<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE person = ? AND revoked_at IS NULL AND (refresh_expires > ? OR access_expires > ?) ORDER BY created_at", person, iso(ctx.now()), iso(ctx.now()))
+    .map((s) => ({ session_id: s.id, role: s.role, channel: s.channel, created_at: s.created_at, access_expires_at: s.access_expires, refresh_expires_at: s.refresh_expires }));
+}
+
+export function revokeSession(ctx: Ctx, person: number, sessionId: string, requestId: string): Record<string, unknown> {
+  return tx(ctx.db, () => {
+    const s = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE id = ? AND person = ?", sessionId, person);
+    if (!s) throw new ApiError("invalid-input", "not-found: session", undefined, 404);
+    if (!s.revoked_at) {
+      run(ctx.db, "UPDATE sessions SET revoked_at = ? WHERE id = ?", iso(ctx.now()), s.id);
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor: `u${person}`, op: "auth.session.revoke", object: s.id, prior_state: "active", new_state: "revoked", request_id: requestId });
+    }
+    return { session_id: s.id, state: "revoked" };
+  });
+}
+
+/** Recheck tier, at most once per identity per UTC day (REQ-211). Re-queries public GitHub data by login. */
+export async function recheckTier(ctx: Ctx, person: number, requestId: string): Promise<Record<string, unknown>> {
+  const p = personRow(ctx, person);
+  if (!p) throw new ApiError("unauthenticated");
+  const today = utcDay(ctx.now());
+  const key = `recheck:${person}:${today}`;
+  if (getMeta(ctx.db, key)) {
+    const tomorrow = new Date(`${today}T00:00:00.000Z`).getTime() + DAY;
+    throw new ApiError("rate-limited", "recheck-tier-1-per-day", Math.ceil((tomorrow - ctx.now().getTime()) / 1000));
+  }
+  const v = await ctx.github.fetchUser(p.login, new Date(ctx.now().getTime() - 365 * DAY), ctx.now());
+  if (v.databaseId !== person) throw new ApiError("invalid-input", "login-now-belongs-to-another-account");
+  const entryInputs = entryBar(ctx, v, ctx.now()).inputs;
+  return tx(ctx.db, () => {
+    setMeta(ctx.db, key, iso(ctx.now()));
+    const t = refreshTier(ctx, person, entryInputs);
+    if (t.prior !== t.tier) {
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor: `u${person}`, op: "person.tier", object: `u${person}`, prior_state: t.prior, new_state: t.tier, reason: "recheck-tier", request_id: requestId, data: { inputs: t.inputs } });
+    }
+    return { tier: t.tier, prior: t.prior, changed: t.prior !== t.tier, inputs: t.inputs };
+  });
+}
