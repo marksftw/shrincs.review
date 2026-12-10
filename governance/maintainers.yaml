@@ -1,0 +1,11 @@
+# Maintainer roster (REQ-206, C20). Changed only by PR with a reason, the granting maintainer and a date.
+# Criteria for new maintainers: governance/criteria.md (REQ-207).
+maintainers:
+  - id: 6456095
+    login: "Rob1Ham"
+    since: "2026-12-10"
+    reason: "Project owner; the sole initial maintainer (C20)."
+    granted_by: "owner (C20, initial roster)"
+    # The numeric ID is derived from the owner's GitHub no-reply commit address, not from the GitHub API.
+    # Confirm it with `gh api users/Rob1Ham --jq .id` and drop this flag.
+    unverified: true
