@@ -2,6 +2,8 @@
 // FIFOs are rejected, as is any path that is absolute, climbs with `..`, holds a backslash or control
 // character, repeats, or lands in the deployer's own `_deploy/` namespace. Size and file-count caps bound a
 // decompression bomb before it can exhaust Lambda memory.
+// Memory: peak is one compressed buffer (≤ maxCompressedBytes) plus one decompressed tar (≤ maxTotalBytes + 1 MiB).
+// Returned file bodies are subarray views into the tar, never copies; the caller drops the compressed bytes after.
 import { gunzipSync } from "node:zlib";
 
 export interface UntarLimits {
@@ -144,7 +146,7 @@ export function untarGz(tgz: Uint8Array, limits: UntarLimits = DEFAULT_LIMITS): 
     total += size;
     if (total > limits.maxTotalBytes) throw new UnpackError("archive expands past the size cap");
     if (files.length + 1 > limits.maxFiles) throw new UnpackError("too many files");
-    files.push({ path, body: data.slice() });
+    files.push({ path, body: data }); // a view into the tar buffer: no per-file copy
   }
   if (files.length === 0) throw new UnpackError("archive holds no files");
   return files;

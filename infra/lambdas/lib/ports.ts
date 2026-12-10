@@ -82,6 +82,12 @@ export interface InstanceInfo {
 export interface RunInstancesInput {
   launchTemplate: { id?: string; name?: string; version?: string };
   subnetId?: string;
+  /**
+   * Primary network interface (device 0), for launch templates that define `network_interfaces`: EC2 rejects a
+   * top-level SubnetId then. The request replaces the template's interface, so its security groups are given
+   * here; no public IP, deleted on termination. Mutually exclusive with `subnetId` (additive, ADR 5037).
+   */
+  networkInterface?: { subnetId: string; securityGroupIds: string[] };
   instanceType?: string;
   market?: "spot" | "on-demand";
   tags: Record<string, string>;
@@ -145,6 +151,12 @@ export const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export interface ScannableTable extends Table {
   /** All items (follows LastEvaluatedKey up to `limit`, default 10 000). Eventually consistent. */
   scan(table: string, opts?: { limit?: number }): Promise<Item[]>;
+}
+
+/** ObjectStore with HeadObject, so callers can refuse large objects before buffering them. */
+export interface HeadableObjectStore extends ObjectStore {
+  /** Object size in bytes, or undefined when the key does not exist. */
+  head(bucket: string, key: string): Promise<{ size: number } | undefined>;
 }
 
 /** ObjectStore that can upload a stream of unknown length (S3 multipart upload). */

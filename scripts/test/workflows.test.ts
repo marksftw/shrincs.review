@@ -170,8 +170,10 @@ describe("workflow files", () => {
   it("site.yml: read-only build, separate publish job that runs no repo code (T-25)", () => {
     const wf = parsed.get("site.yml")!;
     const on = wf.on as Record<string, { branches?: string[] }>;
-    expect(Object.keys(on)).toEqual(["push"]);
+    expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(on.push!.branches).toEqual(["main"]);
+    // Manual dispatch can target any branch, so both jobs refuse non-main refs.
+    for (const id of ["build", "site-publish"]) expect(wf.jobs![id]!.if, id).toBe("github.ref == 'refs/heads/main'");
     const build = wf.jobs!.build!;
     expect(build.permissions).toEqual({ contents: "read" });
     const pub = wf.jobs!["site-publish"]!;
@@ -189,6 +191,9 @@ describe("workflow files", () => {
     const script = steps.map((s) => s.run ?? "").join("\n");
     for (const asset of ["site.tgz", "site.tgz.sigstore.json", "site-current.json", "site-current"]) expect(script).toContain(asset);
     for (const field of ['"sha"', '"run_id"', '"digest"']) expect(script).toContain(field);
+    // Same commit with a new digest republishes; behind/diverged never does.
+    expect(script).toContain('if [ "$prev" = "$GITHUB_SHA" ]');
+    expect(script).toContain('if [ "$status" != "ahead" ]');
   });
 });
 
@@ -246,11 +251,12 @@ describe("GitHub App manifests (03 §2.3 D)", () => {
     expect(m.callback_urls).toEqual(["https://SITE_HOST/auth/github/callback"]);
   });
 
-  it("App 1 bot: exactly the permission table and event list, webhook on, no user authorization", () => {
+  it("App 1 bot: exactly the permission table and event list, webhook placeholder, no user authorization", () => {
     const m = manifest("shrincs-review-bot");
     expect(m.default_permissions).toEqual(BOT_PERMISSIONS);
     expect([...m.default_events].sort()).toEqual([...BOT_EVENTS].sort());
-    expect(m.hook_attributes).toEqual({ url: "WEBHOOK_URL_FROM_TOFU_OUTPUT", active: true });
+    // Shipped inactive with a placeholder: the function URL exists only after the first apply (runbook step 5.4).
+    expect(m.hook_attributes).toEqual({ url: "https://example.invalid/", active: false });
     expect(m.callback_urls ?? []).toEqual([]);
     expect(m.public).toBe(false);
   });

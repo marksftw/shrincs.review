@@ -147,7 +147,7 @@ export interface GhRelease {
   tag_name: string;
   draft: boolean;
   prerelease: boolean;
-  assets: { id: number; name: string; size: number; content_type: string }[];
+  assets: { id: number; name: string; size: number; content_type: string; uploader?: { login: string } | null }[];
 }
 
 export interface GhHookDelivery {

@@ -28,6 +28,7 @@ export const REQUIRED_ENV = [
   "STAGING_BUCKET",
   "LAUNCH_TEMPLATES", // JSON {job_type: launch-template-id}
   "RUNNER_SUBNETS", // comma-separated
+  "RUNNER_SECURITY_GROUP_IDS", // comma-separated; the runner SG (NetworkInterfaces replaces the template's)
   "MAX_RUNNING_VMS",
   "MAX_JOB_HOURS_PER_DAY",
   "PUSH_DEBOUNCE_SECONDS",
@@ -47,6 +48,7 @@ export function configFromEnv(env: Record<string, string | undefined>): Dispatch
     stagingBucket: env.STAGING_BUCKET!,
     launchTemplates: templates,
     subnets: env.RUNNER_SUBNETS!.split(",").map((s) => s.trim()).filter(Boolean),
+    securityGroupIds: env.RUNNER_SECURITY_GROUP_IDS!.split(",").map((s) => s.trim()).filter(Boolean),
     maxRunningVms: int("MAX_RUNNING_VMS", 0),
     maxJobHoursPerDay: int("MAX_JOB_HOURS_PER_DAY", 0),
     debounceSeconds: int("PUSH_DEBOUNCE_SECONDS", 0),
@@ -101,7 +103,8 @@ export function makeDispatcherHandler(env: Record<string, string | undefined>, p
         runInstances: async (r) => {
           const tags = Object.fromEntries((r.TagSpecifications[0]?.Tags ?? []).map((t) => [t.Key, t.Value]));
           const id = await ports.compute.runInstance({
-            launchTemplate: { id: r.LaunchTemplate.LaunchTemplateId, version: r.LaunchTemplate.Version }, subnetId: r.SubnetId,
+            launchTemplate: { id: r.LaunchTemplate.LaunchTemplateId, version: r.LaunchTemplate.Version },
+            networkInterface: { subnetId: r.NetworkInterfaces[0].SubnetId, securityGroupIds: r.NetworkInterfaces[0].Groups },
             market: r.InstanceMarketOptions ? "spot" : "on-demand", tags, clientToken: r.ClientToken,
           });
           return { InstanceId: id };

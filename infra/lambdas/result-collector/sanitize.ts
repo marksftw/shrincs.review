@@ -12,7 +12,12 @@ const C1_STRING = /[\u0090\u0098\u009d\u009e\u009f][^\x07\x1b\u009c\n]*(?:\x07|\
 const CSI = /(?:\x1b\[|\u009b)[0-?]*[ -/]*[@-~]?/g;
 const ESC_OTHER = /\x1b[ -/]*[0-~]?/g;
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\u009f]/g;
-const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// Every Unicode format character (category Cf: BiDi controls, zero-width space/joiners, word joiner and invisible
+// operators U+2060\u20132064, soft hyphen, Mongolian vowel separator, BOM/ZWNBSP, the tag block U+E0000\u2013E007F, ...)
+// plus the line/paragraph separators U+2028/2029. None is needed in a plain-text build log; all can hide or
+// reorder text (Trojan-source / prompt-smuggling, R1). Kept: nothing from Cf (ZWJ emoji sequences degrade to
+// separate glyphs, which is acceptable for a log).
+const FORMAT = /[\p{Cf}\u2028\u2029]/gu;
 
 export function sanitizeText(input: string): string {
   return input
@@ -22,7 +27,7 @@ export function sanitizeText(input: string): string {
     .replace(CSI, "")
     .replace(ESC_OTHER, "")
     .replace(CONTROLS, "")
-    .replace(BIDI, "");
+    .replace(FORMAT, "");
 }
 
 /** Decode (invalid UTF-8 → U+FFFD), cap, sanitize. */

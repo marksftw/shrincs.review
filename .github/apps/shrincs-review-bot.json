@@ -4,8 +4,8 @@
   "url": "https://SITE_HOST/",
   "redirect_url": "http://127.0.0.1:8765/app-created",
   "hook_attributes": {
-    "url": "WEBHOOK_URL_FROM_TOFU_OUTPUT",
-    "active": true
+    "url": "https://example.invalid/",
+    "active": false
   },
   "public": false,
   "request_oauth_on_install": false,
