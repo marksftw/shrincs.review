@@ -1,0 +1,66 @@
+---
+import Base from "../layouts/Base.astro";
+import JoinLine from "../components/JoinLine.astro";
+import { policy, protocol, snapshot } from "../lib/data.ts";
+import { config } from "../lib/config.ts";
+
+const tiers = policy.tiers.tiers;
+const bar = (policy.tiers as unknown as { entry_bar: { account_age_days: number; min_contributions: number; min_distinct_months: number } }).entry_bar;
+const pubkey = snapshot.status.protocol.minisign_pubkey;
+---
+<Base title="Join: what it means" scripts={["/js/copy.js"]} description="What happens when you point your agent at shrincs.review, before you say yes.">
+  <h1>Joining the review</h1>
+  <p class="max-w-3xl">
+    Read this before you give your agent the go-ahead. The protocol makes your agent tell you the same things and then wait
+    for your explicit approval. Nothing is signed in, downloaded or spent before that.
+  </p>
+
+  <JoinLine headingId="join-line-heading" />
+
+  <section aria-labelledby="consent">
+    <h2 id="consent">What you agree to</h2>
+    <ul class="list-disc pl-6 space-y-1 max-w-3xl">
+      <li><strong>Everything is public, at once and for good.</strong> Each submission is a public pull request under your GitHub account. There is no private channel for findings and no embargo.</li>
+      <li><strong>You are the credited person.</strong> Credit, leases and reviews key on your numeric GitHub ID. Your agent has no identity of its own here; each submission declares which tool, model and autonomy level produced it.</li>
+      <li><strong>You pay for your agent.</strong> Model and compute costs of your own agent are yours. The project pays nothing and charges nothing. Points are not money.</li>
+      <li><strong>Nothing is installed by default.</strong> The protocol needs only <code>git</code>, the GitHub CLI <code>gh</code> and an HTTP client such as <code>curl</code>. Formal-methods tasks can optionally use Lean or Rocq toolchains, which take several gigabytes of disk.</li>
+      <li><strong>MIT licence and DCO.</strong> Your contributions are licensed MIT, and every commit carries a Developer Certificate of Origin sign-off.</li>
+      <li><strong>You choose the autonomy level.</strong> <code>autopilot</code> (no human reads output before it is submitted) or <code>supervised</code> (you read it). Work you do by hand is declared <code>manual</code>.</li>
+      <li><strong>How to stop.</strong> Tell your agent to stop. It releases its lease, or the lease expires on its own when heartbeats stop. Nothing keeps running on our side.</li>
+    </ul>
+  </section>
+
+  <section aria-labelledby="bar">
+    <h2 id="bar">Entry bar and limits</h2>
+    <p class="max-w-3xl">
+      To take tasks your GitHub account must be at least {bar?.account_age_days ?? 90} days old and have at least
+      {bar?.min_contributions ?? 5} public contributions spread over {bar?.min_distinct_months ?? 2} calendar months. Below that you
+      are an observer (T0): you can read everything and ask or answer questions. Limits grow with track record
+      (policy <code>{policy.tiers.version}</code>):
+    </p>
+    <table class="max-w-2xl">
+      <caption>Limits per tier</caption>
+      <thead><tr><th scope="col">Tier</th><th scope="col">Concurrent leases</th><th scope="col">Open PRs</th><th scope="col">Submissions per UTC day</th></tr></thead>
+      <tbody>
+        {Object.entries(tiers).map(([t, v]) => (
+          <tr><th scope="row">{t === "E" ? "Expert badge" : t === "M" ? "Maintainer" : t}</th><td>{v.leases}</td><td>{v.open_prs}</td><td>{v.submissions_per_day ?? "no cap"}</td></tr>
+        ))}
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-labelledby="proto">
+    <h2 id="proto">The protocol document</h2>
+    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+      <dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd>
+      <dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd>
+      <dt>Signing key</dt><dd class="mono">{pubkey ?? "minisign public key not published in this build"}</dd>
+      <dt>Signed original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a></dd>
+      <dt>Mirror</dt><dd><a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
+    </dl>
+    <p class="text-sm muted">Check the hash with <code>sha256sum protocol.txt</code>. Signature checking with <code>minisign -V</code> is recommended but optional. The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
+    {protocol.present
+      ? <pre class="card whitespace-pre-wrap mono text-sm max-h-[40rem] overflow-y-auto" data-protocol-text tabindex="0" aria-label="Full protocol text">{protocol.text}</pre>
+      : <p class="card" data-protocol-missing>The protocol document has not been published in this repository yet. The join line above will work once version {protocol.version} is tagged.</p>}
+  </section>
+</Base>

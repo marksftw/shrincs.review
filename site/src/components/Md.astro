@@ -1,0 +1,9 @@
+---
+// The ONLY place contributor-written text becomes HTML: through the checker's sanitised, non-MDX pipeline (REQ-579).
+import { renderMarkdown } from "@shrincs/checker";
+interface Props { text?: unknown; class?: string }
+const { text, class: cls = "" } = Astro.props;
+const src = typeof text === "string" ? text : text == null ? "" : String(text);
+const html = src.trim() ? renderMarkdown(src) : "";
+---
+{html && <div class={`prose-ugc ${cls}`} set:html={html} />}

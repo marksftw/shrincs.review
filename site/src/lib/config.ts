@@ -1,0 +1,53 @@
+// Build-time configuration (ADR 0001, ADR 0003). Everything here is resolved once per build.
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+
+/** Walk up from the working directory to the monorepo root (the directory holding policy/ and config/). */
+function findRepoRoot(start: string): string {
+  let dir = resolve(start);
+  for (;;) {
+    if (existsSync(join(dir, "config", "project.json")) && existsSync(join(dir, "policy", "quorum.yaml"))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return resolve(start, "..");
+    dir = up;
+  }
+}
+
+export const REPO_ROOT = findRepoRoot(process.cwd());
+
+function fromEnvPath(value: string | undefined, fallback: string): string {
+  if (!value) return fallback;
+  return isAbsolute(value) ? value : resolve(process.cwd(), value);
+}
+
+/** Root of the content repo checkout (records). Policy always comes from REPO_ROOT. */
+export const CONTENT_ROOT = fromEnvPath(process.env.CONTENT_ROOT, REPO_ROOT);
+/** Path to an ApiSnapshot JSON file; empty means "use the empty snapshot". */
+export const API_SNAPSHOT = process.env.API_SNAPSHOT ? fromEnvPath(process.env.API_SNAPSHOT, "") : "";
+
+interface ProjectJson {
+  contentRepo: string;
+  platformRepo: string;
+  siteOrigin: string;
+  artifactsOrigin: string;
+  apiBase: string;
+  protocolVersion: string;
+  sponsor: string;
+}
+
+const raw = JSON.parse(readFileSync(join(REPO_ROOT, "config", "project.json"), "utf8")) as ProjectJson;
+
+export const config: ProjectJson = {
+  ...raw,
+  contentRepo: process.env.CONTENT_REPO || raw.contentRepo,
+  platformRepo: process.env.PLATFORM_REPO || raw.platformRepo,
+  siteOrigin: (process.env.SITE_ORIGIN || raw.siteOrigin).replace(/\/+$/, ""),
+};
+
+const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+export const repoUrl = (repo = config.contentRepo) => `https://github.com/${repo}`;
+/** Link to a file on the content repo's default branch. */
+export const blobUrl = (path: string, ref = "main") => `${repoUrl()}/blob/${ref}/${enc(path)}`;
+export const historyUrl = (path: string) => `${repoUrl()}/commits/main/${enc(path)}`;
+export const githubUser = (login: string) => `https://github.com/${encodeURIComponent(login)}`;
+export const discussionSearchUrl = (id: string) => `${repoUrl()}/discussions?discussions_q=${encodeURIComponent(id)}`;
