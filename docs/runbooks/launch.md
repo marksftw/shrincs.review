@@ -13,7 +13,8 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 1. [ ] The first-test runbook is complete, and `bun run smoke -- --base https://staging.shrincs.review` passes.
 2. [ ] `bun run smoke -- phase-exit --phase 1 --base https://staging.shrincs.review` and `--phase 2` pass, and the manual evidence they list is saved under
    `infra/evidence/` in a PR: SSM works; the host role is denied `ec2:*`, `sqs:*` and `kms:*`; Litestream and the
-   snapshot restore test; the proxy blocks `github.com` from the orchestrator subnet.
+   snapshot restore test; the proxy denies `example.com` from the API host. (The orchestrator-subnet test belongs to
+   step 21, when the orchestrator is enabled.)
 3. [ ] **OWNER** The protocol document is signed and tagged: `minisign -S` on `protocol/protocol.txt` (v0.2.0),
    `git tag -s protocol-v0.2.0`, push the tag. Put the minisign public key in `README.md` and `config` by PR.
 4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
@@ -35,8 +36,12 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
     (the canonical origin). With `launch = true` the module adds `www` itself and redirects it to the apex.
 11. [ ] `tofu plan -var-file=launch.tfvars -out launch.plan`. Review the plan:
     - The ACM certificate is replaced create-before-destroy and covers apex, `www`, `staging` and `artifacts`.
-    - Records **added**: apex A/AAAA aliases, `www` alias, apex CAA (`0 issue "amazon.com"`, `0 issuewild ";"`,
+    - Records **added**: apex A/AAAA aliases, `www` CNAME to the distribution (UPSERT over the Squarespace CNAME), apex CAA (`0 issue "amazon.com"`, `0 issuewild ";"`,
       `0 iodef`), `_dmarc` TXT, null MX `0 .`.
+    - Before planning, list what is at the apex today:
+      `aws route53 list-resource-record-sets --hosted-zone-id Z05318173R0IA1CU2LA1P --query "ResourceRecordSets[?Name=='shrincs.review.']"`.
+      If an apex MX or CAA already exists, the create fails (only the apex A/AAAA and `www` use `allow_overwrite`).
+      Delete or import it first, by PR, and record it in the infra PR.
     - The apex TXT `v=spf1 -all` stays. Nothing else in the zone changes, and `dev` is not recreated.
     - The CloudFront aliases are updated, and the `www` → apex redirect function is attached.
 12. [ ] **OWNER** approves the plan in the infra PR. Then `tofu apply launch.plan`.
@@ -52,11 +57,17 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 12b. [ ] **OWNER** On the `shrincs-review-login` App, add `https://shrincs.review/auth/github/callback` to the
     callback URLs. Keep the staging callback until staging is retired.
 13. [ ] Verify against `1.1.1.1`, `8.8.8.8`, `9.9.9.9` and `169.254.169.253`:
-    `for r in 1.1.1.1 8.8.8.8 9.9.9.9; do dig +short shrincs.review @$r; dig +short CAA shrincs.review @$r; done`,
+    `for r in 1.1.1.1 8.8.8.8 9.9.9.9; do dig +short shrincs.review @$r; dig +short CAA shrincs.review @$r; done`
+    from the admin machine, and the same loop with `169.254.169.253` (the VPC resolver) from inside an SSM session on
+    the API host or the admin box,
     then `curl -sI https://shrincs.review/healthz` and `curl -sI https://www.shrincs.review/` (expect a 301 to the apex).
 14. [ ] Rebuild the site with `SITE_ORIGIN=https://shrincs.review`: set the repository variable `SITE_ORIGIN`
-    and re-run the `site` workflow on `main`, then check that the deployer has deployed it.
+    and publish a new build: run the `site` workflow (`workflow_dispatch` on `main`) or merge a new commit. Re-running
+    an old run reuses its old variables. The deployer accepts the same SHA when the digest changes. Check the
+    deployer log for `site-deployer.deployed`, and that pages carry `https://shrincs.review` canonical links.
 15. [ ] Rollback (only if needed): `infra/docs/runbooks/cutover.md` step 6 (three Squarespace records, never `dev`).
+    Then undo 12a (set `SITE_ORIGIN` and `API_BASE` back to the staging origin in `/etc/shrincs/api.env` over SSM and
+    restart `shrincs-api`) and 14 (set the `SITE_ORIGIN` variable back and republish).
 16. [ ] `bun run smoke -- --base https://shrincs.review`.
 
 ## C. Public flip (phase 5b)
@@ -65,7 +76,8 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 18. [ ] **OWNER** Make `$REPO` public (Settings → General → Danger zone). Then confirm that Secret Scanning, Push
     Protection and Private Vulnerability Reporting are on.
 19. [ ] Retire the pre-launch read paths: set `enable_prelaunch_brokers = false` (this deletes `broker-webhost` and
-    `broker-deployer`), plan, review and apply. The deployer then reads the public release without a token.
+    `broker-deployer`), plan, review and apply. Schedule a short maintenance window: if the plan replaces the egress
+    proxy (its allow-list is in `user_data`), the API host loses GitHub and Secrets Manager access for a few minutes. The deployer then reads the public release without a token.
 20. [ ] Verify the join flow end to end from a clean machine: copy the join line from `https://shrincs.review/`, sign
     in with the device flow, lease a newcomer task, and release it.
 21. [ ] Turn on the orchestrator in dry-run mode only (`enable_orchestrator = true`, `ORCHESTRATOR_DRY_RUN=true`), and

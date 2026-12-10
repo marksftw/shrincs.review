@@ -15,6 +15,10 @@ Prerequisites:
    - `www.shrincs.review.` CNAME: `ext-sq.squarespace.com.`
 
    **Never** recreate `dev.shrincs.review.`
+
+   Then point the API host back at the staging origin: over SSM, set `SITE_ORIGIN` and `API_BASE` in
+   `/etc/shrincs/api.env` to the staging values and `systemctl restart shrincs-api`. Set the repository variable
+   `SITE_ORIGIN` back and republish the site (docs/runbooks/launch.md steps 12a and 14 in reverse).
 7. Once the cutover is stable, delete `dev.shrincs.review` and remove 80/443 from `launch-wizard-1`. Rule for every record: delete the DNS record **before** releasing or reassigning its IP. The weekly check compares the zone's A records with the account's EIPs.
 8. Owner, at Squarespace: turn on registrar lock and hardware 2FA, keep the registration, and cancel the website plan.
 9. DNSSEC (phase 6): enable Route 53 signing, wait, then add the DS at Squarespace. To remove it, take the DS out first and stop signing after.
