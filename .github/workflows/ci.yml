@@ -2,8 +2,10 @@
 # Every `uses:` is pinned to a reviewed full commit SHA (T-24). scripts/test/workflows.test.ts enforces the
 # pin table, the permission rules and the trigger list below.
 #
-# Hosted workflows are NOT required checks on fork PRs (OQ-09); the binding check is the App's `shrincs-gate`.
-# `ci-merge-group` is the fast merge_group aggregator that Ruleset M pins to "GitHub Actions".
+# Hosted workflows are NOT required checks (OQ-09); the one binding check is the App's `shrincs-gate`. A ruleset
+# required check applies to PRs as well as merge groups, and a fork PR whose run awaits approval would never
+# report it. `ci-merge-group` is the fast merge_group verification (03 §2.3 E); it is informational, not required
+# (ADR 5092). Job names are check names: renaming a job changes what infra/modules/github/README.md lists.
 #
 # Secret scanning: gitleaks is not run here because it needs either a third-party action outside the reviewed
 # pin list or an unpinned binary download. GitHub-native Secret Scanning + Push Protection cover this (03 §2.3 D).
@@ -25,8 +27,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The same steps as scripts/check-all.sh: lint, typecheck, validate, unit, build, e2e.
+  # The same steps as scripts/check-all.sh: lint, typecheck, validate, unit, build, e2e. Not on merge_group:
+  # queued batches get the fast `ci-merge-group` instead (03 §2.3 E), and `main` gets the full suite on push.
   check:
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

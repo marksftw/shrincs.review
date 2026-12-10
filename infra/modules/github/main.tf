@@ -56,7 +56,8 @@ resource "github_repository_ruleset" "main" {
     non_fast_forward = true
 
     pull_request {
-      required_approving_review_count   = 0 # approvals are counted by shrincs-gate; CODEOWNERS paths still need maintainers
+      allowed_merge_methods             = ["squash"] # REQ-541/751: one squash commit keeps the trailers
+      required_approving_review_count   = 0          # approvals are counted by shrincs-gate; CODEOWNERS paths still need maintainers
       require_code_owner_review         = true
       dismiss_stale_reviews_on_push     = true
       require_last_push_approval        = false
@@ -148,7 +149,7 @@ resource "github_repository_ruleset" "other_branches" {
 }
 
 # ---------------------------------------------------------------- Ruleset T1 (protocol-v*, site-current)
-# Split in two so the GitHub Actions integration can move only the rolling site-current pointer.
+# Two rulesets, matching 03 §2.3 D's two targets. Both have the maintainers team as the only bypass.
 
 resource "github_repository_ruleset" "tags" {
   name        = "T1-protected-tags-protocol"
@@ -191,16 +192,11 @@ resource "github_repository_ruleset" "site_current_tag" {
     }
   }
 
+  # Maintainers only. site-publish never moves this tag: it replaces the release assets, and site-current.json
+  # names the commit (ADR 5091). The release and its tag are created once, before this ruleset or by a maintainer.
   bypass_actors {
     actor_id    = data.github_team.maintainers.id
     actor_type  = "Team"
-    bypass_mode = "always"
-  }
-
-  # The site-publish workflow moves the rolling site-current pointer (03 §2.3 A).
-  bypass_actors {
-    actor_id    = var.github_actions_app_id
-    actor_type  = "Integration"
     bypass_mode = "always"
   }
 

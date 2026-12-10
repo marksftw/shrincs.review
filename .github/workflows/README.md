@@ -5,7 +5,7 @@ All hosted workflows use only the read-only `GITHUB_TOKEN`. There are no Actions
 
 | File | Trigger | Jobs |
 |---|---|---|
-| `ci.yml` | `pull_request`, `merge_group`, `push` to `main` and `build/**` | `check` (the full suite, as in `scripts/check-all.sh`), `ci-merge-group` (fast batch verification, `merge_group` only), `infra` (`tofu fmt -check`, `init -backend=false`, `validate` for `infra/bootstrap` and `infra/envs/prod`) |
+| `ci.yml` | `pull_request`, `merge_group`, `push` to `main` and `build/**` | `check` (the full suite, as in `scripts/check-all.sh`; not on `merge_group`), `ci-merge-group` (fast batch verification, `merge_group` only), `infra` (`tofu fmt -check`, `init -backend=false`, `validate` for `infra/bootstrap` and `infra/envs/prod`) |
 | `site.yml` | `push` to `main`; `workflow_dispatch` (both jobs refuse any ref but `main`) | `build` (read-only, uploads `site.tgz`), `site-publish` (runs no repo code; attests `site.tgz` and updates the rolling `site-current` release) |
 
 ## Rules
@@ -45,6 +45,13 @@ repository), and the optional `API_SNAPSHOT_URL`. They are variables, not secret
 - `site-current.json`: `{"sha": "<commit>", "run_id": <run>, "digest": "sha256:<hex of site.tgz>"}`.
 
 The `site-deployer` Lambda (`infra/lambdas/site-deployer/`) verifies the bundle before it syncs the site to S3.
+
+No `ci.yml` job is a required check; the only required check on `main` is the bot's `shrincs-gate` (ADR 5092,
+`infra/modules/github/README.md`).
+
+`site-publish` changes release assets only. It never moves the `site-current` git tag, which Ruleset
+`T1-protected-tags-site-current` protects with maintainers as the only bypass (ADR 5091). The first run creates the
+release. Once T1 is on, a maintainer creates it if it is ever missing (`docs/runbooks/creating-main.md`).
 
 `site-publish` updates the pointer only when the commit is ahead of the published one, or is the same commit with a
 different `site.tgz` (a manual rebuild, e.g. after `SITE_ORIGIN` changes at launch). Behind or diverged commits are

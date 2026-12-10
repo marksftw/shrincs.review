@@ -18,7 +18,8 @@
     "issues": "write",
     "discussions": "write",
     "actions": "read",
-    "members": "read"
+    "members": "read",
+    "merge_queues": "read"
   },
   "default_events": [
     "pull_request",

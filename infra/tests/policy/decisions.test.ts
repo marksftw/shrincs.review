@@ -400,12 +400,15 @@ describe("review fixes (boot order, least privilege)", () => {
     expect(b).toMatch(/Action = "s3:ListBucket", Resource = aws_s3_bucket\.audit\.arn, Condition = \{ StringLike = \{ "s3:prefix" = \["dedup\/\*"\] \} \}/);
     expect(block("modules/github-app-broker/main.tf", "aws_s3_bucket_lifecycle_configuration", "audit")).toMatch(/prefix = "dedup\/"\s*\}\s*expiration \{\s*days = var\.audit_retention_days/);
   });
-  it("tag ruleset T1 is split: protocol-v* maintainers only, site-current also the Actions integration", () => {
+  it("tag ruleset T1 is split: protocol-v* and site-current, maintainers only (ADR 5091)", () => {
     const g = code("modules/github/main.tf");
     const proto = block("modules/github/main.tf", "github_repository_ruleset", "tags");
     expect(proto).toMatch(/include = \["refs\/tags\/protocol-v\*"\]/);
     expect(proto).not.toMatch(/Integration/);
-    expect(block("modules/github/main.tf", "github_repository_ruleset", "site_current_tag")).toMatch(/refs\/tags\/site-current[\s\S]*actor_type\s+= "Integration"/);
+    const site = block("modules/github/main.tf", "github_repository_ruleset", "site_current_tag");
+    expect(site).toMatch(/include = \["refs\/tags\/site-current"\]/);
+    expect(site).not.toMatch(/actor_type\s+= "Integration"/);
+    expect(site.match(/bypass_actors \{/g)).toHaveLength(1);
     expect(g).not.toMatch(/"refs\/tags\/protocol-v\*", "refs\/tags\/site-current"/);
   });
   it("the API origin gets CloudFront-Viewer-Address; apex CAA and null MX may overwrite at launch", () => {

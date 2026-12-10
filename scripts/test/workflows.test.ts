@@ -158,7 +158,13 @@ describe("workflow files", () => {
     expect(push.branches).toEqual(expect.arrayContaining(["main", "build/**"]));
     const jobs = parsed.get("ci.yml")!.jobs!;
     expect(jobs["ci-merge-group"], "ci-merge-group job").toBeDefined();
-    expect(String(jobs["ci-merge-group"]!.if)).toContain("merge_group");
+    expect(jobs["ci-merge-group"]!.if).toBe("github.event_name == 'merge_group'");
+    // Queued batches get only the fast job; the full suite runs on PRs and on push to main (ADR 5092).
+    expect(jobs.check!.if).toBe("github.event_name != 'merge_group'");
+    expect(jobs.infra!.if, "infra runs on every event").toBeUndefined();
+    // The ruleset checklist names these jobs; keep the set stable.
+    expect(Object.keys(jobs).sort()).toEqual(["check", "ci-merge-group", "infra"]);
+    expect(on, "ci.yml has no manual trigger").not.toHaveProperty("workflow_dispatch");
     const check = (jobs.check?.steps ?? []).map((s) => s.run ?? "").join("\n");
     for (const step of ["bun install --frozen-lockfile --ignore-scripts", "bunx playwright install --with-deps chromium", "bun run lint", "bun run typecheck", "bun run validate", "bun run test", "bun run build", "bun run e2e"]) {
       expect(check, step).toContain(step);
@@ -194,6 +200,26 @@ describe("workflow files", () => {
     // Same commit with a new digest republishes; behind/diverged never does.
     expect(script).toContain('if [ "$prev" = "$GITHUB_SHA" ]');
     expect(script).toContain('if [ "$status" != "ahead" ]');
+    // Ruleset T1-protected-tags-site-current has maintainers as its only bypass (ADR 5091): the job changes release
+    // assets only and never writes a git ref, so it does not depend on a bypass for GITHUB_TOKEN.
+    expect(script).not.toMatch(/git\/refs|git push|gh api -X (PATCH|POST|DELETE)|--method (PATCH|POST|DELETE)/);
+    expect(script).toMatch(/gh release create site-current[\s\S]*\|\| \{[^}]*exit 1; \}/);
+  });
+
+  it("site-deployer expectations match what site.yml produces", async () => {
+    const h = await import("../../infra/lambdas/site-deployer/handler.ts");
+    const a = await import("../../infra/lambdas/site-deployer/attestation.ts");
+    const ingest = await import("../../infra/lambdas/webhook-ingest/main.ts");
+    const script = (parsed.get("site.yml")!.jobs!["site-publish"]!.steps ?? []).map((s) => s.run ?? "").join("\n");
+    for (const asset of [h.POINTER_ASSET, h.SITE_ASSET, h.BUNDLE_ASSET]) expect(script).toContain(asset);
+    expect(h.MAIN_REF).toBe("refs/heads/main");
+    expect(ingest.DEFAULT_SITE_WORKFLOW).toBe(".github/workflows/site.yml");
+    // Assets are uploaded with GITHUB_TOKEN (gh reads GH_TOKEN = github.token), so the uploader is the Actions bot.
+    expect(h.PUBLISH_UPLOADER).toBe("github-actions[bot]");
+    expect(raw.get("site.yml")).toMatch(/GH_TOKEN: \$\{\{ github\.token \}\}/);
+    // Every trigger site.yml has is one the attestation verifier accepts.
+    const on = Object.keys(parsed.get("site.yml")!.on as Record<string, unknown>);
+    for (const t of on) expect(a.ALLOWED_TRIGGERS, t).toContain(t);
   });
 });
 
@@ -215,10 +241,43 @@ interface Manifest {
 const manifest = (name: string) => JSON.parse(readFileSync(join(APPS_DIR, `${name}.json`), "utf8")) as Manifest;
 const FORBIDDEN = ["administration", "organization_administration", "workflows", "secrets", "environments", "organization_secrets", "actions_variables", "organization_self_hosted_runners"];
 
-/** 03 §2.3 D, App 1 table. */
-const BOT_PERMISSIONS = { metadata: "read", contents: "write", checks: "write", pull_requests: "write", issues: "write", discussions: "write", actions: "read", members: "read" };
+/**
+ * 03 §2.3 D, App 1 table, plus `merge_queues: read`: GitHub rejects a manifest that subscribes to `merge_group`
+ * without it ("Default events are not supported by permissions: merge_group"), and the bot needs the event
+ * (hygiene posts `shrincs-gate` on `merge_group.checks_requested`; merge-queue re-checks on `destroyed`). ADR 5090.
+ */
+const BOT_PERMISSIONS = { metadata: "read", contents: "write", checks: "write", pull_requests: "write", issues: "write", discussions: "write", actions: "read", members: "read", merge_queues: "read" };
 /** 03 §2.3 D event list, minus installation/installation_repositories, which GitHub delivers to every App with a webhook. */
 const BOT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment", "issues", "issue_comment", "discussion", "discussion_comment", "check_suite", "check_run", "workflow_run", "merge_group", "push"];
+/**
+ * Webhook event → the permissions, any one of which (at read or higher) lets an App subscribe to it, from
+ * GitHub's "Webhook events and payloads" availability notes (ADR 5090). The manifest key for the "Merge queues"
+ * permission is `merge_queues` (UNVERIFIED against the manifest docs; the registration screen confirms it).
+ * An event missing from this map fails the test: add its permission here before subscribing to it.
+ */
+const EVENT_PERMISSIONS: Record<string, string[]> = {
+  check_run: ["checks"],
+  check_suite: ["checks"],
+  discussion: ["discussions"],
+  discussion_comment: ["discussions"],
+  issue_comment: ["issues", "pull_requests"],
+  issues: ["issues"],
+  merge_group: ["merge_queues"],
+  pull_request: ["pull_requests"],
+  pull_request_review: ["pull_requests"],
+  pull_request_review_comment: ["pull_requests"],
+  push: ["contents"],
+  workflow_run: ["actions"],
+};
+
+/** Events a manifest subscribes to that none of its permissions cover. */
+function unsupportedEvents(m: Pick<Manifest, "default_permissions" | "default_events">): string[] {
+  return m.default_events.filter((e) => {
+    const need = EVENT_PERMISSIONS[e];
+    return !need || !need.some((p) => m.default_permissions[p] === "read" || m.default_permissions[p] === "write");
+  });
+}
+
 const ORCH_PERMISSIONS = { metadata: "read", contents: "write", pull_requests: "write", issues: "write", discussions: "write" };
 
 const noWebhook = (m: Manifest) => m.hook_attributes === undefined || m.hook_attributes.active === false;
@@ -259,6 +318,26 @@ describe("GitHub App manifests (03 §2.3 D)", () => {
     expect(m.hook_attributes).toEqual({ url: "https://example.invalid/", active: false });
     expect(m.callback_urls ?? []).toEqual([]);
     expect(m.public).toBe(false);
+  });
+
+  it("every default event is covered by a permission the App holds (GitHub rejects the manifest otherwise)", () => {
+    for (const n of names) expect(unsupportedEvents(manifest(n)), n).toEqual([]);
+    const bot = manifest("shrincs-review-bot");
+    expect(bot.default_events).toContain("merge_group");
+    expect(bot.default_permissions.merge_queues).toBe("read");
+  });
+
+  it("the event check rejects the manifest GitHub rejected (merge_group without merge_queues)", () => {
+    const bot = manifest("shrincs-review-bot");
+    const without = Object.fromEntries(Object.entries(bot.default_permissions).filter(([k]) => k !== "merge_queues"));
+    expect(unsupportedEvents({ default_permissions: without, default_events: bot.default_events })).toEqual(["merge_group"]);
+    expect(unsupportedEvents({ default_permissions: { metadata: "read" }, default_events: ["star"] })).toEqual(["star"]);
+    expect(unsupportedEvents({ default_permissions: { pull_requests: "read" }, default_events: ["issue_comment"] })).toEqual([]);
+  });
+
+  it("the README permission table lists merge queues for the bot", () => {
+    const row = readFileSync(join(APPS_DIR, "README.md"), "utf8").split("\n").find((l) => l.startsWith("| `shrincs-review-bot.json`")) ?? "";
+    expect(row).toMatch(/merge queues R/);
   });
 
   it("App 2 orchestrator: its permission list, no workflows, no webhook, no events", () => {

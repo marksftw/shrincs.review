@@ -59,3 +59,84 @@ describe("issue and discussion forms (REQ-721, §7.3)", () => {
     expect(form.body.map((b) => b.id)).toEqual(["question", "context", "related", "expertise", "agent"]);
   });
 });
+
+// ------------------------------------------------------------------ Ruleset M, merge queue, squash message (ADR 5092)
+
+describe("Ruleset M and the merge queue agree with the checklist and the workflows (ADR 5091, 5092)", () => {
+  const tf = readFileSync(join(ROOT, "infra", "modules", "github", "main.tf"), "utf8");
+  const vars = readFileSync(join(ROOT, "infra", "modules", "github", "variables.tf"), "utf8");
+  const readme = readFileSync(join(ROOT, "infra", "modules", "github", "README.md"), "utf8");
+  const ci = parse(readFileSync(join(GH, "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, { if?: string }> };
+  const block = (name: string) => {
+    const i = tf.indexOf(`resource "github_repository_ruleset" "${name}"`);
+    expect(i, name).toBeGreaterThanOrEqual(0);
+    const next = tf.indexOf("\nresource ", i + 1);
+    return tf.slice(i, next === -1 ? undefined : next);
+  };
+
+  it("M: default branch, no bypass, shrincs-gate from the bot only, squash merge queue", () => {
+    const m = block("main");
+    expect(m).toMatch(/include = \["~DEFAULT_BRANCH"\]/);
+    expect(m).not.toMatch(/bypass_actors/);
+    expect(m).toMatch(/allowed_merge_methods\s+= \["squash"\]/);
+    expect(m).toMatch(/require_code_owner_review\s+= true/);
+    expect(m).toMatch(/merge_method\s+= "SQUASH"/);
+    expect(m).toMatch(/grouping_strategy\s+= "ALLGREEN"/);
+    expect(m).toMatch(/min_entries_to_merge\s+= 1\b/);
+    const checks = [...m.matchAll(/required_check \{([^}]*)\}/g)].map((x) => x[1]!);
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatch(/context\s+= var\.required_check/);
+    expect(checks[0]).toMatch(/integration_id = var\.bot_app_id/);
+    expect(vars).toMatch(/variable "required_check"[\s\S]*?default\s+= "shrincs-gate"/);
+  });
+
+  it("no ruleset lets GitHub Actions bypass; the T1 site-current bypass is maintainers only", () => {
+    expect(tf).not.toMatch(/github_actions_app_id/);
+    expect(vars).not.toMatch(/github_actions_app_id/);
+    const site = block("site_current_tag");
+    expect(site.match(/bypass_actors \{/g)).toHaveLength(1);
+    expect(site).toMatch(/actor_id\s+= data\.github_team\.maintainers\.id/);
+  });
+
+  it("the checklist names the same settings, in order, and requires no ci.yml job", () => {
+    const steps = ["Repo → Settings → General", "Ruleset `M-main`", "Ruleset `B1-orchestrator-branches`", "Ruleset `B2-other-branches`", "Ruleset `T1-protected-tags-protocol`", "Ruleset `T1-protected-tags-site-current`"];
+    const at = steps.map((s) => readme.indexOf(`**${s}`));
+    for (const [i, s] of steps.entries()) expect(at[i], s).toBeGreaterThan(0);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(readme).toContain('"Pull request title and commit details"');
+    expect(readme).toContain("**`shrincs-gate`**");
+    expect(readme).toContain("**`shrincs-review-bot`**");
+    // Every ci.yml job is named in the checklist as not required, so a rename shows up here.
+    for (const job of Object.keys(ci.jobs)) expect(readme, job).toContain(`\`${job}\``);
+    expect(ci.jobs["ci-merge-group"]!.if).toContain("merge_group");
+    // Merge queue numbers in the checklist match the variable defaults.
+    for (const [k, v] of [["max_entries_to_build", 50], ["max_entries_to_merge", 50], ["min_entries_to_merge_wait_minutes", 15], ["check_response_timeout_minutes", 60]] as const) {
+      expect(vars).toMatch(new RegExp(`${k}\\s+= ${v}\\b`));
+    }
+    expect(readme).toMatch(/build concurrency \*\*50\*\*; minimum group size\s+\*\*1\*\*; maximum group size \*\*50\*\*; wait time to meet minimum group size \*\*15\*\* minutes/);
+    expect(readme).toMatch(/status check timeout \*\*60\*\* minutes/);
+  });
+});
+
+describe("squash commit on main keeps the REQ-541 trailers (ADR 1005, 5092)", () => {
+  const commit = ["t/TASK-000123/42/FND-000007: Sign flip in the verifier", "", "Body of the one commit.", "", "Agent: claude-code/claude-opus-5-5", "Task: TASK-000123", "Signed-off-by: A Contributor <a@example.org>"].join("\n");
+  const prBody = readFileSync(join(GH, "pull_request_template.md"), "utf8");
+
+  it("'Pull request title and commit details' (PR_TITLE + COMMIT_MESSAGES) keeps the trailer block last", async () => {
+    const { checkCommits, parseTrailers } = await import("../../checker/src/pr.ts");
+    // What the merge queue squash writes: "<PR title> (#n)", a blank line, then the commit message (UNVERIFIED shape).
+    const squash = `t/TASK-000123/42/FND-000007: Sign flip in the verifier (#58)\n\n${commit}\n`;
+    expect(checkCommits([{ message: squash }])).toEqual([]);
+    expect(parseTrailers(squash)?.get("task")).toEqual(["TASK-000123"]);
+    // The bullet-list variant GitHub uses for several commits also keeps the block last.
+    expect(checkCommits([{ message: `Title (#58)\n\n* ${commit}\n` }])).toEqual([]);
+    // hygiene's merge-group lookup reads the PR number from the " (#n)" suffix of the first line.
+    expect(/\(#(\d+)\)\s*$/.exec(squash.split("\n")[0]!)?.[1]).toBe("58");
+  });
+
+  it("'Pull request title and description' (PR_BODY) would lose the trailers, so the checklist forbids it", async () => {
+    const { checkCommits } = await import("../../checker/src/pr.ts");
+    const issues = checkCommits([{ message: `Title (#58)\n\n${prBody}` }]);
+    expect(issues.map((i) => i.rule)).toContain("pr.trailers");
+  });
+});
