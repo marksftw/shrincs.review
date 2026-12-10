@@ -23,7 +23,7 @@ export interface TaskApiPort {
   taskStats(): Promise<TaskStat[]>;
   queueStats(): Promise<QueueStats>;
   /** POST /api/v1/admin/leases/:id/reassign with the per-run credential. */
-  reassign(lease: string, reason: string, idempotencyKey: string): Promise<void>;
+  reassign(lease: string, reason: string, idempotencyKey: string, runId: string): Promise<void>;
   /** POST /internal/events `{type: "orchestrator.run", run}` (internal HMAC). */
   publishRunReport(report: RunReport): Promise<void>;
 }
@@ -217,7 +217,7 @@ export async function runPass(deps: OrchestratorDeps, event: unknown): Promise<P
     if (config.dryRun) { actions.push({ ...entry, status: "planned" }); if (a.kind === "pr") prUrls.push(`planned:${a.branch}`); continue; }
     try {
       if (a.kind === "label") await github.setLabel(a.target, a.op, a.label);
-      else if (a.kind === "reassign") await taskApi.reassign(a.lease, `orchestrator ${runId}: lease steward returns a ${leases.find((l) => l.id === a.lease)?.state ?? "dead"} slot to the queue`, `${runId}-${a.lease}`);
+      else if (a.kind === "reassign") await taskApi.reassign(a.lease, `orchestrator ${runId}: lease steward returns a ${leases.find((l) => l.id === a.lease)?.state ?? "dead"} slot to the queue`, `${runId}-${a.lease}`, runId);
       else prUrls.push(`#${await github.openPr(a)}`);
       actions.push({ ...entry, status: "done" });
     } catch {

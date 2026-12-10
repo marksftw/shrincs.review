@@ -1,83 +1,104 @@
-// Lambda entrypoint for `orchestrator` (Node 22, ESM). Wires the real ledger (DynamoDB) and model provider
-// (Bedrock Converse). The GitHub and Task API ports are not wired yet: the shared adapter library
-// (infra/lambdas/lib) provides them later. Until then a pass that gets past the kill switch, the trigger check and
-// admission fails with "not wired" before any model call.
-//
-// AWS SDK packages are loaded dynamically so this file typechecks before they are added to the workspace:
-//   @aws-sdk/client-bedrock-runtime 3.1188.0, @aws-sdk/client-dynamodb 3.1188.0 (exact pins).
+// Lambda entrypoint for `orchestrator` (Node 22, ESM). Wires the ledger (DynamoDB), the model provider (Bedrock
+// Converse), the GitHub client (broker-orchestrator TokenSource) and the Task API client from infra/lambdas/lib.
+// The Lambda sits in a VPC subnet without an internet route: every AWS SDK client and every fetch goes through the
+// egress proxy from HTTPS_PROXY (lib/proxy.ts), except hosts listed in NO_PROXY.
+import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
+import { DynamoDBClient, GetItemCommand, TransactWriteItemsCommand } from "@aws-sdk/client-dynamodb";
+import { LambdaClient } from "@aws-sdk/client-lambda";
+import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { LambdaInvoker } from "../lib/aws/lambda.ts";
+import { CachedSecretStore } from "../lib/aws/secrets.ts";
+import { BrokerTokenSource } from "../lib/broker-client.ts";
+import { makeLogger } from "../lib/env.ts";
+import { GitHubClient } from "../lib/github.ts";
+import type { FetchLike, FunctionInvoker, SecretStore } from "../lib/ports.ts";
+import { awsHost, proxiedFetch, proxyConfig, sdkRequestHandler, type ProxyConfig } from "../lib/proxy.ts";
+import { TaskApiClient } from "../lib/task-api.ts";
+import { GithubAdapter, TaskApiAdapter } from "./adapters.ts";
 import { loadConfig, REQUIRED_ENV as REQUIRED, type OrchestratorConfig } from "./config.ts";
 import { DynamoLedgerStore, type DynamoClient } from "./dynamo.ts";
-import { runPass, type GithubPort, type OrchestratorDeps, type TaskApiPort } from "./handler.ts";
-import { makeProviders, type ConverseClient, type ConverseInput, type ConverseOutput } from "./providers.ts";
+import { runPass, type OrchestratorDeps } from "./handler.ts";
+import { makeProviders, type ConverseClient, type ConverseOutput } from "./providers.ts";
 
 export const REQUIRED_ENV: string[] = [...REQUIRED];
+export const OPTIONAL_ENV = ["HTTPS_PROXY", "NO_PROXY", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"] as const;
 
-type SdkClient = { send(command: unknown): Promise<unknown> };
-type Ctor<A> = new (arg: A) => unknown;
+type Credentials = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
-const load = (name: string): Promise<Record<string, unknown>> => import(name) as Promise<Record<string, unknown>>;
-
-async function bedrockClient(region: string): Promise<ConverseClient> {
-  const sdk = await load("@aws-sdk/client-bedrock-runtime");
-  const Client = sdk.BedrockRuntimeClient as new (c: { region: string }) => SdkClient;
-  const Converse = sdk.ConverseCommand as Ctor<ConverseInput>;
-  const c = new Client({ region });
-  return { converse: async (input) => (await c.send(new Converse(input))) as ConverseOutput };
-}
-
-async function dynamoClient(region: string): Promise<DynamoClient> {
-  const sdk = await load("@aws-sdk/client-dynamodb");
-  const Client = sdk.DynamoDBClient as new (c: { region: string }) => SdkClient;
-  const Transact = sdk.TransactWriteItemsCommand as Ctor<unknown>;
-  const Get = sdk.GetItemCommand as Ctor<unknown>;
-  const c = new Client({ region });
+/** SDK clients for the orchestrator, each with the proxy-aware request handler for its endpoint. */
+export function awsClients(region: string, proxy: ProxyConfig | null, credentials?: Credentials) {
+  const opts = (prefix: string) => ({ region, requestHandler: sdkRequestHandler(proxy, awsHost(prefix, region)), ...(credentials ? { credentials } : {}) });
   return {
-    transactWriteItems: async (input) => c.send(new Transact(input)),
-    getItem: async (input) => (await c.send(new Get(input))) as Awaited<ReturnType<DynamoClient["getItem"]>>,
+    bedrock: new BedrockRuntimeClient(opts("bedrock-runtime")),
+    dynamodb: new DynamoDBClient(opts("dynamodb")),
+    lambda: new LambdaClient(opts("lambda")),
+    secrets: new SecretsManagerClient(opts("secretsmanager")),
   };
 }
 
-const notWired = (port: string) => () => Promise.reject(new Error(`orchestrator: ${port} port not wired (infra/lambdas/lib adapter pending)`));
+export function converseClient(c: BedrockRuntimeClient): ConverseClient {
+  return { converse: async (input) => (await c.send(new ConverseCommand(input))) as ConverseOutput };
+}
 
-const taskApiNotWired: TaskApiPort = {
-  orchestratorPaused: notWired("TaskApi.orchestratorPaused"),
-  reassignableLeases: notWired("TaskApi.reassignableLeases"),
-  intake: notWired("TaskApi.intake"),
-  taskStats: notWired("TaskApi.taskStats"),
-  queueStats: notWired("TaskApi.queueStats"),
-  reassign: notWired("TaskApi.reassign"),
-  publishRunReport: notWired("TaskApi.publishRunReport"),
-};
-
-const githubNotWired: GithubPort = {
-  orchestratorPrStats: notWired("Github.orchestratorPrStats"),
-  graphNodes: notWired("Github.graphNodes"),
-  areas: notWired("Github.areas"),
-  setLabel: notWired("Github.setLabel"),
-  openPr: notWired("Github.openPr"),
-};
-
-let cached: Promise<OrchestratorDeps> | undefined;
-
-async function build(config: OrchestratorConfig): Promise<OrchestratorDeps> {
-  const [ddb, bedrock] = await Promise.all([dynamoClient(config.region), config.providers.includes("bedrock") ? bedrockClient(config.region) : undefined]);
+export function dynamoClient(c: DynamoDBClient): DynamoClient {
   return {
+    transactWriteItems: async (input) => c.send(new TransactWriteItemsCommand(input)),
+    getItem: async (input) => (await c.send(new GetItemCommand(input))) as Awaited<ReturnType<DynamoClient["getItem"]>>,
+  };
+}
+
+export interface OrchestratorPorts {
+  converse: ConverseClient;
+  dynamo: DynamoClient;
+  secrets: SecretStore;
+  invoker: FunctionInvoker;
+  fetch: FetchLike;
+  env?: Record<string, string | undefined>;
+}
+
+/** Pure factory: tests pass fakes, the exported handler passes the real adapters. */
+export function makeOrchestrator(config: OrchestratorConfig, ports: OrchestratorPorts) {
+  const env = ports.env ?? {};
+  const tokens = new BrokerTokenSource(ports.invoker, config.brokerFunction);
+  const api = new TaskApiClient({ base: config.taskApiBase, secret: () => ports.secrets.getString(config.hmacSecretArn), fetch: ports.fetch });
+  const budget = Number(env.GITHUB_CALL_BUDGET ?? "") || 150;
+  const log = makeLogger({ fn: "orchestrator" });
+  const base: Omit<OrchestratorDeps, "taskApi" | "github"> = {
     config,
-    ledger: new DynamoLedgerStore(ddb, config.budgetTable),
-    providers: makeProviders(config.providers, config.bedrockModelId, { bedrock: bedrock ? () => bedrock : undefined }),
-    taskApi: taskApiNotWired,
-    github: githubNotWired,
-    log: (line) => console.log(JSON.stringify(line)),
+    ledger: new DynamoLedgerStore(ports.dynamo, config.budgetTable),
+    providers: makeProviders(config.providers, config.bedrockModelId, { bedrock: () => ports.converse }),
+    log: (line) => log.info("pass", line),
+  };
+  return async (event: unknown) => {
+    let gh: GitHubClient | undefined; // one client (and call budget) per invocation
+    const github = () => (gh ??= new GitHubClient({ tokens, repo: config.contentRepo, fetch: ports.fetch, budget, baseUrl: env.GITHUB_API_BASE || undefined }));
+    return runPass({
+      ...base,
+      taskApi: new TaskApiAdapter({ api, github, base: config.taskApiBase, fetch: ports.fetch }),
+      github: new GithubAdapter({ github, model: config.bedrockModelId }),
+    }, event);
   };
 }
+
+let h: ReturnType<typeof makeOrchestrator> | undefined;
 
 export async function handler(event: unknown): Promise<unknown> {
   const config = loadConfig(process.env);
   // Kill switch first: when disabled, nothing is constructed and nothing is called.
   if (!config.enabled) return { status: "disabled", reason: "ORCHESTRATOR_ENABLED is not true" };
-  cached ??= build(config);
-  const deps = await cached;
-  const result = await runPass({ ...deps, config }, event);
+  if (!h) {
+    const proxy = proxyConfig(process.env);
+    const c = awsClients(config.region, proxy);
+    h = makeOrchestrator(config, {
+      converse: converseClient(c.bedrock),
+      dynamo: dynamoClient(c.dynamodb),
+      secrets: new CachedSecretStore(c.secrets),
+      invoker: new LambdaInvoker(c.lambda),
+      fetch: proxiedFetch(proxy),
+      env: process.env,
+    });
+  }
+  const result = await h(event);
   // The run report already went to the Task API; the Lambda result carries only the summary.
   return result.status === "completed"
     ? { status: result.status, run: result.report.id, dry_run: result.report.dry_run, actions: result.report.actions.length, dropped: result.report.dropped.length, spend_usd: result.report.spend_usd }
