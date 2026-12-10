@@ -1,6 +1,7 @@
 // webhook-ingest core (03 §2.3 D "Webhook flow"; 01 §6.1 internal HMAC credential; REQ-741, REQ-762).
 // Pure, dependency-free logic. The Lambda handler (handler.ts) injects storage, queues and the HTTP forwarder.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { DELIVERY_ID_RE } from "../../../checker/src/internal-hmac.ts";
 
 export const MAX_BODY_BYTES = 1024 * 1024; // reject bodies over 1 MiB before any other work
 export const BOT_SENDERS = new Set(["shrincs-review-bot[bot]", "shrincs-review-orchestrator[bot]"]);
@@ -60,15 +61,8 @@ export function verifyGithubSignature(secret: string, body: string, header: stri
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
-/** Headers for `POST /internal/events` (ADR 0007): HMAC-SHA256 over `timestamp.delivery.body`. */
-export function signInternal(secret: string, timestamp: string, delivery: string, body: string): Record<string, string> {
-  const sig = createHmac("sha256", secret).update(`${timestamp}.${delivery}.${body}`, "utf8").digest("hex");
-  return {
-    "x-shrincs-timestamp": timestamp,
-    "x-shrincs-delivery": delivery,
-    "x-shrincs-signature-256": `sha256=${sig}`,
-  };
-}
+/** Headers for `POST /internal/events`: the shared implementation (ADR 0007). */
+export { signInternal } from "../../../checker/src/internal-hmac.ts";
 
 type Json = Record<string, any>; // GitHub payloads are untrusted, shape-checked field by field below
 
@@ -151,7 +145,7 @@ export async function ingest(req: IngestRequest, deps: IngestDeps): Promise<Inge
   }
   const eventName = req.headers["x-github-event"];
   const delivery = req.headers["x-github-delivery"];
-  if (!eventName || !delivery || !/^[A-Za-z0-9-]{1,100}$/.test(delivery)) return { status: 400, outcome: "bad-request" };
+  if (!eventName || !delivery || !DELIVERY_ID_RE.test(delivery)) return { status: 400, outcome: "bad-request" };
   let payload: Json;
   try {
     payload = JSON.parse(req.body) as Json;

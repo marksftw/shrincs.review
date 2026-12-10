@@ -67,7 +67,7 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
     apiBase: "https://shrincs.review/api/v1",
     protocolVersion: "0.1.0",
     contentRepo: "shrincs-review/shrincs.review",
-    jobQuotaPerDay: 10,
+    jobQuotaPerDay: 5, // 03 §2.3 B, Q-I4: 5 isolated-runner jobs per identity per UTC day (ADR 4005)
     maintainerFreshMinutes: 15,
     orchestratorRunMinutes: 60,
     minisignPubkey: null,

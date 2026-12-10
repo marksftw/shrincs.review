@@ -262,7 +262,7 @@ export function evaluateRound(findingId: string, claimed: Severity, round: numbe
     }
   }
   // ADR-1002: "including the badge holder if one participated and opposed acceptance" adds no extra condition here;
-  // the badge holder's refutation is simply counted in R. Ratios compare against the literal policy values.
+  // the badge holder's refutation is simply counted in R. Ratios are rounded to two decimals (ADR 0008), so 2/3 meets 0.67.
   if (t.R.length >= Q(claimed) && meetsRatio(t.R.length, t.total, sm.refute_ratio)) {
     return { state: "refuted", escalated: true, explanation: `step 4: supermajority ${t.R.length}/${t.total} refute` };
   }

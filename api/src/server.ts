@@ -22,7 +22,7 @@ const config = defaultConfig({
   apiBase: process.env.API_BASE ?? project.apiBase,
   protocolVersion: process.env.PROTOCOL_VERSION ?? project.protocolVersion,
   contentRepo: process.env.CONTENT_REPO ?? project.contentRepo,
-  jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 10),
+  jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 5),
   minisignPubkey: process.env.MINISIGN_PUBKEY ?? null,
 });
 

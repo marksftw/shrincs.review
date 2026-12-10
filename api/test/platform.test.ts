@@ -120,9 +120,14 @@ describe("internal HMAC routes", () => {
     expect(v2).toMatchObject({ valid: false, reason: "holder-mismatch" });
 
     const q1 = (await (await env.internal("/internal/quotas/consume", { job_id: "job-1", person: 420 })).json()) as any;
-    expect(q1).toMatchObject({ allowed: true, remaining: 9 });
+    expect(q1).toMatchObject({ allowed: true, remaining: 4 });
     const q1b = (await (await env.internal("/internal/quotas/consume", { job_id: "job-1", person: 420 })).json()) as any;
     expect(q1b).toMatchObject({ allowed: true, replayed: true });
+    // 5 jobs per identity per UTC day (03 §2.3 B / Q-I4, ADR 4005 as amended): jobs 2–5 pass, the 6th is refused.
+    for (const n of [2, 3, 4, 5]) {
+      expect(await (await env.internal("/internal/quotas/consume", { job_id: `job-1-${n}`, person: 420 })).json()).toMatchObject({ allowed: true, remaining: 5 - n });
+    }
+    expect(await (await env.internal("/internal/quotas/consume", { job_id: "job-1-6", person: 420 })).json()).toMatchObject({ allowed: false, reason: "quota-exhausted", remaining: 0 });
     const q2 = (await (await env.internal("/internal/quotas/consume", { job_id: "job-2", person: 77 })).json()) as any;
     expect(q2).toMatchObject({ allowed: false, reason: "below-entry-bar" });
 

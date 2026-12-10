@@ -1,5 +1,6 @@
 // Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations.
 import type { Tier } from "@shrincs/checker";
+import { verifyInternal } from "@shrincs/checker/internal-hmac";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { deleteControl, setControl } from "./controls.ts";
@@ -306,19 +307,15 @@ export interface HmacHeaders {
   signature: string | undefined;
 }
 
-/** Verify `X-Shrincs-Signature-256: sha256=<hex>` = HMAC-SHA256(key, timestamp + "." + delivery + "." + body) (ADR 4002). */
+/** Verify the internal HMAC headers with the shared implementation (`@shrincs/checker/internal-hmac`, ADR 0007/4002). */
 export function verifyHmac(ctx: Ctx, h: HmacHeaders, body: string, opts: { dedupe: boolean }): string {
-  if (!h.timestamp || !h.delivery || !h.signature) throw new ApiError("unauthenticated", "missing-signature-headers");
-  if (!/^\d{9,12}$/.test(h.timestamp) || !/^[A-Za-z0-9._:-]{1,128}$/.test(h.delivery)) throw new ApiError("unauthenticated", "malformed-signature-headers");
-  const expected = `sha256=${hmacHex(ctx.secrets.internalHmacKey, `${h.timestamp}.${h.delivery}.${body}`)}`;
-  if (!safeEqual(expected, h.signature)) throw new ApiError("unauthenticated", "bad-signature");
-  const skew = Math.abs(ctx.now().getTime() / 1000 - Number(h.timestamp));
-  if (skew > 300) throw new ApiError("unauthenticated", "outside-replay-window");
+  const r = verifyInternal(ctx.secrets.internalHmacKey, h, body, ctx.now());
+  if (!r.ok) throw new ApiError("unauthenticated", r.reason);
   if (opts.dedupe) {
-    const r = run(ctx.db, "INSERT OR IGNORE INTO deliveries (id, at) VALUES (?, ?)", h.delivery, iso(ctx.now()));
-    if (Number(r.changes) === 0) throw new ApiError("idempotency-conflict", "duplicate-delivery", undefined, 409);
+    const ins = run(ctx.db, "INSERT OR IGNORE INTO deliveries (id, at) VALUES (?, ?)", r.delivery, iso(ctx.now()));
+    if (Number(ins.changes) === 0) throw new ApiError("idempotency-conflict", "duplicate-delivery", undefined, 409);
   }
-  return h.delivery;
+  return r.delivery;
 }
 
 interface FindingPayload { id: string; title: string; claim: string; body?: string; finding_type: string; claimed_severity: string; evidence?: string; targets?: string[] }

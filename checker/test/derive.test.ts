@@ -103,6 +103,10 @@ describe("escalation and supermajority (steps 3–4)", () => {
     const rs = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "invalid"), reviewRec(F, 4, "invalid"), reviewRec(F, 5, "invalid"), reviewRec(F, 6, "invalid")];
     expect(deriveFinding(bundle(findingData(F), rs), ctx({}, { escalationClosed: () => true })).state).toBe("refuted");
   });
+  it("refutes at exactly two thirds: 4/6 rounds to 0.67 (ADR 0008, owner decision 2026-12-10)", () => {
+    const rs = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "invalid"), reviewRec(F, 4, "invalid"), reviewRec(F, 5, "invalid"), reviewRec(F, 6, "invalid"), reviewRec(F, 7, "valid")];
+    expect(deriveFinding(bundle(findingData(F), rs), ctx({}, { escalationClosed: () => true })).state).toBe("refuted");
+  });
   it("goes to maintainer-decision without supermajority, then a DEC- decides", () => {
     const rs = [...split, reviewRec(F, 5, "invalid"), reviewRec(F, 6, "valid")];
     const c = ctx({}, { escalationClosed: () => true });
