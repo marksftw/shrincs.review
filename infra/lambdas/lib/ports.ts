@@ -164,3 +164,13 @@ export interface StreamingObjectStore extends ObjectStore {
   /** Upload a stream; an error from the stream aborts the upload and rejects. Resolves the byte count. */
   putStream(bucket: string, key: string, body: ReadableStream<Uint8Array>, opts?: { contentType?: string; partBytes?: number }): Promise<number>;
 }
+
+/** Outbound mail as a complete RFC 5322 message (SES SendRawEmail). Used by mail-forwarder (ADR 5082). */
+export interface MailSender {
+  /**
+   * Send `raw` to exactly `destinations` (the envelope; To/Cc headers are not used for delivery) with envelope
+   * sender `source`. Resolves the provider message ID. Rejects with an error whose `name` is the SES error code
+   * (`MessageRejected`, `InvalidParameterValue`, `Throttling`, ...).
+   */
+  sendRaw(m: { source: string; destinations: string[]; raw: Buffer }): Promise<string>;
+}

@@ -68,7 +68,7 @@ describe("providers pinned exactly", () => {
   it("never uses ~> or open ranges in provider versions", () => {
     for (const f of tf) expect(f.code, f.path).not.toMatch(/~>/);
   });
-  for (const root of ["bootstrap/versions.tf", "envs/prod/versions.tf"]) {
+  for (const root of ["bootstrap/versions.tf", "envs/prod/versions.tf", "envs/mail/versions.tf"]) {
     it(`${root} pins every provider to = x.y.z`, () => {
       const f = tf.find((t) => t.path === root);
       expect(f).toBeDefined();

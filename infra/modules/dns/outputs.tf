@@ -9,6 +9,5 @@ output "managed_record_names" {
     [for r in aws_route53_record.www : "${r.name} CNAME"],
     [for r in aws_route53_record.caa : "${r.name} CAA"],
     [for r in aws_route53_record.dmarc : "${r.name} TXT"],
-    [for r in aws_route53_record.null_mx : "${r.name} MX"],
   )
 }

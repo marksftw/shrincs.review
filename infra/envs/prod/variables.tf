@@ -60,7 +60,7 @@ variable "artifacts_hostname" {
 }
 
 variable "launch" {
-  description = "false: no record at the apex or www is created or changed. true: apex + www (www -> apex redirect), apex CAA, DMARC and null MX."
+  description = "false: no record at the apex or www is created or changed. true: apex + www (www -> apex redirect), apex CAA and DMARC. The apex MX (SES inbound) is never managed here (ADR 5081)."
   type        = bool
   default     = false
 }
@@ -109,14 +109,21 @@ variable "github_admin_app_pem_file" {
 # ---------------------------------------------------------------- operator values
 
 variable "alert_email" {
-  description = "Owner-chosen alert address (03 §5.1 action 12). No default."
+  description = "Alert address for SNS alarms and the Budgets action (03 §5.1 action 12). Mail to the domain is received by SES and forwarded (ADR 5081, 5082)."
   type        = string
+  default     = "ops+alerts@shrincs.review"
 }
 
 variable "caa_iodef_email" {
   description = "CAA iodef address. null = alert_email."
   type        = string
-  default     = null
+  default     = "ops+caa@shrincs.review"
+}
+
+variable "dmarc_rua_email" {
+  description = "DMARC aggregate-report address (rua) in the launch-time _dmarc record. Empty = no rua tag (ADR 5081)."
+  type        = string
+  default     = "ops+dmarc@shrincs.review"
 }
 
 variable "ubuntu_ami_id" {
@@ -186,8 +193,23 @@ variable "orchestrator_providers" {
 }
 
 variable "budget_hard_ceiling_usd" {
-  type    = number
-  default = 1000 # UNVERIFIED: amount is an owner decision (03 §2.3 H)
+  description = "Runner hard ceiling (owner decision, session 3: $3,000/month, ADR 5080). At 100% of actual account spend a Budgets action denies ec2:RunInstances to the job dispatcher only; the website is never touched."
+  type        = number
+  default     = 3000
+  validation {
+    condition     = var.budget_hard_ceiling_usd > 0
+    error_message = "budget_hard_ceiling_usd must be positive."
+  }
+}
+
+variable "llm_monthly_cap_usd" {
+  description = "Combined LLM cap, USD/month (03 §2.3 C, Q-K6: $1,000). Feeds the Bedrock AWS Budget (alerts only) and the orchestrator's in-code monthly guard (ORCHESTRATOR_MONTHLY_CAP_USD, ADR 5040)."
+  type        = number
+  default     = 1000
+  validation {
+    condition     = var.llm_monthly_cap_usd > 0
+    error_message = "llm_monthly_cap_usd must be positive."
+  }
 }
 
 variable "lambda_dist_dir" {

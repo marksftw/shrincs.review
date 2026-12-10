@@ -7,7 +7,7 @@ bundled into each zip. Design notes: ADRs 5020–5025.
 
 | File | What |
 |---|---|
-| `ports.ts` | Port interfaces: `ObjectStore` (S3), `Queue` (SQS), `SecretStore`, `Signer` (KMS RS256), `FunctionInvoker` (+ `FunctionError`), `Compute` (EC2), `Table` (DynamoDB, structured `Condition`), `Cdn` (CloudFront), `TokenSource`, `Clock`, `FetchLike` |
+| `ports.ts` | Port interfaces: `ObjectStore` (S3), `Queue` (SQS), `SecretStore`, `Signer` (KMS RS256), `FunctionInvoker` (+ `FunctionError`), `Compute` (EC2), `Table` (DynamoDB, structured `Condition`), `Cdn` (CloudFront), `MailSender` (SES raw send), `TokenSource`, `Clock`, `FetchLike` |
 | `aws/s3.ts` `S3ObjectStore` | get / put / `putIfAbsent` (`If-None-Match: *`; 412/409 → `false`) / delete / list; `VersionedObjectStore`: `getVersioned` (body + ETag) / `putIfMatch` (`If-Match`; 412/409/404 → `false`); `StreamingObjectStore`: `putStream` (multipart for unknown length, ADR 5037) |
 | `aws/sqs.ts` `SqsQueue` | send / sendBatch (chunks of 10, failed indices) / receive / delete / deleteBatch |
 | `aws/secrets.ts` `CachedSecretStore` | `getString(arn)` with in-memory cache (TTL 5 min) and coalesced reads |
@@ -16,13 +16,14 @@ bundled into each zip. Design notes: ADRs 5020–5025.
 | `aws/ec2.ts` `Ec2Compute` | `runInstance` (launch template, tags on instance + volume, spot option, shutdown = terminate) / `terminate` / `describe` |
 | `aws/dynamodb.ts` `DynamoTable` | get (consistent) / put / update (`set`, `add`, `remove`) with conditions; `false`/`undefined` when the condition fails; `scan` (`ScannableTable`, ADR 5037) |
 | `aws/cloudfront.ts` `CloudFrontCdn` | `invalidate(distributionId, paths)` |
+| `aws/ses.ts` `SesMailSender` | `sendRaw({source, destinations, raw})`: SES v1 `SendRawEmail` (so IAM can pin `ses:FromAddress`; ADR 5082) |
 | `github.ts` `GitHubClient` | REST + GraphQL over fetch. Covers pulls, files, commits, reviews, contents (raw), tree, compare, check runs, labels, close, `enqueuePullRequest`, tarball/zipball, releases and assets, search count, plus App-level hook deliveries and installation tokens (JWT, broker only). Has retries, rate-limit waits and a per-invocation budget (`used`, `remaining`) |
 | `task-api.ts` `TaskApiClient` | `postEvent(ev, delivery?)`, `consumeQuota`, `verifyLease`, `leasesWithGrace`, `orchestratorCredential`, `publicGet`. Signed with `signInternalNow` |
 | `broker-client.ts` | `BrokerTokenSource(invoker, BROKER_FUNCTION_NAME)` (the caller's broker; no scope sent), `StaticTokenSource` |
 | `env.ts` | `readEnv(REQUIRED, OPTIONAL, env)` throws `EnvError` listing every missing or invalid name. `*_REPO` must be `owner/name` and `TASK_API_BASE` an https origin. Also `intEnv`, `DEFAULT_REPO` = `shrincsnet/shrincs.review`, and `makeLogger()` (JSON lines; redacts secret-named keys, GitHub tokens, JWTs, PEM, `sha256=` HMACs) |
 | `proxy.ts` | Egress proxy from `HTTPS_PROXY`/`NO_PROXY`. `proxiedFetch(cfg)` uses undici `fetch` with a `ProxyAgent`. `sdkRequestHandler(cfg, host)` returns a `NodeHttpHandler` with an `HttpsProxyAgent`; pass it as `requestHandler` to any SDK v3 client. `awsHost(prefix, region)` gives the host for NO_PROXY checks. Neither Node fetch nor the SDK reads `HTTPS_PROXY` by itself |
 | `tar.ts` | `extractTarGz(stream, dir, limits)`: GitHub tarball → dir. Regular files only; top directory stripped; no traversal; size and entry limits |
-| `fakes.ts` | Test only: `MemoryObjectStore`, `MemoryQueue`, `StaticSecrets`, `FakeKmsSigner` (real RSA key, `publicKey`), `FakeInvoker`, `FakeCompute`, `MemoryTable`, `FakeCdn`, `fakeFetch(...routes)` (records `requests`), `jsonResponse` |
+| `fakes.ts` | Test only: `MemoryObjectStore`, `MemoryQueue`, `StaticSecrets`, `FakeKmsSigner` (real RSA key, `publicKey`), `FakeInvoker`, `FakeCompute`, `MemoryTable`, `FakeCdn`, `FakeMailSender` (`sent`, `reject` codes), `fakeFetch(...routes)` (records `requests`), `jsonResponse` |
 
 ## Wiring a `main.ts`
 
@@ -73,6 +74,7 @@ Rules:
 | webhook-ingest | `webhook-ingest/main.ts` | Lambda function URL | `WEBHOOK_SECRET_ARN AUDIT_BUCKET JOB_QUEUE_URL ORCHESTRATOR_QUEUE_URL HYGIENE_FUNCTION_NAME MERGE_QUEUE_FUNCTION_NAME SITE_DEPLOYER_FUNCTION_NAME TASK_API_BASE INTERNAL_HMAC_SECRET_ARN CONTENT_REPO PLATFORM_REPO AWS_REGION` / `SITE_WORKFLOW_PATH BOT_SENDER_IDS DEDUP_LOCK_TTL_SECONDS` (dedup: ADR 5026) |
 | site-deployer | `site-deployer/main.ts` | anything (webhook-ingest's `NormalizedEvent`, a schedule, or `{}`); returns `DeployResult` | `SITE_BUCKET DISTRIBUTION_ID PLATFORM_REPO ATTESTATION_SIGNER_WORKFLOW BROKER_FUNCTION_NAME AWS_REGION` / `SITE_PREFIX RELEASE_TAG WORKFLOW_PATH ATTESTATION_REF MIN_SITE_SHA GITHUB_API_BASE GITHUB_CALL_BUDGET` |
 | hygiene | `hygiene/main.ts` | `NormalizedEvent` (async invoke) | `CONTENT_REPO TASK_API_BASE INTERNAL_HMAC_SECRET_ARN BROKER_FUNCTION_NAME AWS_REGION` / `DEFAULT_BRANCH GITHUB_API_BASE GITHUB_CALL_BUDGET DISCUSSION_QUEUE_URL` |
+| mail-forwarder | `mail-forwarder/main.ts` | SNS records carrying SES "Received" notifications (topic `shrincs-review-mail-inbound`; root `infra/envs/mail`) | `MAIL_BUCKET FORWARD_TO FORWARD_FROM AWS_REGION` / `MAIL_PREFIX MAX_RAW_BYTES` (ADR 5082) |
 
 Messages from webhook-ingest are the JSON `NormalizedEvent` (`webhook-ingest/core.ts`) on every route. That covers SQS
 bodies on `JOB_QUEUE_URL` and `ORCHESTRATOR_QUEUE_URL`, and the async-invoke payloads for hygiene, merge-queue and

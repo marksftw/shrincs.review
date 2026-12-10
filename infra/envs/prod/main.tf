@@ -204,6 +204,7 @@ module "orchestrator" {
   lambda_dist_dir          = var.lambda_dist_dir
   providers_enabled        = var.orchestrator_providers
   internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
+  monthly_cap_usd          = var.llm_monthly_cap_usd
 }
 
 module "dns" {
@@ -217,6 +218,7 @@ module "dns" {
   site_distribution_domain      = module.web_host.distribution_domain
   artifacts_distribution_domain = module.web_host.artifacts_distribution_domain
   caa_iodef_email               = var.caa_iodef_email == null ? var.alert_email : var.caa_iodef_email
+  dmarc_rua_email               = var.dmarc_rua_email
   health_check_hostname         = local.canonical
 }
 
@@ -237,6 +239,7 @@ module "observability" {
   sqs_queue_names             = flatten(module.runner_fleet[*].queue_names)
   health_check_ids            = module.dns.health_check_ids
   artifacts_distribution_id   = module.web_host.artifacts_distribution_id
+  llm_monthly_cap_usd         = var.llm_monthly_cap_usd
 }
 
 module "github" {

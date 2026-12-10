@@ -9,7 +9,7 @@ variable "apex_domain" {
 }
 
 variable "launch" {
-  description = "false: no record at the apex or www is created or changed. true: apex alias, www CNAME, apex CAA/DMARC/null MX."
+  description = "false: no record at the apex or www is created or changed. true: apex alias, www CNAME, apex CAA and _dmarc. Mail records (MX, DKIM, SPF) are never managed (ADR 5081)."
   type        = bool
   default     = false
 }
@@ -38,6 +38,12 @@ variable "artifacts_distribution_domain" {
 
 variable "caa_iodef_email" {
   description = "CAA iodef address (owner action 12). Empty = no iodef record."
+  type        = string
+  default     = ""
+}
+
+variable "dmarc_rua_email" {
+  description = "DMARC aggregate-report address (rua). Empty = no rua tag. An address in the apex domain needs no external-destination record."
   type        = string
   default     = ""
 }

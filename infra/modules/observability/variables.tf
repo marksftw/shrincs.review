@@ -72,7 +72,7 @@ variable "artifacts_bytes_downloaded_per_day" {
 }
 
 variable "llm_monthly_cap_usd" {
-  description = "Combined LLM cap is $1,000/month (Q-K6). AWS Budgets sees only the Bedrock share."
+  description = "Combined LLM cap, USD/month (Q-K6; root variable llm_monthly_cap_usd). AWS Budgets sees only the Bedrock share. Alerts only."
   type        = number
   default     = 1000
 }

@@ -673,6 +673,9 @@ resource "aws_lambda_permission" "reaper_events" {
 }
 
 # ---------------------------------------------------------------- Budgets action: deny RunInstances at the hard ceiling
+# The ONLY budget-driven action in the repo (ADR 5080). Its blast radius is the job dispatcher role: CI/runner work
+# stalls, while the website (CloudFront, S3 site bucket, API host, DNS, webhook path) is never touched. The deny
+# policy names only ec2:RunInstances; the action role may attach only that policy, and only to the dispatcher.
 
 resource "aws_iam_policy" "deny_run_instances" {
   name = "${var.name_prefix}-budget-deny-run-instances"
