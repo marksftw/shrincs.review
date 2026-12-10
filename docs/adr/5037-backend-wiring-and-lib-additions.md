@@ -26,7 +26,7 @@ list issues.
   `Shrincs/Runners`). No SDK client is needed, and the role's `cloudwatch:PutMetricData` grant is unused.
 - **Reconciler**: hook deliveries go through `broker-reconciler` actions `list-deliveries` (`since` = lookback,
   ≤ 5 pages) and `redeliver` (one ID per call, so each success is checkpointed). The lease-unverified re-sync
-  lists issues with a token from the optional `RESYNC_BROKER_FUNCTION_NAME`; if that is unset, the re-sync is
+  **Superseded by ADR 5061:** `RESYNC_BROKER_FUNCTION_NAME` was removed; the re-sync listing goes through `broker-reconciler` (`list-lease-unverified`). Original text:   lists issues with a token from the optional `RESYNC_BROKER_FUNCTION_NAME`; if that is unset, the re-sync is
   skipped and a warning is logged.
 - **merge-queue** reads the `platform` list from `policy/paths.yaml` at the base branch on each run. If that list
   is unreadable, every path counts as platform and nothing is enqueued.

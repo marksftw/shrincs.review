@@ -156,8 +156,9 @@ Open one infra PR with 3.1–3.3. **OWNER** reviews and merges it (CODEOWNERS on
 git fetch origin && git checkout <merged commit on main>
 git status --porcelain          # must be empty
 bun run package -- --litestream /dev/shm/litestream-v0.3.13-linux-arm64.tar.gz
-ls dist/lambda/                 # broker, dispatcher, hygiene, merge-queue, orchestrator, reaper, reconciler,
-                                # result-collector, site-deployer, sweeper, webhook-ingest (.zip) + manifest.json
+ls dist/lambda/                 # broker, dispatcher, edge-not-found, hygiene, mail-forwarder, merge-queue,
+                                # orchestrator, reaper, reconciler, result-collector, site-deployer, sweeper,
+                                # webhook-ingest (.zip) + manifest.json. The plan refuses if a needed zip is missing.
 jq '.functions // . | length' dist/lambda/manifest.json
 VERSION=$(jq -r .version dist/api-host/manifest.json)
 SHA=$(cut -d' ' -f1 dist/api-host/api-host-$VERSION.tar.gz.sha256)
@@ -273,9 +274,13 @@ tofu apply prod2.plan                                # after OWNER approval
 
 ### 5.3 API host comes up
 
-The host boots from stock Ubuntu 24.04 arm64. cloud-init waits for the egress proxy, installs the pinned packages
-through it, fetches `releases/api-host/<VERSION>.tar.gz`, checks its sha256 and runs `host/install.sh`. If no
-Litestream replica exists yet, `install.sh` creates a new database.
+The host boots from stock Ubuntu 24.04 arm64. cloud-init masks `ssh.socket`/`ssh.service`, then runs
+`/usr/local/sbin/shrincs-first-boot` (ADR 5070). It waits (up to 10 minutes) until the egress proxy actually
+**allows** every host the boot needs (apt mirror, Secrets Manager, SSM; a squid `403` or a refused connection counts
+as not ready), installs and verifies the pinned packages, fetches `releases/api-host/<VERSION>.tar.gz`, checks its
+sha256 and runs `host/install.sh`. `install.sh` starts Litestream and both timers before the API, so a slow first API
+start no longer leaves the timers off. If no Litestream replica exists yet, `install.sh` creates a new database.
+Progress: `journalctl -t shrincs-boot`.
 
 ```sh
 API=$(tofu output -raw api_host_instance_id)
@@ -286,12 +291,13 @@ aws ssm start-session --target "$API"
 #   exit
 ```
 
-If `cloud-init status` shows `error` (for example the proxy wasn't ready, or an apt pin was stale): fix the cause
-(step 3.3), then in the session run:
+If `cloud-init status` shows `error`, the first-boot script printed a `FAILED` summary naming the steps (for
+example a stale apt pin, step 3.3). Fix the cause, then re-run the whole first boot in the session; every step is
+safe to repeat:
 
 ```sh
-sudo apt-get update && sudo apt-get install -y "sqlite3=<pin>" "zstd=<pin>"
-sudo /usr/local/sbin/shrincs-install-release <VERSION> <SHA>
+sudo /usr/local/sbin/shrincs-first-boot <VERSION> <SHA>
+sudo /usr/local/sbin/shrincs-check-no-ssh            # OK: nothing listens on :22, ssh units masked
 ```
 
 ### 5.4 Keys first, then the webhook
@@ -359,7 +365,14 @@ bun run smoke -- phase-exit --phase 2 --base https://staging.shrincs.review --de
 Each command exits non-zero on any failure and prints a checklist of manual evidence. Capture that evidence into the
 infra PR (`infra/evidence/phase-1/`, `phase-2/`). It includes:
 - `dig +short staging.shrincs.review @1.1.1.1` (CloudFront) and the TLS certificate issuer (Amazon).
-- `aws ssm start-session` works on the API host and the proxy. There is no port 22.
+- `aws ssm start-session` works on the API host and the proxy. There is no port 22:
+  `sudo /usr/local/sbin/shrincs-check-no-ssh` passes on both hosts (`ss -ltn` shows nothing on `:22`).
+- `curl -sI https://staging.shrincs.review/nope-404` is `404` with `content-type: text/html` (the site's 404 page,
+  not S3 XML). `bun run smoke` checks it too.
+- Before `main` exists, hygiene, sweeper and merge-queue log `<function>.base-missing` warnings and return cleanly.
+  These are expected; there are no Lambda errors from them. They stop once `main` exists (`creating-main.md` step 11).
+- The reconciler logs `reconciler.done` every 15 minutes, with `redeliver_refused`, `redeliver_failed` and `errors`
+  counts, and both reconciler error alarms are `OK`.
 - The API host role is denied `ec2:*`, `sqs:*` and `kms:*`:
   `aws iam simulate-principal-policy --policy-source-arn <api host role> --action-names ec2:RunInstances sqs:SendMessage kms:Sign`.
 - Proxy, from the API host (`HTTPS_PROXY` from `/etc/shrincs/api.env`): `curl -x $HTTPS_PROXY -sI https://api.github.com`
