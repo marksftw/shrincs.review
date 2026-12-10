@@ -1,0 +1,15 @@
+---
+import type { GetStaticPaths } from "astro";
+import Base from "../../../layouts/Base.astro";
+import Leaderboard from "../../../components/Leaderboard.astro";
+import { TRACKS, WINDOWS, type TrackKey, type WindowKey } from "../../../lib/data.ts";
+
+export const getStaticPaths = (() =>
+  ["overall", ...Object.keys(TRACKS), "reviewers"].flatMap((board) => Object.keys(WINDOWS).map((window) => ({ params: { board, window } })))) satisfies GetStaticPaths;
+const board = Astro.params.board as TrackKey | "overall" | "reviewers";
+const window = Astro.params.window as WindowKey;
+---
+<Base title={`Leaderboard: ${board}, ${WINDOWS[window].label}`}>
+  <h1>Leaderboards</h1>
+  <Leaderboard board={board} window={window} />
+</Base>

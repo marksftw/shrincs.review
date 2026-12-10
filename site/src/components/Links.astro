@@ -1,0 +1,28 @@
+---
+// Typed outgoing links and backlinks, grouped by link type (01 §11.6 node page).
+import Ref from "./Ref.astro";
+import { backlinks, outgoing } from "../lib/data.ts";
+interface Props { id: string; headingLevel?: 2 | 3 }
+const { id, headingLevel = 2 } = Astro.props;
+const out = [...outgoing(id).entries()].sort(([a], [b]) => a.localeCompare(b));
+const back = [...backlinks(id).entries()].sort(([a], [b]) => a.localeCompare(b));
+const H = headingLevel === 2 ? "h2" : "h3";
+---
+<section aria-labelledby={`links-${id}`}>
+  <H id={`links-${id}`}>Typed links</H>
+  {out.length === 0 ? <p class="muted">No outgoing links.</p> : (
+    <dl class="space-y-1">
+      {out.map(([label, list]) => (
+        <div><dt>{label}</dt><dd class="ml-4">{list.map((l, i) => <>{i > 0 && ", "}<Ref id={l.other} withTitle />{l.note && <span class="muted"> ({l.note})</span>}</>)}</dd></div>
+      ))}
+    </dl>
+  )}
+  <H>Backlinks</H>
+  {back.length === 0 ? <p class="muted">Nothing links here yet.</p> : (
+    <dl class="space-y-1">
+      {back.map(([label, list]) => (
+        <div><dt>{label}</dt><dd class="ml-4">{list.map((l, i) => <>{i > 0 && ", "}<Ref id={l.other} withTitle /></>)}</dd></div>
+      ))}
+    </dl>
+  )}
+</section>

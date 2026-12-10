@@ -1,0 +1,52 @@
+---
+import Base from "../../layouts/Base.astro";
+import Person from "../../components/Person.astro";
+import Ref from "../../components/Ref.astro";
+import StateLabel from "../../components/StateLabel.astro";
+import { nodeIndex, personInfo, repo } from "../../lib/data.ts";
+import { config } from "../../lib/config.ts";
+
+const qs = [...nodeIndex.values()].filter((n) => n.type === "question" || n.id.startsWith("QST-")).sort((a, b) => b.id.localeCompare(a.id));
+const num = (v: unknown) => (typeof v === "number" ? v : null);
+const expertQueue = qs.filter((q) => q.data.answer_state === "unanswered" && (q.data.triage_state === "needs-expert" || q.data.triage_state === "triaged"));
+const leadsFor = (id: string) => repo.leads.filter((l) => (l.data.source_questions ?? []).includes(id));
+const discussions = `https://github.com/${config.contentRepo}/discussions/categories/questions`;
+---
+<Base title="Questions">
+  <h1>Questions</h1>
+  <p class="max-w-3xl">Anyone with a GitHub account can ask a question in the <a href={discussions}>questions category of our GitHub Discussions</a>;
+    no tier is needed. Useful questions are captured here as <code>QST-</code> graph nodes and can be promoted to leads, with credit to the asker.</p>
+  <p class="text-sm"><strong>{qs.length}</strong> captured question{qs.length === 1 ? "" : "s"}. Counts: <code>QST-</code> nodes merged into the repo (live, uncaptured questions stay on GitHub).</p>
+
+  <section aria-labelledby="eq-h">
+    <h2 id="eq-h">Expert queue</h2>
+    <p class="text-sm muted">Unanswered questions triaged as needing an expert. Counts: {expertQueue.length}.</p>
+    {expertQueue.length === 0 ? <p class="muted">The expert queue is empty.</p> : (
+      <ul class="list-disc pl-6">{expertQueue.map((q) => <li><a href={`/questions/${q.id}/`} class="mono">{q.id}</a> {q.title}</li>)}</ul>
+    )}
+  </section>
+
+  <section aria-labelledby="all-h">
+    <h2 id="all-h">All captured questions</h2>
+    {qs.length === 0 ? <p class="muted">No questions captured yet.</p> : (
+      <table>
+        <thead><tr><th scope="col">Question</th><th scope="col">Asked by</th><th scope="col">Answer</th><th scope="col">Triage</th><th scope="col">Leads</th></tr></thead>
+        <tbody>
+          {qs.map((q) => {
+            const answerer = num(q.data.answerer);
+            const asker = num(q.data.asker);
+            return (
+              <tr>
+                <td><a href={`/questions/${q.id}/`} class="mono">{q.id}</a> {q.title}{q.data.agent_written === true && <span class="text-sm muted"> (agent-written)</span>}</td>
+                <td>{asker !== null ? <Person id={asker} /> : "—"}</td>
+                <td><StateLabel state={String(q.data.answer_state ?? "unanswered")} prefix="Answer" />{answerer !== null && <> by <Person id={answerer} />{personInfo(answerer).badge && <span class="tag tag-good ml-1">expert answer</span>}</>}</td>
+                <td>{String(q.data.triage_state ?? "asked")}</td>
+                <td>{leadsFor(q.id).map((l, i) => <>{i > 0 && ", "}<Ref id={l.data.id} /></>)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    )}
+  </section>
+</Base>

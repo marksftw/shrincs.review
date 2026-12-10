@@ -1,37 +1,759 @@
 {
   "schema": "shrincs-api-snapshot/1",
-  "generated_at": "2026-12-10T00:00:00Z",
+  "generated_at": "2026-12-10T12:00:00Z",
   "status": {
-    "generated_at": "2026-12-10T00:00:00Z",
-    "components": [],
+    "generated_at": "2026-12-10T12:00:00Z",
+    "components": [
+      {
+        "name": "api",
+        "state": "ok"
+      },
+      {
+        "name": "dispatcher",
+        "state": "ok"
+      },
+      {
+        "name": "orchestrator",
+        "state": "degraded"
+      }
+    ],
     "mode": "normal",
-    "pauses": [],
+    "pauses": [
+      {
+        "scope": "kind:proof-recheck",
+        "reason": "Formal tracks are LATER (fixture).",
+        "since": "2026-12-09T00:00:00Z"
+      }
+    ],
     "protocol": {
-      "version": "unknown",
-      "sha256": "",
-      "minisign_pubkey": null,
-      "url": ""
+      "version": "0.1.0",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "minisign_pubkey": "RWfixtureFixtureFixtureFixtureFixtureFixtureFixture",
+      "url": "https://github.com/shrincs-review/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt"
     },
-    "limits": {},
+    "limits": {
+      "T1_leases": 2,
+      "T2_leases": 4,
+      "T3_leases": 6
+    },
     "budget": {
-      "github_api": {},
-      "llm_month_usd": 0,
+      "github_api": {
+        "core_remaining": 4200,
+        "core_limit": 5000
+      },
+      "llm_month_usd": 123.45,
       "llm_cap_usd": 1000,
-      "job_hours_today": 0,
+      "job_hours_today": 3.5,
       "job_hours_cap": 40
     },
     "repo": {
-      "size_mb": null,
-      "commits_per_day": null,
-      "open_prs": null
+      "size_mb": 12.5,
+      "commits_per_day": 40,
+      "open_prs": 7
     },
-    "incidents": []
+    "incidents": [
+      {
+        "at": "2026-12-09T15:00:00Z",
+        "summary": "Fixture incident: dispatcher restarted."
+      }
+    ],
+    "audit_root": [
+      {
+        "date": "2026-12-08",
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "date": "2026-12-09",
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
   },
-  "tasks": [],
-  "leases": [],
-  "audit": [],
-  "ledger": [],
-  "people": [],
-  "intake": [],
-  "orchestrator_runs": []
+  "tasks": [
+    {
+      "id": "TASK-000001",
+      "state": "open",
+      "slots": 3,
+      "active": 1,
+      "fulfilled": 0,
+      "holders": [
+        {
+          "id": 9000002,
+          "login": "bob-fixture",
+          "lease": "LSE-000001"
+        }
+      ]
+    },
+    {
+      "id": "TASK-000002",
+      "state": "open",
+      "slots": 1,
+      "active": 0,
+      "fulfilled": 0,
+      "holders": []
+    },
+    {
+      "id": "TASK-000003",
+      "state": "full",
+      "slots": 2,
+      "active": 2,
+      "fulfilled": 0,
+      "holders": [
+        {
+          "id": 9000003,
+          "login": "carol-fixture",
+          "lease": "LSE-000004"
+        },
+        {
+          "id": 9000007,
+          "login": "grace-fixture",
+          "lease": "LSE-000005"
+        }
+      ],
+      "flagged": true
+    }
+  ],
+  "leases": [
+    {
+      "id": "LSE-000001",
+      "task": "TASK-000001",
+      "slot": 1,
+      "holder": 9000002,
+      "holder_login": "bob-fixture",
+      "kind": "area-review",
+      "agent_declared": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "issued_at": "2026-12-10T08:30:00Z",
+      "last_heartbeat_at": "2026-12-10T11:30:00Z",
+      "expires_at": "2026-12-10T12:30:00Z",
+      "hard_deadline": "2026-12-10T20:30:00Z",
+      "extensions_used": 0,
+      "points_locked": null,
+      "state": "active",
+      "release_reason": null,
+      "reserved_ids": [],
+      "submissions": [],
+      "notes": [
+        {
+          "type": "progress",
+          "at": "2026-12-10T10:00:00Z",
+          "content": "Read the section <b>twice</b>."
+        }
+      ]
+    },
+    {
+      "id": "LSE-000002",
+      "task": "TASK-000002",
+      "slot": 1,
+      "holder": 9000003,
+      "holder_login": "carol-fixture",
+      "kind": "crosstest-vectors",
+      "agent_declared": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "issued_at": "2026-12-10T08:30:00Z",
+      "last_heartbeat_at": "2026-12-10T11:30:00Z",
+      "expires_at": "2026-12-10T12:30:00Z",
+      "hard_deadline": "2026-12-10T20:30:00Z",
+      "extensions_used": 0,
+      "points_locked": 1200,
+      "state": "released",
+      "release_reason": "blocked-knowledge",
+      "reserved_ids": [],
+      "submissions": [],
+      "notes": [
+        {
+          "type": "outcome",
+          "at": "2026-12-10T09:00:00Z",
+          "content": "Tried generating malformed lengths; the harness format was not settled."
+        }
+      ]
+    },
+    {
+      "id": "LSE-000003",
+      "task": "FND-000004",
+      "slot": 1,
+      "holder": 9000001,
+      "holder_login": "alice-fixture",
+      "kind": "finding-review",
+      "agent_declared": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "issued_at": "2026-12-10T08:30:00Z",
+      "last_heartbeat_at": "2026-12-10T11:30:00Z",
+      "expires_at": "2026-12-10T12:30:00Z",
+      "hard_deadline": "2026-12-10T20:30:00Z",
+      "extensions_used": 0,
+      "points_locked": null,
+      "state": "active",
+      "release_reason": null,
+      "reserved_ids": [],
+      "submissions": [],
+      "notes": []
+    }
+  ],
+  "audit": [
+    {
+      "seq": 1,
+      "at": "2026-12-10T08:00:00Z",
+      "actor": "api",
+      "op": "task.import",
+      "object": "TASK-000001",
+      "prior_state": null,
+      "new_state": "open",
+      "reason": null,
+      "request_id": "req-5feceb66ffc8",
+      "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "ad29190a6db42545e2b0fd363e64e742d72832804d1f200d645e35ac5f587b86"
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-10T08:10:00Z",
+      "actor": "u9000002",
+      "op": "task.import",
+      "object": "TASK-000002",
+      "prior_state": null,
+      "new_state": "open",
+      "reason": null,
+      "request_id": "req-6b86b273ff34",
+      "prev_hash": "ad29190a6db42545e2b0fd363e64e742d72832804d1f200d645e35ac5f587b86",
+      "hash": "98b1bae43e9533c101dad29d210449f2293810b0703c8b02e531f5e83a9cdbe8"
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-10T08:20:00Z",
+      "actor": "u9000003",
+      "op": "task.import",
+      "object": "TASK-000003",
+      "prior_state": null,
+      "new_state": "open",
+      "reason": null,
+      "request_id": "req-d4735e3a265e",
+      "prev_hash": "98b1bae43e9533c101dad29d210449f2293810b0703c8b02e531f5e83a9cdbe8",
+      "hash": "4011cd19d471d0afcb37d42344ddfdc4abb679ef5d7557deaa9361b3e876d610"
+    },
+    {
+      "seq": 4,
+      "at": "2026-12-10T08:30:00Z",
+      "actor": "api",
+      "op": "lease.issue",
+      "object": "LSE-000001",
+      "prior_state": null,
+      "new_state": "active",
+      "reason": null,
+      "request_id": "req-4e07408562be",
+      "prev_hash": "4011cd19d471d0afcb37d42344ddfdc4abb679ef5d7557deaa9361b3e876d610",
+      "hash": "10e25de7cf96cb84bc73a4f19ea7a6ca9fc55b0b95e8cdfa62621618f1bcf3cc"
+    },
+    {
+      "seq": 5,
+      "at": "2026-12-10T08:40:00Z",
+      "actor": "u9000005",
+      "op": "lease.heartbeat",
+      "object": "LSE-000001",
+      "prior_state": "active",
+      "new_state": "active",
+      "reason": null,
+      "request_id": "req-4b227777d4dd",
+      "prev_hash": "10e25de7cf96cb84bc73a4f19ea7a6ca9fc55b0b95e8cdfa62621618f1bcf3cc",
+      "hash": "bfc51ca77142d22cf4c9adaf07db81c523d545952e566162b7de532209f39629"
+    },
+    {
+      "seq": 6,
+      "at": "2026-12-10T08:50:00Z",
+      "actor": "u9000001",
+      "op": "lease.issue",
+      "object": "LSE-000002",
+      "prior_state": null,
+      "new_state": "active",
+      "reason": null,
+      "request_id": "req-ef2d127de37b",
+      "prev_hash": "bfc51ca77142d22cf4c9adaf07db81c523d545952e566162b7de532209f39629",
+      "hash": "3d65d493f1c9bec0fbb09c08121cf360b8baaa5b5b5c8b9b5bda32a4f4924553"
+    },
+    {
+      "seq": 7,
+      "at": "2026-12-10T09:00:00Z",
+      "actor": "api",
+      "op": "lease.release",
+      "object": "LSE-000002",
+      "prior_state": "active",
+      "new_state": "released",
+      "reason": "blocked-knowledge",
+      "request_id": "req-e7f6c011776e",
+      "prev_hash": "3d65d493f1c9bec0fbb09c08121cf360b8baaa5b5b5c8b9b5bda32a4f4924553",
+      "hash": "49d098c91d3df74e5228d364f212e77b99ce2a32ff0c2a52e336ba8704021db5"
+    },
+    {
+      "seq": 8,
+      "at": "2026-12-10T09:10:00Z",
+      "actor": "u9000003",
+      "op": "finding.intake",
+      "object": "FND-000090",
+      "prior_state": null,
+      "new_state": "intake",
+      "reason": null,
+      "request_id": "req-7902699be42c",
+      "prev_hash": "49d098c91d3df74e5228d364f212e77b99ce2a32ff0c2a52e336ba8704021db5",
+      "hash": "a3ea10ce053ae99a8b2cccf265029ea300acaf79565184429e8abad752eb6396"
+    },
+    {
+      "seq": 9,
+      "at": "2026-12-10T09:20:00Z",
+      "actor": "u9000004",
+      "op": "finding.intake",
+      "object": "FND-000091",
+      "prior_state": null,
+      "new_state": "intake",
+      "reason": null,
+      "request_id": "req-2c624232cdd2",
+      "prev_hash": "a3ea10ce053ae99a8b2cccf265029ea300acaf79565184429e8abad752eb6396",
+      "hash": "a7bc433d1ff553ee43252e113551d7364568b948b5ef57acdea7a7680f828413"
+    },
+    {
+      "seq": 10,
+      "at": "2026-12-10T09:30:00Z",
+      "actor": "api",
+      "op": "finding.state",
+      "object": "FND-000091",
+      "prior_state": "intake",
+      "new_state": "intake-rejected",
+      "reason": null,
+      "request_id": "req-19581e27de7c",
+      "prev_hash": "a7bc433d1ff553ee43252e113551d7364568b948b5ef57acdea7a7680f828413",
+      "hash": "9b8fc902e9ba01817188138efe5518d12812252e03782d201b81727c1e4524ca"
+    },
+    {
+      "seq": 11,
+      "at": "2026-12-10T09:40:00Z",
+      "actor": "u9000001",
+      "op": "lease.issue",
+      "object": "LSE-000003",
+      "prior_state": null,
+      "new_state": "active",
+      "reason": null,
+      "request_id": "req-4a44dc153642",
+      "prev_hash": "9b8fc902e9ba01817188138efe5518d12812252e03782d201b81727c1e4524ca",
+      "hash": "ca27a16a0e79cb00d15633d0b31f8b497786745004b0ae5f0d76ea39ba0d7cdf"
+    },
+    {
+      "seq": 12,
+      "at": "2026-12-10T09:50:00Z",
+      "actor": "u9000002",
+      "op": "task.state",
+      "object": "TASK-000003",
+      "prior_state": "open",
+      "new_state": "full",
+      "reason": null,
+      "request_id": "req-4fc82b26aecb",
+      "prev_hash": "ca27a16a0e79cb00d15633d0b31f8b497786745004b0ae5f0d76ea39ba0d7cdf",
+      "hash": "775fcf6b9027e3432095d6726b9e844df7f4c2288ee64ccffc8f50933a7cf8b0"
+    }
+  ],
+  "ledger": [
+    {
+      "seq": 1,
+      "person": 9000005,
+      "centipoints": 600,
+      "event": "finding-accepted",
+      "subject": "FND-000001",
+      "policy_version": "points-1",
+      "at": "2026-12-08T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 2,
+      "person": 9000007,
+      "centipoints": 400,
+      "event": "finding-accepted",
+      "subject": "FND-000001",
+      "policy_version": "points-1",
+      "at": "2026-12-08T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-b",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 3,
+      "person": 9000002,
+      "centipoints": 200,
+      "event": "review-matched",
+      "subject": "FND-000001",
+      "policy_version": "points-1",
+      "at": "2026-12-08T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 4,
+      "person": 9000003,
+      "centipoints": 200,
+      "event": "review-matched",
+      "subject": "FND-000001",
+      "policy_version": "points-1",
+      "at": "2026-12-08T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-b",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 5,
+      "person": 9000004,
+      "centipoints": 200,
+      "event": "review-matched",
+      "subject": "FND-000001",
+      "policy_version": "points-1",
+      "at": "2026-12-08T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 6,
+      "person": 9000005,
+      "centipoints": -300,
+      "event": "finding-refuted",
+      "subject": "FND-000002",
+      "policy_version": "points-1",
+      "at": "2026-12-05T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-b",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 7,
+      "person": 9000002,
+      "centipoints": 100,
+      "event": "refutation-correct",
+      "subject": "FND-000002",
+      "policy_version": "points-1",
+      "at": "2026-12-05T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 8,
+      "person": 9000003,
+      "centipoints": 100,
+      "event": "refutation-correct",
+      "subject": "FND-000002",
+      "policy_version": "points-1",
+      "at": "2026-12-05T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-b",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 9,
+      "person": 9000004,
+      "centipoints": 100,
+      "event": "refutation-correct",
+      "subject": "FND-000002",
+      "policy_version": "points-1",
+      "at": "2026-12-05T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 10,
+      "person": 9000003,
+      "centipoints": 50,
+      "event": "graph-accepted",
+      "subject": "CON-merkle-tree",
+      "policy_version": "points-1",
+      "at": "2026-11-20T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-b",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 11,
+      "person": 9000004,
+      "centipoints": 400,
+      "event": "answer-accepted",
+      "subject": "QST-000001",
+      "policy_version": "points-1",
+      "at": "2026-11-05T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-a",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    },
+    {
+      "seq": 12,
+      "person": 9000006,
+      "centipoints": 100,
+      "event": "question-promoted",
+      "subject": "QST-000001",
+      "policy_version": "points-1",
+      "at": "2026-11-02T12:00:00Z",
+      "agent": {
+        "tool": "fixture-agent-cli",
+        "model": "fixture-model-b",
+        "autonomy": "supervised",
+        "operator_reviewed": true,
+        "protocol_version": "0.1.0"
+      },
+      "reverses": null
+    }
+  ],
+  "people": [
+    {
+      "id": 9000001,
+      "login": "alice-fixture",
+      "tier": "T3",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 12
+      },
+      "badge": true,
+      "maintainer": true,
+      "employers": [],
+      "funders": [],
+      "probation": false
+    },
+    {
+      "id": 9000002,
+      "login": "bob-fixture",
+      "tier": "T2",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 12
+      },
+      "badge": false,
+      "maintainer": false,
+      "employers": [
+        "example-labs"
+      ],
+      "funders": [],
+      "probation": false
+    },
+    {
+      "id": 9000003,
+      "login": "carol-fixture",
+      "tier": "T2",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 12
+      },
+      "badge": false,
+      "maintainer": false,
+      "employers": [],
+      "funders": [],
+      "probation": false
+    },
+    {
+      "id": 9000004,
+      "login": "dave-fixture",
+      "tier": "T3",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 12
+      },
+      "badge": true,
+      "maintainer": false,
+      "employers": [],
+      "funders": [],
+      "probation": false
+    },
+    {
+      "id": 9000005,
+      "login": "erin-fixture",
+      "tier": "T1",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 2
+      },
+      "badge": false,
+      "maintainer": false,
+      "employers": [],
+      "funders": [],
+      "probation": false
+    },
+    {
+      "id": 9000006,
+      "login": "frank-fixture",
+      "tier": "T0",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 12
+      },
+      "badge": false,
+      "maintainer": false,
+      "employers": [],
+      "funders": [],
+      "probation": false
+    },
+    {
+      "id": 9000007,
+      "login": "grace-fixture",
+      "tier": "T2",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 12
+      },
+      "badge": false,
+      "maintainer": false,
+      "employers": [],
+      "funders": [],
+      "probation": false
+    }
+  ],
+  "intake": [
+    {
+      "id": "FND-000090",
+      "pr": 42,
+      "pr_url": "https://github.com/shrincs-review/shrincs.review/pull/42",
+      "title": "Intake fixture: unscreened critical claim",
+      "claim": "Fixture intake claim that has not been screened.",
+      "finding_type": "sec",
+      "claimed_severity": "critical",
+      "author": 9000005,
+      "author_login": "erin-fixture",
+      "received_at": "2026-12-10T09:20:00Z",
+      "state": "intake"
+    },
+    {
+      "id": "FND-000091",
+      "pr": 43,
+      "pr_url": "https://github.com/shrincs-review/shrincs.review/pull/43",
+      "title": "Intake fixture: rejected after checks",
+      "claim": "Fixture intake claim that failed a check.",
+      "finding_type": "docs",
+      "claimed_severity": "low",
+      "author": 9000003,
+      "author_login": "carol-fixture",
+      "received_at": "2026-12-10T09:30:00Z",
+      "state": "intake-rejected"
+    }
+  ],
+  "orchestrator_runs": [
+    {
+      "id": "ORUN-000001",
+      "at": "2026-12-10T10:00:00Z",
+      "inputs": {
+        "open_tasks": 3,
+        "expired_leases": 1
+      },
+      "actions": [
+        {
+          "type": "reassign-slot",
+          "object": "TASK-000002",
+          "inverse": "release-slot TASK-000002"
+        },
+        {
+          "type": "label",
+          "object": "FND-000090",
+          "inverse": "unlabel triage:needs-expert"
+        }
+      ],
+      "dropped": [
+        {
+          "type": "change-state",
+          "reason": "not-allowed-by-policy"
+        }
+      ],
+      "prs": [
+        "https://github.com/shrincs-review/shrincs.review/pull/50"
+      ],
+      "spend_usd": 1.25
+    },
+    {
+      "id": "ORUN-000002",
+      "at": "2026-12-10T11:00:00Z",
+      "inputs": {
+        "open_tasks": 3,
+        "expired_leases": 0
+      },
+      "actions": [],
+      "dropped": [],
+      "prs": [],
+      "spend_usd": 0.4
+    }
+  ]
 }

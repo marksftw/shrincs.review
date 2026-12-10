@@ -1,0 +1,214 @@
+---
+// One finding (01 §12 "Finding page"). Repo findings and intake items from open PRs share the same stable URL (REQ-1211).
+import type { GetStaticPaths } from "astro";
+import Base from "../../layouts/Base.astro";
+import Severity from "../../components/Severity.astro";
+import StateLabel from "../../components/StateLabel.astro";
+import Person from "../../components/Person.astro";
+import Agent from "../../components/Agent.astro";
+import Ref from "../../components/Ref.astro";
+import Md from "../../components/Md.astro";
+import Links from "../../components/Links.astro";
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import { NOINDEX_STATES, findings, graveyard, nodeIndex, personInfo, policy, reviewMatch, type FindingRow } from "../../lib/data.ts";
+import { blobUrl, discussionSearchUrl, historyUrl } from "../../lib/config.ts";
+
+export const getStaticPaths = (() => findings.map((f) => ({ params: { id: f.id }, props: { f } }))) satisfies GetStaticPaths;
+
+const { f } = Astro.props as { f: FindingRow };
+const noindex = NOINDEX_STATES.includes(f.state);
+const b = f.bundle;
+const fm = b?.finding.data;
+const o = f.outcome;
+const counted = new Map((o?.reviews ?? []).map((r) => [r.id, r]));
+const grave = graveyard.filter((g) => g.subject === f.id);
+const pins = (fm?.pins ?? []) as { pin: string; path: string; blob?: string; lines?: string; symbol?: string; permalink?: string }[];
+const targetPins = (fm?.targets ?? []).flatMap((t) => ((nodeIndex.get(t)?.data.pins ?? []) as typeof pins).map((p) => ({ ...p, via: t })));
+const shares = fm?.co_finder_shares;
+const isHttps = (u: string) => u.startsWith("https://");
+const duplicates = Object.entries(o?.duplicate ?? {});
+---
+<Base title={`${f.verified ? "" : "[UNVERIFIED CLAIM] "}${f.id}: ${f.title}`} noindex={noindex}>
+  <p class="text-sm"><a href="/findings/">Findings</a> / <span class="mono">{f.id}</span></p>
+  <h1><span class="mono">{f.id}</span>: {f.title}</h1>
+  <div class="flex flex-wrap gap-3 items-center mb-3" data-finding-labels>
+    <StateLabel state={f.state} />
+    <Severity claimed={f.claimed} verified={f.verified} />
+    <span class="tag tag-state">type: {f.finding_type}</span>
+  </div>
+
+  {f.source === "intake" && f.intake && (
+    <section class="ugc-block my-4" aria-labelledby="intake-note" data-intake>
+      <h2 id="intake-note" class="mt-0 text-base">Open pull request, not yet reviewed</h2>
+      <p class="m-0">This claim passed the submission gate and is public at once, but nobody has reviewed it. Received
+        <time datetime={f.intake.received_at}>{f.intake.received_at}</time> in <a href={f.intake.pr_url} rel="ugc nofollow noopener">pull request #{f.intake.pr}</a>.
+        This page is updated when the pull request is merged.</p>
+      <SnapshotNote />
+    </section>
+  )}
+
+  <section aria-labelledby="claim-h">
+    <h2 id="claim-h">Claim</h2>
+    <Md text={fm?.claim ?? f.intake?.claim} />
+    {fm?.summary && <><h3>Summary</h3><Md text={fm.summary} /></>}
+  </section>
+
+  <section aria-labelledby="credit-h">
+    <h2 id="credit-h">Credit</h2>
+    <p data-credit>
+      Found by {f.authors.map((a, i) => <>{i > 0 && (i === f.authors.length - 1 ? " and " : ", ")}<Person id={a} />{shares?.[String(a)] !== undefined && ` (${shares[String(a)]} share)`}</>)}
+      {fm ? <> using <Agent agent={fm.agent} /></> : <span class="muted"> (agent declaration is in the pull request)</span>}.
+      {fm?.lease && <> Lease <span class="mono">{fm.lease}</span>{fm.task && <>, task <Ref id={fm.task} /></>}.</>}
+    </p>
+    {fm && <p class="text-sm muted">Finder confidence: {fm.finder_confidence}. Created {fm.created}, updated {fm.updated}. Baseline {fm.baseline ?? "not stated"}.</p>}
+  </section>
+
+  {fm && (
+    <section aria-labelledby="targets-h">
+      <h2 id="targets-h">Targets and pinned references</h2>
+      <ul class="list-disc pl-6">{(fm.targets ?? []).map((t) => <li><Ref id={t} withTitle /></li>)}</ul>
+      {pins.length + targetPins.length > 0 && (
+        <table class="mt-2">
+          <caption>Pinned locations</caption>
+          <thead><tr><th scope="col">Pin</th><th scope="col">Path</th><th scope="col">Lines or symbol</th><th scope="col">Blob</th><th scope="col">Permalink</th></tr></thead>
+          <tbody>
+            {[...pins.map((p) => ({ ...p, via: "" })), ...targetPins].map((p) => (
+              <tr>
+                <td><Ref id={p.pin} />{p.via && <span class="text-sm muted"> via {p.via}</span>}</td>
+                <td class="mono">{p.path}</td>
+                <td class="mono">{p.symbol ?? p.lines ?? "—"}</td>
+                <td class="mono text-xs">{p.blob ?? "—"}</td>
+                <td>{p.permalink && isHttps(p.permalink) ? <a href={p.permalink} rel="ugc nofollow noopener">pinned source</a> : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )}
+
+  {fm && (
+    <section aria-labelledby="detail-h">
+      <h2 id="detail-h">Details from the finder</h2>
+      <h3>Severity argument</h3><Md text={fm.severity_argument ?? "Not given."} />
+      <h3>Assumptions</h3>
+      <ul class="list-disc pl-6">{(fm.assumptions ?? []).map((a) => <li><Md text={a} /></li>)}</ul>
+      <h3>Evidence</h3><Md text={fm.evidence} />
+      <h3>Prior art</h3><Md text={fm.prior_art} />
+      {fm.upstream_status && <p><strong>Upstream status (observed, never solicited):</strong> {fm.upstream_status}</p>}
+      <h3>Write-up</h3>
+      <Md text={b?.finding.body} />
+    </section>
+  )}
+
+  {o && (
+    <section aria-labelledby="quorum-h" data-quorum>
+      <h2 id="quorum-h">Quorum progress</h2>
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+        <dt>Review round</dt><dd>{o.review_round}</dd>
+        <dt>Supporting</dt><dd>{o.support} of {o.quorum_needed} needed <meter min="0" max={o.quorum_needed} value={Math.min(o.support, o.quorum_needed)} aria-label="Supporting reviews toward quorum"></meter></dd>
+        <dt>Refuting</dt><dd>{o.refute}</dd>
+        <dt>Duplicate votes</dt><dd>{duplicates.length ? duplicates.map(([id, n], i) => <>{i > 0 && ", "}{n} for <Ref id={id} /></>) : "0"}</dd>
+        <dt>Expert badge holder</dt><dd>{o.badge_needed ? (o.badge_met ? "required, met" : "required, not yet met") : "not required at this severity"}</dd>
+        <dt>Rule</dt><dd><code>{o.rule_version}</code> (<a href="/about/governance/">how outcomes are decided</a>)</dd>
+        <dt>Why this state</dt><dd>{o.explanation}</dd>
+        {o.rescope_proposed && <><dt>Rescope</dt><dd>At least half the support is for a narrower claim; a rescope is proposed.</dd></>}
+      </dl>
+    </section>
+  )}
+
+  {b && (
+    <section aria-labelledby="reviews-h">
+      <h2 id="reviews-h">Reviews ({b.reviews.length})</h2>
+      {b.reviews.length === 0 && <p class="muted">No reviews merged yet. Reviewers are assigned automatically; they cannot choose findings.</p>}
+      <ol class="list-none p-0 space-y-4">
+        {b.reviews.map((r) => {
+          const rv = r.data;
+          const c = counted.get(rv.id);
+          const reviewer = rv.authors?.[0];
+          const m = reviewMatch(f.id, rv.id);
+          return (
+            <li class="card" id={rv.id} data-review={rv.id}>
+              <h3 class="mt-0"><a href={`/node/${rv.id}/`} class="mono">{rv.id}</a>: verdict <strong>{rv.verdict}</strong>{rv.duplicate_of && <> of <Ref id={rv.duplicate_of} /></>}</h3>
+              <p class="m-0">
+                By {reviewer !== undefined ? <Person id={reviewer} /> : "unknown"} using <Agent agent={rv.agent} />{rv.lease && <>, lease <span class="mono">{rv.lease}</span></>}.
+                {reviewer !== undefined && personInfo(reviewer).badge && " Expert badge holder."}
+              </p>
+              <ul class="text-sm list-disc pl-6 my-2">
+                <li>Severity assessment: {rv.severity_assessment ? <>{rv.severity_assessment.level} (relies on the “{rv.severity_assessment.definition}” definition)</> : "none given"}</li>
+                <li>Reproduction: {rv.reproduction}{(rv.reproduction_logs ?? []).length > 0 && <> · logs: {(rv.reproduction_logs ?? []).map((u, i) => <>{i > 0 && ", "}{isHttps(u) ? <a href={u} rel="ugc nofollow noopener">log {i + 1}</a> : <span class="mono">{u}</span>}</>)}</>}</li>
+                <li>Reviewer confidence: {rv.reviewer_confidence}</li>
+                <li>Round {rv.review_round}{o && rv.review_round !== o.review_round && " (earlier round, not counted now)"}</li>
+                <li data-independence>Independence: {c ? (c.counted ? "counted toward quorum" : `not counted (${c.reason ?? "rule"})`) : "not evaluated"}{c?.human_badge && "; counts as the human expert review"}{rv.human_confirmed && "; confirmed in the browser by the reviewer"}</li>
+                <li>Matches final outcome: {m}</li>
+              </ul>
+              {rv.narrower_claim && <><p class="font-semibold m-0">Narrower claim</p><Md text={rv.narrower_claim} /></>}
+              <p class="font-semibold m-0">Reasoning</p>
+              <Md text={r.body} />
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  )}
+
+  {b && b.decisions.length > 0 && (
+    <section aria-labelledby="dec-h">
+      <h2 id="dec-h">Maintainer decisions</h2>
+      <ol class="list-none p-0 space-y-3">
+        {b.decisions.map((d) => (
+          <li class="card" id={d.data.id}>
+            <h3 class="mt-0"><a href={`/node/${d.data.id}/`} class="mono">{d.data.id}</a>: {d.data.kind}, outcome <strong>{d.data.outcome}</strong></h3>
+            <p class="m-0">By {(d.data.authors ?? []).map((a) => <Person id={a} />)}, {d.data.created}.{d.data.verified_severity && ` Verified severity set to ${d.data.verified_severity}.`}{d.data.review_round_new && ` New review round ${d.data.review_round_new}.`}</p>
+            <p class="font-semibold m-0 mt-2">Reason</p><Md text={d.data.reason} />
+            {d.data.dual_role_disclosure && <><p class="font-semibold m-0">Dual-role disclosure</p><Md text={d.data.dual_role_disclosure} /></>}
+            <Md text={d.body} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  )}
+
+  {b?.withdrawal && (
+    <section aria-labelledby="wd-h">
+      <h2 id="wd-h">Withdrawal</h2>
+      <p>Withdrawn by {(b.withdrawal.data.authors ?? []).map((a) => <Person id={a} />)} on {b.withdrawal.data.created}, reason code <code>{b.withdrawal.data.reason_code}</code>.</p>
+      <Md text={b.withdrawal.body} />
+    </section>
+  )}
+
+  {fm?.author_response && (
+    <aside class="ugc-block my-6" aria-labelledby="resp-h" data-author-response>
+      <h2 id="resp-h" class="mt-0">Response from a SHRINCS author or affiliate</h2>
+      <p class="text-sm m-0">Shown separately. People with a declared tie to the SHRINCS authors never count toward a quorum on SHRINCS findings.</p>
+      <Md text={fm.author_response} />
+    </aside>
+  )}
+
+  {b && (
+    <section aria-labelledby="ev-h">
+      <h2 id="ev-h">Evidence files</h2>
+      <p class="text-sm muted">Executable evidence runs only on isolated, network-less CI runners. Do not run it on your own machine.</p>
+      {b.evidence.length === 0 ? <p class="muted">No evidence files.</p> : <ul class="list-disc pl-6">{b.evidence.map((p) => <li><a href={blobUrl(p)} class="mono">{p}</a></li>)}</ul>}
+    </section>
+  )}
+
+  <section aria-labelledby="gy-h">
+    <h2 id="gy-h">Graveyard</h2>
+    {grave.length === 0 ? <p class="muted">No graveyard entries about this finding.</p> : (
+      <ul class="list-disc pl-6">{grave.map((g) => <li><a href={`/graveyard/#${g.id}`} class="mono">{g.id}</a>: {g.kind}, reason <code>{g.reason_code}</code></li>)}</ul>
+    )}
+  </section>
+
+  <section aria-labelledby="disc-h">
+    <h2 id="disc-h">Discussion and history</h2>
+    <ul class="list-disc pl-6">
+      <li><a href={discussionSearchUrl(f.id)}>Discussion thread on GitHub</a> (the site hosts no comments)</li>
+      {b && <li><a href={historyUrl(b.dir)}>Change history of this finding</a></li>}
+      {b && <li><a href={blobUrl(b.finding.path)}>Source file</a></li>}
+    </ul>
+  </section>
+
+  {b && <Links id={f.id} />}
+  <p class="text-sm muted mt-6">Severity levels are defined in <code>{policy.severity.version}</code>; see <a href="/about/governance/">governance</a>.</p>
+</Base>

@@ -1,0 +1,9 @@
+---
+// Live data provenance (REQ-1202, ADR 0003): when the API snapshot was taken.
+import { snapshotMissing, snapshotTime } from "../lib/data.ts";
+---
+<p class="text-sm muted" data-snapshot-time={snapshotTime}>
+  {snapshotMissing
+    ? "Live task-API data was not available for this build; live counts below show zero until the next rebuild with an API snapshot."
+    : <>Live data from the task API snapshot taken <time datetime={snapshotTime}>{snapshotTime}</time> (UTC). The site rebuilds at least every 15 minutes.</>}
+</p>

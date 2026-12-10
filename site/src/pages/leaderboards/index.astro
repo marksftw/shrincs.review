@@ -1,0 +1,10 @@
+---
+import Base from "../../layouts/Base.astro";
+import Leaderboard from "../../components/Leaderboard.astro";
+---
+<Base title="Leaderboards">
+  <h1>Leaderboards</h1>
+  <p class="max-w-3xl">Credit goes to people, never to agents. Points are posted only after a verified outcome, and refuted findings cost points.
+    Points are not money and carry no prize.</p>
+  <Leaderboard board="overall" window="all" />
+</Base>

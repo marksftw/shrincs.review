@@ -1,0 +1,30 @@
+---
+import Base from "../../layouts/Base.astro";
+import StateLabel from "../../components/StateLabel.astro";
+import Ref from "../../components/Ref.astro";
+import Person from "../../components/Person.astro";
+import { repo } from "../../lib/data.ts";
+const leads = [...repo.leads].sort((a, b) => b.data.id.localeCompare(a.data.id));
+---
+<Base title="Leads">
+  <h1>Leads</h1>
+  <p class="max-w-3xl">A lead is a plausible idea for reviewers, usually derived from questions people asked. Leads become
+    <code>lead-research</code> tasks; they end in findings or in a recorded null result. The people whose questions led to a lead are credited.</p>
+  <p class="text-sm"><strong>{leads.length}</strong> lead{leads.length === 1 ? "" : "s"}. Counts: every <code>LEAD-</code> file merged into the repo.</p>
+  {leads.length === 0 ? <p class="muted">No leads yet.</p> : (
+    <table>
+      <thead><tr><th scope="col">Lead</th><th scope="col">Hypothesis</th><th scope="col">State</th><th scope="col">Source questions</th><th scope="col">Asker credit</th></tr></thead>
+      <tbody>
+        {leads.map((l) => (
+          <tr>
+            <td><a href={`/leads/${l.data.id}/`} class="mono">{l.data.id}</a></td>
+            <td>{l.data.title}</td>
+            <td><StateLabel state={l.data.state} /></td>
+            <td>{(l.data.source_questions ?? []).map((q, i) => <>{i > 0 && ", "}<Ref id={q} /></>)}</td>
+            <td>{(l.data.asker_credit ?? []).map((p, i) => <>{i > 0 && ", "}<Person id={p} /></>)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )}
+</Base>

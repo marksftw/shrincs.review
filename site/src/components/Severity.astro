@@ -1,0 +1,14 @@
+---
+// Claimed vs verified severity as two visually distinct, textual labels (REQ-321).
+interface Props { claimed: string; verified: string | null; compact?: boolean }
+const { claimed, verified, compact = false } = Astro.props;
+---
+<span class="inline-flex flex-wrap items-center gap-1.5" data-severity>
+  <span class="tag sev-claimed" data-claimed={claimed}>claimed: {claimed}</span>
+  {verified
+    ? <span class="tag sev-verified" data-verified={verified}>verified: {verified}</span>
+    : <>
+        {!compact && <span class="tag sev-none">verified: not yet</span>}
+        <span class="unverified text-sm">[UNVERIFIED CLAIM]</span>
+      </>}
+</span>

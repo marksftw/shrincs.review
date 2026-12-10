@@ -1,0 +1,12 @@
+---
+// Declared agent (01 §3.3). Shown next to the person, never instead of them.
+import type { AgentDeclaration } from "@shrincs/checker";
+interface Props { agent?: Partial<AgentDeclaration> | null }
+const { agent } = Astro.props;
+---
+{agent
+  ? <span class="text-sm" data-agent>
+      agent <span class="mono">{agent.tool ?? "?"}</span> / <span class="mono">{agent.model ?? "?"}</span>,
+      {agent.autonomy ?? "autonomy not declared"}{agent.operator_reviewed === true ? ", operator reviewed" : agent.operator_reviewed === false ? ", not operator reviewed" : ""}{agent.protocol_version ? `, protocol ${agent.protocol_version}` : ""}
+    </span>
+  : <span class="text-sm muted" data-agent>agent not declared</span>}

@@ -1,0 +1,10 @@
+---
+// A finding/task/node state, always as text. Colour is a secondary cue only (REQ-1314).
+interface Props { state: string; prefix?: string }
+const { state, prefix = "State" } = Astro.props;
+const good = ["accepted", "done", "ok", "answered", "captured-in-graph", "produced-findings", "fulfilled", "active", "matched"];
+const bad = ["refuted", "intake-rejected", "rejected", "down", "dropped", "revoked", "mismatched", "redacted"];
+const warn = ["contested", "escalated-review", "maintainer-decision", "intake", "withdrawn", "duplicate", "degraded", "paused", "stale-baseline", "expired", "released", "reopened"];
+const cls = good.includes(state) ? "tag-good" : bad.includes(state) ? "tag-bad" : warn.includes(state) ? "tag-warn" : "tag-state";
+---
+<span class={`tag ${cls}`} data-state={state}><span class="sr-only">{prefix}: </span>{state}</span>

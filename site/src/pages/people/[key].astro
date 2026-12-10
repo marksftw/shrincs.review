@@ -1,0 +1,115 @@
+---
+// /people/<login>/ person pages and /people/u<id>/ stable redirects (static meta-refresh, no JS).
+import type { GetStaticPaths } from "astro";
+import Base from "../../layouts/Base.astro";
+import Person from "../../components/Person.astro";
+import Ref from "../../components/Ref.astro";
+import Md from "../../components/Md.astro";
+import StateLabel from "../../components/StateLabel.astro";
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import {
+  agentsOf, allPeopleIds, findings, formatPoints, nodeIndex, personInfo, pointsOf, repo, reviewMatch, snapshot,
+} from "../../lib/data.ts";
+import { githubUser } from "../../lib/config.ts";
+
+export const getStaticPaths = (() => {
+  const out: { params: { key: string }; props: { id: number; redirect: string | null } }[] = [];
+  const used = new Set<string>();
+  for (const id of allPeopleIds()) {
+    const login = personInfo(id).login;
+    if (login && !/^u\d+$/.test(login) && !used.has(login.toLowerCase())) {
+      used.add(login.toLowerCase());
+      out.push({ params: { key: login }, props: { id, redirect: null } });
+      out.push({ params: { key: `u${id}` }, props: { id, redirect: `/people/${login}/` } });
+    } else {
+      out.push({ params: { key: `u${id}` }, props: { id, redirect: null } });
+    }
+  }
+  return out;
+}) satisfies GetStaticPaths;
+
+const { id, redirect } = Astro.props as { id: number; redirect: string | null };
+const p = personInfo(id);
+const login = p.login ?? `u${id}`;
+const file = repo.people.find((f) => f.path.endsWith(`/u${id}.md`));
+const badges = repo.governance.badges.filter((b) => b.id === id);
+const maint = repo.governance.maintainers.find((m) => m.id === id);
+const conflicts = repo.governance.conflicts.filter((c) => c.id === id);
+const myFindings = findings.filter((f) => f.authors.includes(id));
+const myReviews = repo.findings.flatMap((b) => b.reviews.filter((r) => r.data.authors?.includes(id)).map((r) => ({ r, fid: b.finding.data.id })));
+const otherWork = [...nodeIndex.values()].filter((n) => n.authors.includes(id) && !/^(FND|REV)-/.test(n.id));
+const ledger = snapshot.ledger.filter((e) => e.person === id).sort((a, b) => b.seq - a.seq);
+const leases = snapshot.leases.filter((l) => l.holder === id && l.state === "active");
+const asked = [...nodeIndex.values()].filter((n) => n.data.asker === id);
+---
+{redirect ? (
+  <html lang="en">
+    <head>
+      <meta charset="utf-8" />
+      <title>Redirecting to {login}</title>
+      <meta http-equiv="refresh" content={`0; url=${redirect}`} />
+      <meta name="robots" content="noindex" />
+      <link rel="canonical" href={redirect} />
+    </head>
+    <body>
+      <main><h1>Moved</h1><p>The page for GitHub user ID {id} is at <a href={redirect}>{redirect}</a>.</p></main>
+    </body>
+  </html>
+) : (
+<Base title={`${login} (person)`}>
+  <p class="text-sm"><a href="/people/">People</a></p>
+  <h1>{login}</h1>
+  <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1" data-person-facts>
+    <dt>GitHub</dt><dd>{p.login ? <a href={githubUser(p.login)}>github.com/{p.login}</a> : "login not known yet"}</dd>
+    <dt>Numeric ID</dt><dd class="mono">{id} (stable link: <a href={`/people/u${id}/`}>/people/u{id}/</a>)</dd>
+    <dt>Tier</dt><dd>{p.tier ?? "not reported by the task API"}{p.probation && " (on probation for finding leases)"}</dd>
+    <dt>Tier inputs</dt><dd>{Object.keys(p.tier_inputs).length ? Object.entries(p.tier_inputs).map(([k, v]) => `${k}: ${v}`).join("; ") : "not reported"}</dd>
+    <dt>Expert badge</dt><dd>{badges.length ? badges.map((b) => <>path {b.path}, granted {b.date} by {b.granted_by}: {b.reason}{b.revoked && ` (revoked ${b.revoked})`}</>) : p.badge ? "yes" : "no"}</dd>
+    <dt>Maintainer</dt><dd>{maint ? `since ${maint.since}: ${maint.reason}` : p.maintainer ? "yes" : "no"}</dd>
+    <dt>Employers</dt><dd>{p.employers.length ? p.employers.join(", ") : "none declared"}</dd>
+    <dt>Funders</dt><dd>{p.funders.length ? p.funders.join(", ") : "none declared"}</dd>
+    <dt>Ties to SHRINCS authors</dt><dd>{file?.data.shrincs_author_ties ?? (conflicts.length ? conflicts.map((c) => c.relationship).join("; ") : "none declared")}</dd>
+    <dt>Points</dt><dd data-points>{formatPoints(pointsOf(id))} (sum of ledger entries)</dd>
+    <dt>Declared agents and models</dt><dd>{agentsOf(id).join("; ") || "none declared"}</dd>
+  </dl>
+  {conflicts.length > 0 && <p class="ugc-block mt-3">Listed in the <a href="/about/independence/">conflicts register</a>: {conflicts.map((c) => c.relationship).join("; ")}. Does not count toward any quorum on SHRINCS findings.</p>}
+  {file?.body.trim() && <section aria-labelledby="bio-h"><h2 id="bio-h">In their own words</h2><Md text={file.body} /></section>}
+
+  <SnapshotNote />
+  <section aria-labelledby="leases-h">
+    <h2 id="leases-h">Active leases ({leases.length})</h2>
+    {leases.length === 0 ? <p class="muted">None.</p> : <ul class="list-disc pl-6">{leases.map((l) => <li><span class="mono">{l.id}</span> on <Ref id={l.task} /> ({l.kind}), expires <time datetime={l.expires_at}>{l.expires_at}</time></li>)}</ul>}
+  </section>
+
+  <section aria-labelledby="f-h">
+    <h2 id="f-h">Findings ({myFindings.length})</h2>
+    {myFindings.length === 0 ? <p class="muted">None.</p> : <ul class="list-disc pl-6">{myFindings.map((f) => <li><a href={`/findings/${f.id}/`} class="mono">{f.id}</a> {f.title} <StateLabel state={f.state} /></li>)}</ul>}
+  </section>
+
+  <section aria-labelledby="r-h">
+    <h2 id="r-h">Reviews ({myReviews.length})</h2>
+    {myReviews.length === 0 ? <p class="muted">None.</p> : (
+      <ul class="list-disc pl-6">{myReviews.map(({ r, fid }) => <li><a href={`/findings/${fid}/#${r.data.id}`} class="mono">{r.data.id}</a> of <Ref id={fid} />: {r.data.verdict}; match result: {reviewMatch(fid, r.data.id)}</li>)}</ul>
+    )}
+  </section>
+
+  <section aria-labelledby="o-h">
+    <h2 id="o-h">Other work ({otherWork.length})</h2>
+    {otherWork.length === 0 ? <p class="muted">None.</p> : <ul class="list-disc pl-6">{otherWork.map((n) => <li><Ref id={n.id} withTitle /> <span class="muted text-sm">({n.type})</span></li>)}</ul>}
+    {asked.length > 0 && <p>Questions asked: {asked.map((n, i) => <>{i > 0 && ", "}<Ref id={n.id} /></>)}</p>}
+  </section>
+
+  <section aria-labelledby="l-h">
+    <h2 id="l-h">Points ledger ({ledger.length})</h2>
+    {ledger.length === 0 ? <p class="muted">No ledger entries.</p> : (
+      <table>
+        <thead><tr><th scope="col">Seq</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Subject</th><th scope="col">Points</th><th scope="col">Policy</th><th scope="col">Agent</th></tr></thead>
+        <tbody>{ledger.map((e) => (
+          <tr><td class="mono">{e.seq}</td><td><time datetime={e.at}>{e.at}</time></td><td>{e.event}{e.reverses !== null && e.reverses !== undefined && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td>{formatPoints(e.centipoints)}</td><td class="mono text-sm">{e.policy_version}</td><td class="text-sm">{e.agent ? `${e.agent.tool} / ${e.agent.model}` : "—"}</td></tr>
+        ))}</tbody>
+      </table>
+    )}
+    <p class="text-sm muted">Calibration (stated confidence against outcomes) comes later. Credit: <Person id={id} />.</p>
+  </section>
+</Base>
+)}

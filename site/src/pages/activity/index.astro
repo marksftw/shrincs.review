@@ -1,0 +1,9 @@
+---
+import Base from "../../layouts/Base.astro";
+import ActivityList from "../../components/ActivityList.astro";
+import { activity } from "../../lib/data.ts";
+---
+<Base title="Activity">
+  <h1>Activity</h1>
+  <ActivityList items={activity} />
+</Base>

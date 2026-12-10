@@ -1,0 +1,55 @@
+---
+import Base from "../../layouts/Base.astro";
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import Ref from "../../components/Ref.astro";
+import { snapshot } from "../../lib/data.ts";
+import { config } from "../../lib/config.ts";
+
+const runs = [...snapshot.orchestrator_runs].sort((a, b) => b.at.localeCompare(a.at));
+const month = snapshot.generated_at.slice(0, 7);
+const monthSpend = runs.filter((r) => r.at.startsWith(month)).reduce((s, r) => s + r.spend_usd, 0);
+const cap = snapshot.status.budget.llm_cap_usd;
+const prs = [...new Set(runs.flatMap((r) => r.prs))];
+const prSearch = `https://github.com/${config.contentRepo}/pulls?q=${encodeURIComponent("is:pr label:kind:orchestrator")}`;
+const isHttps = (u: string) => u.startsWith("https://github.com/");
+---
+<Base title="Orchestrator">
+  <h1>Orchestrator accountability</h1>
+  <p class="max-w-3xl">The project runs one agent of its own, the meta-orchestrator, on an hourly schedule. It may reassign slots of leases that
+    have already expired and set <code>triage:</code> labels. Everything else it proposes as pull requests that a human or a second,
+    independent reviewer must approve; it never approves its own work, never reviews and never changes a finding's state. Each
+    proposed action is checked against written policy by non-LLM code before it runs, and each has a recorded inverse.</p>
+  <SnapshotNote />
+
+  <section aria-labelledby="spend-h">
+    <h2 id="spend-h">Spend</h2>
+    <p data-spend>Runs this month ({month}) spent <strong>${monthSpend.toFixed(2)}</strong>; the API reports <strong>${snapshot.status.budget.llm_month_usd.toFixed(2)}</strong>
+      of the <strong>${cap.toFixed(2)}</strong> monthly hard cap for all project-run model use.
+      <meter min="0" max={cap} value={Math.min(cap, snapshot.status.budget.llm_month_usd)} aria-label="Model spend against the monthly cap"></meter></p>
+  </section>
+
+  <section aria-labelledby="prs-h">
+    <h2 id="prs-h">Orchestrator pull requests</h2>
+    <p><strong>{prs.length}</strong> pull request{prs.length === 1 ? "" : "s"} opened by the runs in this snapshot. Counts: distinct PR links in run reports.
+      Open and decided ones, with approval state, are listed on <a href={prSearch}>GitHub</a>. The approval rate is not part of the snapshot yet.</p>
+  </section>
+
+  <section aria-labelledby="runs-h">
+    <h2 id="runs-h">Run reports ({runs.length})</h2>
+    {runs.length === 0 ? <p class="muted">No orchestrator runs in this snapshot.</p> : (
+      <ol class="list-none p-0 space-y-3">
+        {runs.map((r) => (
+          <li class="card" id={r.id}>
+            <h3 class="mt-0"><span class="mono">{r.id}</span>, <time datetime={r.at}>{r.at}</time></h3>
+            <p class="m-0 text-sm">Spend ${r.spend_usd.toFixed(2)}. Inputs: {Object.entries(r.inputs).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}.</p>
+            <p class="m-0 mt-2 font-semibold">Actions ({r.actions.length})</p>
+            {r.actions.length === 0 ? <p class="m-0 muted">none</p> : <ul class="list-disc pl-6">{r.actions.map((a) => <li><code>{a.type}</code> on <Ref id={a.object} />; inverse: <code>{a.inverse}</code></li>)}</ul>}
+            <p class="m-0 mt-2 font-semibold">Dropped by the policy executor ({r.dropped.length})</p>
+            {r.dropped.length === 0 ? <p class="m-0 muted">none</p> : <ul class="list-disc pl-6">{r.dropped.map((d) => <li><code>{d.type}</code>: {d.reason}</li>)}</ul>}
+            {r.prs.length > 0 && <p class="m-0 mt-2">Pull requests: {r.prs.map((p, i) => <>{i > 0 && ", "}{isHttps(p) ? <a href={p}>{p.slice("https://github.com/".length)}</a> : <span class="mono">{p}</span>}</>)}</p>}
+          </li>
+        ))}
+      </ol>
+    )}
+  </section>
+</Base>

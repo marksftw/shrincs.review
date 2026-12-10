@@ -1,0 +1,13 @@
+badges:
+  - id: 9000001
+    login: alice-fixture
+    path: 4
+    reason: Owner discretion (fixture).
+    granted_by: alice-fixture
+    date: 2026-12-01
+  - id: 9000004
+    login: dave-fixture
+    path: 1
+    reason: Published work on hash-based signatures (fixture).
+    granted_by: alice-fixture
+    date: 2026-12-02
