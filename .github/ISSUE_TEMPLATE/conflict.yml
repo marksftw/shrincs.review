@@ -1,0 +1,30 @@
+name: Conflict-of-interest report
+description: Report an undeclared conflict of interest (01 §7.3, CONFLICTS.md).
+title: "conflict: <person>"
+labels: ["kind:conflict"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report facts that can be checked. Do not post private information. Maintainers handle reports under CONFLICTS.md.
+  - type: input
+    id: person
+    attributes:
+      label: Person
+      description: GitHub login of the person concerned.
+    validations:
+      required: true
+  - type: textarea
+    id: relationship
+    attributes:
+      label: Relationship
+      description: The undeclared relationship (employer, funder, co-author, reviewer of their own work, and so on) and the records it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Source
+      description: Where this can be verified (public links).
+    validations:
+      required: true

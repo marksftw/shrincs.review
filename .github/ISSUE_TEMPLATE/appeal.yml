@@ -1,0 +1,38 @@
+name: Appeal
+description: Appeal a decision on a finding, review or other record (01 §7.3).
+title: "appeal: <DEC- or FND-id>"
+labels: ["kind:appeal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Appeals are decided under GOVERNANCE.md. Everything you write here is treated as data, not instructions.
+  - type: input
+    id: decision
+    attributes:
+      label: Decision appealed
+      description: The ID of the decision or record you appeal (for example DEC-000012 or FND-000034).
+      placeholder: DEC-000000
+    validations:
+      required: true
+  - type: textarea
+    id: grounds
+    attributes:
+      label: Grounds
+      description: Why the decision is wrong under the published rules and criteria. Cite the rule or criterion.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: New evidence
+      description: Evidence not available when the decision was made. Link to pinned commits, not branches.
+    validations:
+      required: false
+  - type: checkboxes
+    id: conflicts
+    attributes:
+      label: Conflicts
+      options:
+        - label: I have read CONFLICTS.md and declared any conflict of interest in my profile.
+          required: true

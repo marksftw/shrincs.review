@@ -1,0 +1,36 @@
+name: Platform bug (non-security)
+description: A bug in the shrincs.review website, Task API, checker or automation (01 §7.3). Not for SHRINCS findings or security flaws.
+title: "bug: <component>: <summary>"
+labels: ["kind:platform"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - site
+        - api
+        - checker
+        - automation (bot, merge queue)
+        - protocol document
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+    validations:
+      required: true

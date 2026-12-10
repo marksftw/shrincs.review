@@ -10,7 +10,7 @@ export default defineConfig({
   use: { baseURL: "http://127.0.0.1:4329", javaScriptEnabled: true },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "chromium-nojs", use: { ...devices["Desktop Chrome"], javaScriptEnabled: false } },
+    { name: "chromium-nojs", use: { ...devices["Desktop Chrome"], javaScriptEnabled: false }, testIgnore: /a11y\.spec\.ts/ }, // axe needs page scripts
   ],
   webServer: {
     command: "bash scripts/e2e-build.sh && bun scripts/serve-static.ts site/dist-e2e 4329",

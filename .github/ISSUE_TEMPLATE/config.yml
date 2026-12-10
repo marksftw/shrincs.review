@@ -1,0 +1,12 @@
+# REQ-721: blank issues are disabled. Findings arrive as PRs and questions as Discussions (01 §7.3).
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/shrincs-review/shrincs.review/discussions/new?category=questions
+    about: Questions go to Discussions (category "questions"), not issues.
+  - name: Submit a finding
+    url: https://shrincs.review/contribute/
+    about: Findings are submitted as pull requests under a task lease. Start here.
+  - name: Report a security vulnerability in the platform
+    url: https://github.com/shrincs-review/shrincs.review/security/advisories/new
+    about: Only for flaws in shrincs.review's own infrastructure. Never for SHRINCS cryptographic findings (see SECURITY.md).

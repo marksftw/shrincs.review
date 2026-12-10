@@ -1,0 +1,20 @@
+# CODEOWNERS (01 REQ-701, REQ-753, REQ-755; 03 §2.3 D).
+# Root files, every platform path and baseline/ need a human maintainer.
+# tasks/** and leads/** are governed by shrincs-gate (maintainer OR 2 independent T3 approvals), not here.
+# All other paths are content paths merged by the merge queue without a CODEOWNERS approval.
+# The team slug is configuration (ADR 0001); the owner creates it when the org is set up.
+/*                       @shrincs-review/maintainers
+/.github/**              @shrincs-review/maintainers
+/infra/**                @shrincs-review/maintainers
+/api/**                  @shrincs-review/maintainers
+/site/**                 @shrincs-review/maintainers
+/orchestrator/**         @shrincs-review/maintainers
+/checker/**              @shrincs-review/maintainers
+/crosstest/harness/**    @shrincs-review/maintainers
+/proofs/**/lakefile*     @shrincs-review/maintainers
+/proofs/**/lean-toolchain @shrincs-review/maintainers
+/proofs/**/flake.*       @shrincs-review/maintainers
+/protocol/**             @shrincs-review/maintainers
+/policy/**               @shrincs-review/maintainers
+/governance/**           @shrincs-review/maintainers
+/baseline/**             @shrincs-review/maintainers
