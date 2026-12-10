@@ -65,8 +65,11 @@ describe("rate limits (§6.4)", () => {
     expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "198.51.100.1" } })).status).toBe(200);
     // A spoofed first X-Forwarded-For hop doesn't escape the limit: the key is CloudFront's last hop...
     expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "10.9.9.9, 203.0.113.7" } })).status).toBe(429);
-    // ...and CloudFront-Viewer-Address wins over any X-Forwarded-For.
-    expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "198.51.100.77", "cloudfront-viewer-address": "203.0.113.7:51234" } })).status).toBe(429);
+    // ...and a viewer-supplied CloudFront-Viewer-Address is ignored (CloudFront forwards it unchanged).
+    for (let i = 0; i < 5; i++) {
+      const forged = { "x-forwarded-for": "203.0.113.7", "cloudfront-viewer-address": `198.51.100.${100 + i}:4444` };
+      expect((await env.req("GET", "/api/v1/status", { headers: forged })).status).toBe(429);
+    }
     let signinLimited = false;
     for (let i = 0; i < 35; i++) if ((await env.req("POST", "/api/v1/auth/device/start", { key: null, headers: { "x-forwarded-for": "192.0.2.9" } })).status === 429) signinLimited = true;
     expect(signinLimited).toBe(true);

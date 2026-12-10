@@ -44,11 +44,11 @@ export function createApp(deps: Deps): App {
 
   const nowMs = () => ctx.now().getTime();
   const addrKey = (c: Context<Env>): string => {
-    // CloudFront sets CloudFront-Viewer-Address (`<ip>:<port>`) from the real connection; viewers can't forge it.
-    // Without it, take the LAST X-Forwarded-For hop (the one CloudFront appended); the first one is viewer-controlled.
-    const cva = c.req.header("cloudfront-viewer-address");
+    // Key on the LAST X-Forwarded-For hop: CloudFront appends the real viewer address to it, and every earlier hop is
+    // viewer-controlled. Never trust CloudFront-Viewer-Address here: the API origin request policy forwards all viewer
+    // headers, and a viewer-supplied CloudFront-Viewer-Address reaches the origin unchanged.
     const xff = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-    const raw = (cva ? cva.replace(/:\d+$/, "") : "") || xff[xff.length - 1] || "unknown";
+    const raw = xff[xff.length - 1] || "unknown";
     return hmacHex(ctx.secrets.addressHashKey, raw).slice(0, 32); // keyed hash only (REQ-1318)
   };
 

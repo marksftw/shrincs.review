@@ -305,8 +305,9 @@ data "aws_cloudfront_cache_policy" "disabled" {
   name = "Managed-CachingDisabled"
 }
 
-# Like Managed-AllViewerExceptHostHeader, plus CloudFront-Viewer-Address so the API keys rate limits on the
-# real viewer address (the TCP peer is the VPC origin).
+# Like Managed-AllViewerExceptHostHeader, plus CloudFront-Viewer-Address. The API keys rate limits on the last
+# X-Forwarded-For hop (CloudFront appends the real viewer address there), never on CloudFront-Viewer-Address:
+# with all viewer headers forwarded, a viewer-supplied CloudFront-Viewer-Address reaches the origin unchanged.
 resource "aws_cloudfront_origin_request_policy" "api" {
   name    = "${var.name_prefix}-api-all-viewer-and-address"
   comment = "All viewer headers except Host, plus CloudFront-Viewer-Address"
