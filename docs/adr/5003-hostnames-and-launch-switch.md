@@ -12,7 +12,7 @@ The apex and `www` serve the current Squarespace site until cutover. The first d
   `TASK_API_BASE`), `artifacts_hostname` (default `artifacts.shrincs.review`) and `launch` (default `false`).
 - `launch = false`: no record is created or changed at the apex or `www`; a precondition rejects them in
   `site_hostnames`. `launch = true`: apex A/AAAA alias, `www` CNAME (301 to the apex by a CloudFront Function),
-  apex CAA, DMARC and null MX.
+  apex CAA and DMARC. (Session 3: the null MX is withdrawn; mail records are never managed, ADR 5081.)
 - The hosted zone is a data source, never managed.
 - Certificates come only from ACM (DNS validation, `create_before_destroy`). CAA on every managed name allows
   only `amazon.com`, `issuewild ";"`, plus an `iodef` address. No ACME client exists anywhere.
