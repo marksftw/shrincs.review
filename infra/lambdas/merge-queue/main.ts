@@ -9,7 +9,7 @@ import { BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient } from "../lib/github.ts";
 import type { FetchLike, FunctionInvoker, TokenSource } from "../lib/ports.ts";
-import { MergeQueue, type MergeQueueEvent } from "./handler.ts";
+import { MergeQueue, type MergeQueueEvent, type MergeQueueResult } from "./handler.ts";
 import type { CheckRun, MergeQueueConfig, MergeQueueGithubPort, PullDetail, PullSummary } from "./ports.ts";
 
 export const REQUIRED_ENV = ["AWS_REGION", "CONTENT_REPO", "BROKER_FUNCTION_NAME"] as const; // broker-merge
@@ -74,6 +74,11 @@ export function makeMergeQueueHandler(env: Record<string, string | undefined>, p
     // +2: the policy read and slack for retries; the handler enforces maxApiCalls itself.
     const gh = new GitHubClient({ tokens, repo: e.CONTENT_REPO, baseUrl: e.GITHUB_API_BASE, fetch: ports.fetch, sleep: ports.sleep, budget: config.maxApiCalls + 10 });
     const text = await gh.getFileContent(config.baseRef, "policy/paths.yaml");
+    // A missing policy file (or base) reads as undefined; one extra call tells "no main yet" apart (ADR 5062).
+    if (text === undefined && !(await gh.branchExists(config.baseRef))) {
+      log.warn("merge-queue.base-missing", { branch: config.baseRef, github_calls: gh.used });
+      return { enqueued: [], skipped: {}, calls: gh.used, truncated: false, base_missing: true } satisfies MergeQueueResult;
+    }
     const platform = (text ? (parseYaml(text) as { platform?: unknown }).platform : undefined);
     // Fail closed: without a readable platform list every path counts as platform, so nothing is enqueued.
     const globs = Array.isArray(platform) && platform.every((g) => typeof g === "string") ? (platform as string[]) : ["**"];

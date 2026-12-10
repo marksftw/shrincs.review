@@ -4,16 +4,37 @@
 //   2. when the Task API is reachable again, re-run `hygiene` on open PRs labelled `hygiene:lease-unverified` so
 //      the lease is verified and the PR linked (REQ-564).
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
-import type { HookDelivery, ReconcilerCheckpoint, ReconcilerDeps } from "./ports.ts";
+// Failures (ADR 5061): a redelivery GitHub refuses for good (404/410/422: unknown or too old) is logged, counted and
+// checkpointed; any other failure of one redelivery is logged + counted and retried next run, and a broken broker
+// (invoke error) stops this run's redeliveries. The run always finishes (checkpoint, re-sync) and only then throws
+// ReconcilerRunError if anything failed, so the `-errors` alarm still means "redelivery/re-sync is not working".
+import { RedeliveryRefusedError, type HookDelivery, type ReconcilerCheckpoint, type ReconcilerDeps } from "./ports.ts";
 
 export const UNVERIFIED_LABEL = "hygiene:lease-unverified";
+/** GitHub statuses after which redelivering the same delivery again cannot succeed. */
+export const PERMANENT_REFUSAL = new Set([404, 410, 422]);
 
 export interface ReconcilerResult {
   redelivered: string[];
   resynced: number[];
   api_reachable: boolean;
   truncated: boolean;
+  /** Redeliveries GitHub refused for good (checkpointed, not retried). */
+  redeliver_refused: number;
+  /** Redeliveries that failed and will be retried next run. */
+  redeliver_failed: number;
+  /** Short error summaries of this run (listing, broker, re-sync); non-empty makes the run fail at the end. */
+  errors: string[];
 }
+
+export class ReconcilerRunError extends Error {
+  override name = "ReconcilerRunError";
+  constructor(readonly result: ReconcilerResult) {
+    super(`reconciler: ${result.errors.length} error(s): ${result.errors.slice(0, 3).join("; ")}`.slice(0, 500));
+  }
+}
+
+const msg = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 300);
 
 export function parseCheckpoint(raw: string | undefined): ReconcilerCheckpoint {
   if (!raw) return { version: 1, redelivered: {} };
@@ -27,8 +48,8 @@ export function parseCheckpoint(raw: string | undefined): ReconcilerCheckpoint {
 }
 
 /** Guids with no successful attempt, oldest first, each with the newest attempt's delivery ID. */
-export function failedDeliveries(ds: HookDelivery[], sinceMs: number): { guid: string; id: number }[] {
-  const byGuid = new Map<string, { ok: boolean; id: number; at: number; first: number }>();
+export function failedDeliveries(ds: HookDelivery[], sinceMs: number): { guid: string; id: string }[] {
+  const byGuid = new Map<string, { ok: boolean; id: string; at: number; first: number }>();
   for (const d of ds) {
     const at = Date.parse(d.delivered_at);
     if (!(at >= sinceMs)) continue;
@@ -52,32 +73,63 @@ function resyncEvent(pr: number, now: Date): NormalizedEvent {
   };
 }
 
+/** One run; throws ReconcilerRunError (after saving the checkpoint and doing the re-sync) when anything failed. */
 export async function reconcile(d: ReconcilerDeps): Promise<ReconcilerResult> {
+  const res = await reconcileOnce(d);
+  if (res.errors.length) throw new ReconcilerRunError(res);
+  return res;
+}
+
+/** One run that never throws for a GitHub/broker failure; failures are logged and counted in the result. */
+export async function reconcileOnce(d: ReconcilerDeps): Promise<ReconcilerResult> {
   const now = d.now();
   const c = d.config;
-  const res: ReconcilerResult = { redelivered: [], resynced: [], api_reachable: false, truncated: false };
+  const warn = d.warn ?? d.log;
+  const error = d.error ?? d.log;
+  const res: ReconcilerResult = { redelivered: [], resynced: [], api_reachable: false, truncated: false, redeliver_refused: 0, redeliver_failed: 0, errors: [] };
   const cp = parseCheckpoint(await d.checkpoint.getObject());
   const since = now.getTime() - c.lookbackHours * 3_600_000;
   try {
     const all: HookDelivery[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < c.maxPages; page++) {
-      const r = await d.broker.listHookDeliveries({ per_page: c.pageSize, ...(cursor ? { cursor } : {}) });
-      all.push(...r.deliveries);
-      cursor = r.next_cursor;
-      const oldest = r.deliveries.at(-1);
-      if (!cursor || !oldest || Date.parse(oldest.delivered_at) < since) break;
-      if (page === c.maxPages - 1) res.truncated = true;
+    let listed = true;
+    try {
+      for (let page = 0; page < c.maxPages; page++) {
+        const r = await d.broker.listHookDeliveries({ per_page: c.pageSize, ...(cursor ? { cursor } : {}) });
+        all.push(...r.deliveries);
+        cursor = r.next_cursor;
+        const oldest = r.deliveries.at(-1);
+        if (!cursor || !oldest || Date.parse(oldest.delivered_at) < since) break;
+        if (page === c.maxPages - 1) res.truncated = true;
+      }
+    } catch (e) {
+      listed = false;
+      res.errors.push(`list-deliveries: ${msg(e)}`);
+      error("reconciler.list-failed", { error: msg(e) });
     }
-    for (const f of failedDeliveries(all, since)) {
+    for (const f of listed ? failedDeliveries(all, since) : []) {
       if (cp.redelivered[f.guid]) continue;
       if (res.redelivered.length >= c.maxRedeliveriesPerRun) {
         res.truncated = true;
         break;
       }
-      await d.broker.redeliverHookDelivery(f.id);
-      cp.redelivered[f.guid] = now.toISOString();
-      res.redelivered.push(f.guid);
+      try {
+        await d.broker.redeliverHookDelivery(f.id);
+        cp.redelivered[f.guid] = now.toISOString();
+        res.redelivered.push(f.guid);
+      } catch (e) {
+        if (e instanceof RedeliveryRefusedError && e.status !== undefined && PERMANENT_REFUSAL.has(e.status)) {
+          res.redeliver_refused++;
+          cp.redelivered[f.guid] = now.toISOString(); // asking again cannot succeed
+          warn("reconciler.redeliver-refused", { guid: f.guid, id: f.id, status: e.status });
+          continue;
+        }
+        res.redeliver_failed++;
+        res.errors.push(`redeliver ${f.id}: ${msg(e)}`);
+        error("reconciler.redeliver-failed", { guid: f.guid, id: f.id, error: msg(e) });
+        // GitHub refused this one (rate limit, 5xx): try the others. Anything else: the broker is unusable this run.
+        if (!(e instanceof RedeliveryRefusedError)) break;
+      }
     }
   } finally {
     // Keep entries a day past the window so a late listing cannot trigger a second redelivery.
@@ -89,27 +141,24 @@ export async function reconcile(d: ReconcilerDeps): Promise<ReconcilerResult> {
 
   res.api_reachable = await d.taskApiReachable().catch(() => false);
   if (res.api_reachable) {
-    for (let page = 1; res.resynced.length < c.maxResyncPerRun; page++) {
-      const items = await d.broker.listIssues({ state: "open", labels: UNVERIFIED_LABEL, per_page: c.pageSize, page });
-      for (const i of items) {
-        if (!i.pull_request) continue;
-        if (res.resynced.length >= c.maxResyncPerRun) {
-          res.truncated = true;
-          break;
+    try {
+      for (let page = 1; res.resynced.length < c.maxResyncPerRun; page++) {
+        const items = await d.broker.listIssues({ state: "open", labels: UNVERIFIED_LABEL, per_page: c.pageSize, page });
+        for (const i of items) {
+          if (!i.pull_request) continue;
+          if (res.resynced.length >= c.maxResyncPerRun) {
+            res.truncated = true;
+            break;
+          }
+          await d.invokeHygiene(resyncEvent(i.number, now));
+          res.resynced.push(i.number);
         }
-        await d.invokeHygiene(resyncEvent(i.number, now));
-        res.resynced.push(i.number);
+        if (items.length < c.pageSize) break;
       }
-      if (items.length < c.pageSize) break;
+    } catch (e) {
+      res.errors.push(`resync: ${msg(e)}`);
+      error("reconciler.resync-failed", { error: msg(e) });
     }
   }
   return res;
-}
-
-export function makeHandler(deps: ReconcilerDeps) {
-  return async () => {
-    const r = await reconcile(deps);
-    deps.log("reconciler: done", { ...r });
-    return r;
-  };
 }

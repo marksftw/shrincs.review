@@ -5,8 +5,11 @@
 // - `installation-token` (default): mint an installation token restricted to CONTENT_REPO's name and BROKER_SCOPE,
 //   cache it in memory for 50 minutes, return {token, expires_at, permissions}.
 // - `reconciler`: never returns a token or JWT. Performs `GET /app/hook/deliveries` and
-//   `POST /app/hook/deliveries/{id}/attempts` itself with an App JWT and returns only the results.
-import { GitHubClient, type GhHookDelivery } from "../lib/github.ts";
+//   `POST /app/hook/deliveries/{id}/attempts` itself with an App JWT, and the lease-unverified listing
+//   (`GET /repos/{o}/{r}/issues?labels=hygiene:lease-unverified`) with an internal read-only installation token
+//   (RESYNC_SCOPE, label fixed here), and returns only the results (ADR 5035, 5061).
+// Delivery IDs travel as decimal strings: GitHub's are int64 and a JSON number above 2^53 loses digits (ADR 5061).
+import { GitHubClient, hookDeliveryId, type GhHookDelivery } from "../lib/github.ts";
 import type { FetchLike, Signer, Sleep } from "../lib/ports.ts";
 import { StaticTokenSource } from "../lib/broker-client.ts";
 
@@ -16,6 +19,9 @@ export const JWT_BACKDATE_S = 60;
 export const JWT_LIFETIME_S = 9 * 60;
 /** At most this many redeliveries per reconciler call (GitHub API budget, REQ-762). */
 export const MAX_REDELIVER = 25;
+/** The only label the reconciler broker lists, and the fixed read-only scope it uses for that (ADR 5061). */
+export const RESYNC_LABEL = "hygiene:lease-unverified";
+export const RESYNC_SCOPE: Record<string, "read"> = { issues: "read", pull_requests: "read" };
 
 const LEVELS: Record<string, number> = { read: 1, write: 2, admin: 3 };
 const PERMISSION_NAME = /^[a-z_]{1,64}$/;
@@ -40,7 +46,7 @@ export interface BrokerDeps {
   now?: () => number;
 }
 
-export type BrokerEvent = { action?: unknown; ids?: unknown; since?: unknown; max_pages?: unknown } | null | undefined;
+export type BrokerEvent = { action?: unknown; ids?: unknown; since?: unknown; max_pages?: unknown; page?: unknown; per_page?: unknown } | null | undefined;
 
 export interface TokenResult {
   token: string;
@@ -54,7 +60,11 @@ export interface DeliveriesResult {
 }
 
 export interface RedeliverResult {
-  results: { id: number; ok: boolean; status?: number }[];
+  results: { id: string; ok: boolean; status?: number }[];
+}
+
+export interface UnverifiedResult {
+  issues: { number: number; pull_request: boolean }[];
 }
 
 export class BrokerConfigError extends Error {
@@ -111,7 +121,7 @@ export function withinScope(granted: Record<string, string>, scope: Record<strin
 }
 
 export class Broker {
-  private cache: { value: TokenResult; at: number } | undefined;
+  private readonly cache = new Map<string, { value: TokenResult; at: number }>();
   private readonly now: () => number;
 
   constructor(
@@ -130,7 +140,7 @@ export class Broker {
     return new GitHubClient({ tokens, repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 60, maxWaitMs: 10_000 });
   }
 
-  async handle(event: BrokerEvent): Promise<TokenResult | DeliveriesResult | RedeliverResult> {
+  async handle(event: BrokerEvent): Promise<TokenResult | DeliveriesResult | RedeliverResult | UnverifiedResult> {
     const action = typeof event?.action === "string" ? event.action : this.config.mode === "reconciler" ? "" : "token";
     if (this.config.mode === "installation-token") {
       if (action !== "token") throw new BrokerRequestError(`unsupported action for an installation-token broker`);
@@ -138,21 +148,38 @@ export class Broker {
     }
     if (action === "list-deliveries") return this.listDeliveries(event);
     if (action === "redeliver") return this.redeliver(event);
-    throw new BrokerRequestError("reconciler broker supports only list-deliveries and redeliver");
+    if (action === "list-lease-unverified") return this.listLeaseUnverified(event);
+    throw new BrokerRequestError("reconciler broker supports only list-deliveries, redeliver and list-lease-unverified");
   }
 
   async installationToken(): Promise<TokenResult> {
     if (this.config.mode !== "installation-token") throw new BrokerRequestError("this broker never returns tokens");
-    const c = this.cache;
+    return this.mint(this.config.scope);
+  }
+
+  /** Mint (or reuse) an installation token for CONTENT_REPO with exactly `scope`. Callers decide whether it leaves. */
+  private async mint(scope: Record<string, "read" | "write">): Promise<TokenResult> {
+    const key = JSON.stringify(scope);
+    const c = this.cache.get(key);
     const now = this.now();
     // Reuse for 50 minutes, and never hand out a token with less than 5 minutes left.
     if (c && now - c.at < TOKEN_CACHE_MS && Date.parse(c.value.expires_at) - now > 5 * 60_000) return c.value;
     const repoName = this.config.contentRepo.split("/")[1]!;
-    const r = await this.appClient().createInstallationToken(this.config.installationId, { repositories: [repoName], permissions: { ...this.config.scope } });
-    if (!withinScope(r.permissions ?? {}, this.config.scope)) throw new BrokerRequestError("GitHub granted permissions outside the fixed scope; refusing the token");
+    const r = await this.appClient().createInstallationToken(this.config.installationId, { repositories: [repoName], permissions: { ...scope } });
+    if (!withinScope(r.permissions ?? {}, scope)) throw new BrokerRequestError("GitHub granted permissions outside the fixed scope; refusing the token");
     const value: TokenResult = { token: r.token, expires_at: r.expires_at, permissions: r.permissions };
-    this.cache = { value, at: now };
+    this.cache.set(key, { value, at: now });
     return value;
+  }
+
+  /** Open issues/PRs labelled RESYNC_LABEL, one page; the read-only token never leaves the broker. */
+  private async listLeaseUnverified(event: BrokerEvent): Promise<UnverifiedResult> {
+    const int = (v: unknown, d: number, max: number) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? Math.min(v, max) : d);
+    const t = await this.mint(RESYNC_SCOPE);
+    const gh = new GitHubClient({ tokens: new StaticTokenSource(t.token), repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 10, maxWaitMs: 10_000 });
+    const q = { state: "open", labels: RESYNC_LABEL, per_page: int(event?.per_page, 100, 100), page: int(event?.page, 1, 10) };
+    const r = await gh.request<{ number: number; pull_request?: unknown }[]>("GET", `/repos/${this.config.contentRepo}/issues`, { query: q });
+    return { issues: (Array.isArray(r.data) ? r.data : []).filter((i) => Number.isSafeInteger(i?.number)).map((i) => ({ number: i.number, pull_request: !!i.pull_request })) };
   }
 
   private async listDeliveries(event: BrokerEvent): Promise<DeliveriesResult> {
@@ -180,12 +207,18 @@ export class Broker {
   }
 
   private async redeliver(event: BrokerEvent): Promise<RedeliverResult> {
-    const ids = Array.isArray(event?.ids) ? event.ids : [];
-    if (!ids.every((i) => typeof i === "number" && Number.isSafeInteger(i) && i > 0)) throw new BrokerRequestError("ids must be positive integers");
-    if (ids.length > MAX_REDELIVER) throw new BrokerRequestError(`at most ${MAX_REDELIVER} ids per call`);
+    const raw = Array.isArray(event?.ids) ? event.ids : [];
+    if (raw.length > MAX_REDELIVER) throw new BrokerRequestError(`at most ${MAX_REDELIVER} ids per call`);
+    let ids: string[];
+    try {
+      // Decimal strings (exact int64, what list-deliveries returns) or safe-integer numbers.
+      ids = raw.map(hookDeliveryId);
+    } catch {
+      throw new BrokerRequestError("ids must be positive int64 decimal strings (or safe integers)");
+    }
     const gh = this.appClient();
     const results: RedeliverResult["results"] = [];
-    for (const id of ids as number[]) {
+    for (const id of ids) {
       try {
         await gh.redeliverHookDelivery(id);
         results.push({ id, ok: true });

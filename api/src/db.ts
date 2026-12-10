@@ -99,6 +99,9 @@ const MIGRATIONS: string[] = [
   `,
   // v2: one per-run orchestrator credential per run ID, so the per-run mutation cap can't be reset by asking again.
   `CREATE TABLE orchestrator_credentials (run_id TEXT PRIMARY KEY, at TEXT NOT NULL);`,
+  // v3: every rotated-out refresh token hash, so reuse of any earlier generation revokes its session (ADR 5060).
+  `CREATE TABLE refresh_retired (hash TEXT PRIMARY KEY, session TEXT NOT NULL, at TEXT NOT NULL);
+   CREATE INDEX refresh_retired_at ON refresh_retired(at);`,
 ];
 
 export function openDb(path = ":memory:"): Db {

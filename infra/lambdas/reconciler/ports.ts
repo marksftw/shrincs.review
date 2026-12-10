@@ -4,7 +4,8 @@
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 
 export interface HookDelivery {
-  id: number;
+  /** Decimal digits exactly as GitHub sent them (int64; may exceed 2^53, so never a JS number). */
+  id: string;
   guid: string; // X-GitHub-Delivery; redeliveries keep the guid
   delivered_at: string;
   redelivery: boolean;
@@ -16,10 +17,24 @@ export interface HookDelivery {
 export interface ReconcilerBrokerPort {
   /** GET /app/hook/deliveries?per_page=&cursor= (newest first). */
   listHookDeliveries(q: { per_page: number; cursor?: string }): Promise<{ deliveries: HookDelivery[]; next_cursor?: string }>;
-  /** POST /app/hook/deliveries/{delivery_id}/attempts */
-  redeliverHookDelivery(id: number): Promise<void>;
-  /** GET /repos/{owner}/{repo}/issues?state=open&labels= (PRs carry `pull_request`). Needs issues:read on the broker. */
+  /**
+   * POST /app/hook/deliveries/{delivery_id}/attempts. Throws RedeliveryRefusedError when GitHub answered with an
+   * error status; any other error means the broker itself could not be used.
+   */
+  redeliverHookDelivery(id: string): Promise<void>;
+  /** GET /repos/{owner}/{repo}/issues?state=open&labels=hygiene:lease-unverified (PRs carry `pull_request`), run by broker-reconciler. */
   listIssues(q: { state: "open"; labels: string; per_page: number; page: number }): Promise<{ number: number; pull_request?: unknown }[]>;
+}
+
+/** GitHub refused one redelivery (`status` from the broker; undefined when GitHub gave none). */
+export class RedeliveryRefusedError extends Error {
+  override name = "RedeliveryRefusedError";
+  constructor(
+    readonly id: string,
+    readonly status: number | undefined,
+  ) {
+    super(`redelivery of ${id} refused by GitHub (${status ?? "no status"})`);
+  }
 }
 
 export interface ReconcilerCheckpoint {
@@ -40,4 +55,7 @@ export interface ReconcilerDeps {
   invokeHygiene(ev: NormalizedEvent): Promise<void>;
   now(): Date;
   log(msg: string, data?: Record<string, unknown>): void;
+  /** warn/error lines (default: `log`). */
+  warn?(msg: string, data?: Record<string, unknown>): void;
+  error?(msg: string, data?: Record<string, unknown>): void;
 }

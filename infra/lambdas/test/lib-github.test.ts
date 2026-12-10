@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AnonymousTokenSource, StaticTokenSource } from "../lib/broker-client.ts";
 import { fakeFetch, jsonResponse, type FakeRoute } from "../lib/fakes.ts";
-import { API_VERSION, BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, parseLink } from "../lib/github.ts";
+import { API_VERSION, BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, hookDeliveryId, parseHookDeliveries, parseLink } from "../lib/github.ts";
 
 const API = "https://api.github.test";
 const REPO = "shrincsnet/shrincs.review";
@@ -174,8 +174,18 @@ describe("GitHubClient", () => {
     expect((await gh.getReleaseByTag("v1"))?.id).toBe(1);
     expect(await gh.getReleaseByTag("v2")).toBeUndefined();
     const d = await gh.listHookDeliveries();
-    expect(d.deliveries[0]!.id).toBe(9);
+    expect(d.deliveries[0]!.id).toBe("9");
     expect(d.next).toBe("abc");
+  });
+
+  it("keeps int64 hook delivery IDs exact (a JSON number above 2^53 loses digits)", () => {
+    const d = parseHookDeliveries('[{"id":9007199254740993,"guid":"g","status_code":502,"duration":0.5},{"id":12,"guid":"h"}]');
+    expect(d.map((x) => x.id)).toEqual(["9007199254740993", "12"]);
+    expect(JSON.parse('{"id":9007199254740993}').id).toBe(9007199254740992); // what plain JSON.parse does
+    expect(() => parseHookDeliveries('{"message":"x"}')).toThrow(/array/);
+    expect(hookDeliveryId(42)).toBe("42");
+    expect(() => hookDeliveryId(2 ** 53)).toThrow();
+    expect(() => hookDeliveryId("0")).toThrow();
   });
 
   it("parses Link headers", () => {

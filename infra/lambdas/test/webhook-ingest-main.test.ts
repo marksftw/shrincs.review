@@ -3,7 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
 import { FakeInvoker, MemoryObjectStore, MemoryQueue, StaticSecrets, fakeFetch, jsonResponse } from "../lib/fakes.ts";
-import { bodyHash, signGithub, sideRoutesFor, toApiEvent } from "../webhook-ingest/core.ts";
+import { SITE_TRIGGERS, bodyHash, signGithub, sideRoutesFor, toApiEvent } from "../webhook-ingest/core.ts";
+import { ALLOWED_TRIGGERS } from "../site-deployer/attestation.ts";
 import { configFromEnv, makeWebhookHandler, parseBotSenderIds, REQUIRED_ENV } from "../webhook-ingest/main.ts";
 
 const WEBHOOK = "whsec-test";
@@ -121,6 +122,22 @@ describe("webhook-ingest main", () => {
     expect(site.workflow_run).toMatchObject({ id: 99, head_sha: "d".repeat(40) });
     const cs = w.invoker.calls.find((c) => c.name === env.MERGE_QUEUE_FUNCTION_NAME)!.payload as { check: { pull_requests: number[] } };
     expect(cs.check.pull_requests).toEqual([12]);
+  });
+
+  it("also invokes site-deployer for a workflow_dispatch site run on main (republish), never for other triggers or branches", async () => {
+    const cfg = { siteWorkflowPath: ".github/workflows/site.yml", platformRepo: REPO };
+    const run = { id: 100, path: ".github/workflows/site.yml", head_branch: "main", head_sha: "e".repeat(40), event: "workflow_dispatch", status: "completed", conclusion: "success" };
+    const routes = (w: Record<string, unknown>, repo: Record<string, unknown> = repository) => sideRoutesFor("workflow_run", "completed", { repository: repo, workflow_run: w }, cfg);
+    expect(routes(run)).toContain("site-deployer");
+    expect(routes({ ...run, event: "push" })).toContain("site-deployer");
+    for (const bad of [{ event: "pull_request" }, { event: "schedule" }, { event: "workflow_run" }, { head_branch: "feature" }, { conclusion: "failure" }, { path: ".github/workflows/other.yml" }])
+      expect(routes({ ...run, ...bad }), JSON.stringify(bad)).not.toContain("site-deployer");
+    // Only main, even if the repository's default branch were something else (the attestation pins refs/heads/main).
+    expect(routes({ ...run, head_branch: "integration" }, { ...repository, default_branch: "integration" })).not.toContain("site-deployer");
+    expect(SITE_TRIGGERS).toEqual(ALLOWED_TRIGGERS);
+    const w = world();
+    await w.h(event("workflow_run", { action: "completed", repository, workflow_run: run }, "d-wd"));
+    expect(w.invoker.calls.filter((c) => c.name === env.SITE_DEPLOYER_FUNCTION_NAME)).toHaveLength(1);
   });
 
   it("ignores events from repositories outside CONTENT_REPO / PLATFORM_REPO", async () => {

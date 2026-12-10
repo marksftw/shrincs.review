@@ -44,7 +44,7 @@ export class TrustedConfigLoader {
   async load(gh: GitHubClient): Promise<TrustedConfig> {
     const c = this.cached;
     if (c && this.now() - c.at < this.ttlMs) return c.value;
-    const sha = await gh.getRef(`heads/${this.branch}`);
+    const sha = await gh.getBranchSha(this.branch); // BaseBranchMissingError until main exists (ADR 5062)
     if (c && c.value.sha === sha) {
       this.cached = { value: c.value, at: this.now() };
       return c.value;

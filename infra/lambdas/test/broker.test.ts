@@ -101,10 +101,13 @@ describe("broker", () => {
     await expect(broker.handle({})).rejects.toThrow(/supports only/);
     await expect(broker.installationToken()).rejects.toThrow(/never returns tokens/);
     const list = await broker.handle({ action: "list-deliveries", since: new Date(T0 - 3600_000).toISOString() });
-    expect(list).toEqual({ deliveries: [{ id: 3, guid: "g3", delivered_at: new Date(T0 - 1000).toISOString(), redelivery: false, status_code: 502, event: "pull_request", action: "opened" }], truncated: false });
-    const red = await broker.handle({ action: "redeliver", ids: [3, 13] });
-    expect(red).toEqual({ results: [{ id: 3, ok: true }, { id: 13, ok: false, status: 422 }] });
-    await expect(broker.handle({ action: "redeliver", ids: ["3"] })).rejects.toThrow(/positive integers/);
+    expect(list).toEqual({ deliveries: [{ id: "3", guid: "g3", delivered_at: new Date(T0 - 1000).toISOString(), redelivery: false, status_code: 502, event: "pull_request", action: "opened" }], truncated: false });
+    // IDs are decimal strings (int64-exact); safe-integer numbers are still accepted.
+    const red = await broker.handle({ action: "redeliver", ids: ["3", 13] });
+    expect(red).toEqual({ results: [{ id: "3", ok: true }, { id: "13", ok: false, status: 422 }] });
+    for (const bad of [[0], [-1], [1.5], [2 ** 53], ["03"], ["1e3"], ["9223372036854775808"], [null], [{}]])
+      await expect(broker.handle({ action: "redeliver", ids: bad })).rejects.toThrow(/positive int64/);
+    await expect(broker.handle({ action: "redeliver", ids: ["9223372036854775807"] })).resolves.toEqual({ results: [{ id: "9223372036854775807", ok: true }] });
     const all = JSON.stringify([list, red]);
     expect(all).not.toMatch(/eyJ|ghs_|Bearer/);
     expect(f.requests.every((r) => r.headers.authorization?.startsWith("Bearer eyJ"))).toBe(true);

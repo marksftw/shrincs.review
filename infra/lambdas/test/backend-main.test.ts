@@ -6,14 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
-import { StaticTokenSource } from "../lib/broker-client.ts";
 import { silentLogger } from "../lib/env.ts";
-import { FakeCompute, FakeInvoker, MemoryObjectStore, MemoryQueue, MemoryTable, StaticSecrets, fakeFetch, jsonResponse, type FakeRequest } from "../lib/fakes.ts";
+import { FakeCompute, FakeInvoker, FakeKmsSigner, MemoryObjectStore, MemoryQueue, MemoryTable, StaticSecrets, fakeFetch, jsonResponse, type FakeRequest } from "../lib/fakes.ts";
 import { makeDispatcherHandler } from "../dispatcher/main.ts";
 import { makeCollectorHandler } from "../result-collector/main.ts";
 import { makeReaperHandler } from "../reaper/main.ts";
 import { makeMergeQueueHandler } from "../merge-queue/main.ts";
 import { makeReconcilerHandler } from "../reconciler/main.ts";
+import { brokerFromEnv } from "../broker/main.ts";
+import { RESYNC_LABEL, RESYNC_SCOPE } from "../broker/core.ts";
 import { makeSweeperHandler } from "../sweeper/main.ts";
 import { writeTar } from "../result-collector/result.ts";
 import { instanceKey, jobId, type JobRecord } from "../dispatcher/jobs.ts";
@@ -160,27 +161,85 @@ describe("merge-queue main", () => {
     expect(gql).toEqual(["entry", "enqueue"]);
     expect(f.requests.every((q) => q.url.origin !== GH || q.headers.authorization === "Bearer ghs_test")).toBe(true);
   });
+
+  it("before main exists: merge-queue.base-missing and a clean empty run (ADR 5062)", async () => {
+    const lines: string[] = [];
+    const f = fakeFetch(
+      gh("GET", `/repos/${REPO}/contents/policy/paths.yaml`, () => jsonResponse({ message: "No commit found for the ref main" }, 404)),
+      gh("GET", `/repos/${REPO}/git/ref/heads/main`, () => jsonResponse({ message: "Git Repository is empty." }, 409)),
+    );
+    const h = makeMergeQueueHandler({ AWS_REGION: "us-east-1", CONTENT_REPO: REPO, BROKER_FUNCTION_NAME: "broker-merge", GITHUB_API_BASE: GH },
+      { invoker: new FakeInvoker({ "broker-merge": brokerToken }), fetch: f, sleep: async () => {}, logger: { ...silentLogger, warn: (m: string) => void lines.push(m) } });
+    expect(await h({})).toEqual({ enqueued: [], skipped: {}, calls: 2, truncated: false, base_missing: true });
+    expect(lines).toEqual(["merge-queue.base-missing"]);
+  });
 });
 
 describe("reconciler main", () => {
   it("lists and redelivers through broker-reconciler, checkpoints in S3, and re-syncs once the Task API answers", async () => {
     const broker = new FakeInvoker({
-      "broker-reconciler": (p: { action: string; ids?: number[] }) => p.action === "list-deliveries"
-        ? { deliveries: [{ id: 3, guid: "g-1", delivered_at: "2026-12-10T11:00:00Z", redelivery: false, status_code: 502, event: "pull_request", action: "opened" }], truncated: false }
+      "broker-reconciler": (p: { action: string; ids?: string[] }) => p.action === "list-deliveries"
+        ? { deliveries: [{ id: "3", guid: "g-1", delivered_at: "2026-12-10T11:00:00Z", redelivery: false, status_code: 502, event: "pull_request", action: "opened" }], truncated: false }
+        : p.action === "list-lease-unverified" ? { issues: [{ number: 5, pull_request: true }, { number: 6, pull_request: false }] }
         : { results: (p.ids ?? []).map((id) => ({ id, ok: true })) },
     });
     const store = new MemoryObjectStore();
-    const f = fakeFetch(
-      api("GET", "/internal/leases/verify", (r) => (signed(r) ? jsonResponse({ lease: "LSE-000000", valid: false, reason: "unknown-lease" }) : jsonResponse({}, 401))),
-      gh("GET", `/repos/${REPO}/issues`, () => jsonResponse([{ number: 5, pull_request: {} }])),
-    );
+    const f = fakeFetch(api("GET", "/internal/leases/verify", (r) => (signed(r) ? jsonResponse({ lease: "LSE-000000", valid: false, reason: "unknown-lease" }) : jsonResponse({}, 401))));
     const h = makeReconcilerHandler({ ...base, BROKER_FUNCTION_NAME: "broker-reconciler", HYGIENE_FUNCTION_NAME: "hygiene", CHECKPOINT_BUCKET: "audit" },
-      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: broker, store, resyncTokens: new StaticTokenSource("ghs_read"), fetch: f, sleep: async () => {}, now, logger: silentLogger });
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: broker, store, fetch: f, sleep: async () => {}, now, logger: silentLogger });
     const r = await h();
-    expect(r).toMatchObject({ redelivered: ["g-1"], resynced: [5], api_reachable: true });
-    expect(broker.calls.map((c) => (c.payload as { action?: string }).action ?? c.name)).toEqual(["list-deliveries", "redeliver", "hygiene"]);
+    expect(r).toMatchObject({ redelivered: ["g-1"], resynced: [5], api_reachable: true, errors: [] });
+    expect(broker.calls.map((c) => (c.payload as { action?: string }).action ?? c.name)).toEqual(["list-deliveries", "redeliver", "list-lease-unverified", "hygiene"]);
     expect(JSON.parse((await store.get("audit", "reconciler/checkpoint.json"))!.toString()).redelivered).toHaveProperty("g-1");
     expect((await h()).redelivered).toEqual([]);
+  });
+
+  // Regression (staging, session 3): GitHub delivery IDs are int64. Through the real broker, an ID above 2^53 was
+  // rounded by JSON.parse, the broker then refused it ("ids must be positive integers") and the run failed unhandled.
+  it("redelivers an int64 delivery ID exactly, end to end through the real broker, and re-syncs via the same broker", async () => {
+    const BIG = "9007199254740993"; // 2^53 + 1: a JS number would become ...992
+    const ghCalls: string[] = [];
+    const minted: Record<string, string>[] = [];
+    const ghFetch = fakeFetch(
+      gh("GET", "/app/hook/deliveries", () => new Response(
+        `[{"id":${BIG},"guid":"0b989ba4-242f-11e5-81e1-c7b6966d2516","delivered_at":"2026-12-10T11:00:00Z","redelivery":false,"duration":0.27,"status":"Invalid HTTP Response: 502","status_code":502,"event":"pull_request","action":"opened","installation_id":1,"repository_id":2,"throttled_at":null},` +
+        `{"id":9007199254740995,"guid":"1c989ba4-242f-11e5-81e1-c7b6966d2516","delivered_at":"2026-12-10T10:00:00Z","redelivery":false,"duration":0.1,"status":"OK","status_code":200,"event":"push","action":null}]`,
+        { status: 200, headers: { "content-type": "application/json; charset=utf-8" } })),
+      gh("POST", /^\/app\/hook\/deliveries\/\d+\/attempts$/, (r) => (ghCalls.push(r.url.pathname), jsonResponse({}, 202))),
+      gh("POST", "/app/installations/42/access_tokens", (r) => {
+        const body = JSON.parse(r.body) as { permissions: Record<string, string> };
+        minted.push(body.permissions);
+        return jsonResponse({ token: "ghs_internal", expires_at: new Date(NOW.getTime() + 3600_000).toISOString(), permissions: { ...body.permissions, metadata: "read" } }, 201);
+      }),
+      gh("GET", `/repos/${REPO}/issues`, (r) => (ghCalls.push(`${r.url.pathname}?labels=${r.url.searchParams.get("labels")} ${r.headers.authorization}`), jsonResponse([{ number: 5, pull_request: {} }]))),
+      api("GET", "/internal/leases/verify", () => jsonResponse({ lease: "LSE-000000", valid: false, reason: "unknown-lease" })),
+    );
+    const real = brokerFromEnv({ BROKER_APP: "bot", BROKER_MODE: "reconciler", KMS_KEY_ID: "alias/bot", GITHUB_APP_ID: "12345", GITHUB_INSTALLATION_ID: "42", CONTENT_REPO: REPO, AWS_REGION: "us-east-1", GITHUB_API_BASE: GH },
+      { signer: new FakeKmsSigner(), fetch: ghFetch, sleep: async () => {}, now: () => NOW.getTime() });
+    const invoker = new FakeInvoker({ "broker-reconciler": (p) => real.handle(p) }); // JSON round trip, like Lambda
+    const h = makeReconcilerHandler({ ...base, BROKER_FUNCTION_NAME: "broker-reconciler", HYGIENE_FUNCTION_NAME: "hygiene", CHECKPOINT_BUCKET: "audit" },
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker, store: new MemoryObjectStore(), fetch: ghFetch, sleep: async () => {}, now, logger: silentLogger });
+    const r = await h();
+    expect(r).toMatchObject({ redelivered: ["0b989ba4-242f-11e5-81e1-c7b6966d2516"], resynced: [5], errors: [] });
+    expect(invoker.calls[1]!.payload).toEqual({ action: "redeliver", ids: [BIG] });
+    expect(ghCalls).toEqual([`/app/hook/deliveries/${BIG}/attempts`, `/repos/${REPO}/issues?labels=${RESYNC_LABEL} Bearer ghs_internal`]);
+    expect(minted).toEqual([RESYNC_SCOPE]);
+    // The read-only token never leaves the broker.
+    expect(JSON.stringify(invoker.calls)).not.toContain("ghs_internal");
+  });
+
+  it("a redelivery GitHub refuses is counted, and the run fails only after finishing (Errors alarm)", async () => {
+    const broker = new FakeInvoker({
+      "broker-reconciler": (p: { action: string; ids?: string[] }) => p.action === "list-deliveries"
+        ? { deliveries: ["1", "2"].map((id) => ({ id, guid: `g-${id}`, delivered_at: "2026-12-10T11:00:00Z", redelivery: false, status_code: 502, event: "push", action: null })), truncated: false }
+        : p.action === "list-lease-unverified" ? { issues: [] }
+        : { results: (p.ids ?? []).map((id) => (id === "1" ? { id, ok: false, status: 503 } : { id, ok: true })) },
+    });
+    const f = fakeFetch(api("GET", "/internal/leases/verify", () => jsonResponse({})));
+    const h = makeReconcilerHandler({ ...base, BROKER_FUNCTION_NAME: "broker-reconciler", HYGIENE_FUNCTION_NAME: "hygiene", CHECKPOINT_BUCKET: "audit" },
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: broker, store: new MemoryObjectStore(), fetch: f, sleep: async () => {}, now, logger: silentLogger });
+    await expect(h()).rejects.toThrow(/ReconcilerRunError|1 error/);
+    expect(broker.calls.filter((c) => (c.payload as { action?: string }).action === "redeliver").map((c) => (c.payload as { ids: string[] }).ids)).toEqual([["1"], ["2"]]);
   });
 });
 
@@ -211,6 +270,17 @@ describe("sweeper main", () => {
     expect(labels).toEqual([{ labels: ["kind:proposal", "hygiene:conflict"] }]);
     const st = JSON.parse((await store.get("audit", "sweeper/state.json"))!.toString());
     expect(st).toMatchObject({ phase: "done", main_sha: SHA, conflict_since: { 4: NOW.toISOString() } });
+  });
+
+  it("before main exists: sweeper.base-missing, no error, and the day's sweep is not marked done (ADR 5062)", async () => {
+    const lines: string[] = [];
+    const f = fakeFetch(gh("GET", `/repos/${REPO}/git/ref/heads/main`, () => jsonResponse({ message: "Not Found" }, 404)));
+    const store = new MemoryObjectStore();
+    const h = makeSweeperHandler({ ...base, BROKER_FUNCTION_NAME: "broker-sweeper", CHECKPOINT_BUCKET: "audit" },
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: new FakeInvoker({ "broker-sweeper": brokerToken }), store, fetch: f, sleep: async () => {}, now, logger: { ...silentLogger, warn: (m: string) => void lines.push(m) }, scratchDir: mkdtempSync(join(tmpdir(), "sweep-")) });
+    expect(await h({}, { getRemainingTimeInMillis: () => 600_000 })).toMatchObject({ done: false, skipped: "base-missing" });
+    expect(lines).toEqual(["sweeper.base-missing"]);
+    expect(JSON.parse((await store.get("audit", "sweeper/state.json"))!.toString())).toMatchObject({ phase: "discussions" });
   });
 });
 

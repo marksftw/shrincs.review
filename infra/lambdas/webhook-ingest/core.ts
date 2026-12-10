@@ -199,10 +199,13 @@ export function routesFor(eventName: string, action: string | null, p: Json): Ro
   }
 }
 
+/** Site workflow runs that trigger site-deployer; same triggers as site-deployer/attestation.ts ALLOWED_TRIGGERS. */
+export const SITE_TRIGGERS: readonly string[] = ["push", "workflow_dispatch"];
+export const SITE_BRANCH = "main";
+
 /** Extra fan-out for main.ts: merge-queue, site-deployer and the orchestrator event queue (ADR 5024). */
 export function sideRoutesFor(eventName: string, action: string | null, p: Json, cfg: SideRouteConfig): SideRoute[] {
   const r: SideRoute[] = [];
-  const defaultBranch = str(p.repository?.default_branch) ?? "main";
   // merge-queue re-evaluates when something that gates enqueueing changes.
   // Only the required `shrincs-gate` run gates enqueueing; informational job checks (`shrincs-job/*`) do not.
   if (eventName === "check_run" && action === "completed" && str(p.check_run?.name) === "shrincs-gate") r.push("merge-queue");
@@ -210,10 +213,11 @@ export function sideRoutesFor(eventName: string, action: string | null, p: Json,
   if (eventName === "pull_request_review" && (action === "submitted" || action === "dismissed")) r.push("merge-queue");
   if (eventName === "merge_group" && action === "destroyed") r.push("merge-queue");
   if (eventName === "pull_request" && (action === "ready_for_review" || action === "labeled" || action === "unlabeled")) r.push("merge-queue");
-  // site-deployer: a successful push-triggered run of the site workflow on the platform repo's default branch.
+  // site-deployer: a successful push- or workflow_dispatch-triggered run (the republish path, launch runbook) of the
+  // site workflow on the platform repo's main, the only ref the deployer's attestation check accepts.
   const w = p.workflow_run;
   if (eventName === "workflow_run" && action === "completed" && w && str(p.repository?.full_name) === cfg.platformRepo &&
-      str(w.path) === cfg.siteWorkflowPath && str(w.head_branch) === defaultBranch && str(w.event) === "push" && str(w.conclusion) === "success") {
+      str(w.path) === cfg.siteWorkflowPath && str(w.head_branch) === SITE_BRANCH && SITE_TRIGGERS.includes(str(w.event) ?? "") && str(w.conclusion) === "success") {
     r.push("site-deployer");
   }
   // Orchestrator event passes are triggered by new submissions (03 §2.3 C); it debounces itself.
