@@ -23,7 +23,12 @@ export interface ReleaseAsset {
   id: number;
   name: string;
   size: number;
+  /** Login of the account that uploaded the asset (GitHub `uploader.login`). */
+  uploader?: string;
 }
+
+/** site-publish uploads with GITHUB_TOKEN, so every asset's uploader is the Actions bot (UNVERIFIED login form). */
+export const PUBLISH_UPLOADER = "github-actions[bot]";
 
 /** GitHub, through `broker-deployer` (contents:read) while the repo is private. */
 export interface GithubPort {
@@ -54,6 +59,12 @@ export interface DeployConfig {
   sitePrefix: string;
   releaseTag: string;
   workflowPath: string;
+  /** Ref the attested build must come from (default refs/heads/main). */
+  ref?: string;
+  /** Rollback floor: the candidate must equal this commit or be ahead of it (MIN_SITE_SHA). */
+  minSha?: string;
+  /** Required uploader of the release assets; default PUBLISH_UPLOADER. */
+  uploader?: string;
   limits?: UntarLimits;
 }
 
@@ -70,6 +81,8 @@ export interface DeployState {
   run_id: number;
   digest: string;
   deployed_at: string;
+  /** Signing time of the deployed attestation (absent in states written before it was recorded). */
+  signed_at?: string;
   /** Site-relative path → sha256 hex of what was uploaded. */
   files: Record<string, string>;
 }
@@ -201,9 +214,13 @@ async function run(cfg: DeployConfig, deps: DeployDeps, now: () => Date, log: No
 
   const release = await deps.github.getRelease(cfg.releaseTag);
   if (!release) return { outcome: "no-release" };
+  const uploader = cfg.uploader ?? PUBLISH_UPLOADER;
   const asset = (name: string) => {
     const matches = release.assets.filter((a) => a.name === name);
     if (matches.length !== 1) throw new DeployError("release", `release ${cfg.releaseTag} must have exactly one ${name}`);
+    // Pointer substitution: a person with contents:write can edit the release, but uploads made by hand show
+    // that person as uploader, not the workflow's GITHUB_TOKEN.
+    if (matches[0]!.uploader !== uploader) throw new DeployError("uploader", `${name} was uploaded by ${String(matches[0]!.uploader)}, not ${uploader}`);
     return matches[0]!;
   };
   const pointer = parsePointer(await deps.github.downloadAsset(asset(POINTER_ASSET), MAX_POINTER_BYTES));
@@ -213,24 +230,38 @@ async function run(cfg: DeployConfig, deps: DeployDeps, now: () => Date, log: No
   if (state && state.sha === pointer.sha && state.digest === pointer.digest) return { outcome: "up-to-date", sha: pointer.sha };
 
   // Digest first (cheap), then the attestation that binds digest, commit, run, workflow and ref together.
-  const tgz = await deps.github.downloadAsset(asset(SITE_ASSET), limits.maxCompressedBytes);
+  let tgz: Uint8Array | undefined = await deps.github.downloadAsset(asset(SITE_ASSET), limits.maxCompressedBytes);
   const digest = sha256(tgz);
   if (digest !== pointer.digest) throw new DeployError("digest", `${SITE_ASSET} sha256 ${digest} does not match ${POINTER_ASSET} ${pointer.digest}`);
   const bundle = new TextDecoder().decode(await deps.github.downloadAsset(asset(BUNDLE_ASSET), MAX_BUNDLE_BYTES));
   const verified = verifyAttestation(
     bundle,
-    { repo: cfg.repo, workflowPath: cfg.workflowPath, ref: MAIN_REF, digest, sha: pointer.sha, runId: pointer.run_id, subjectName: SITE_ASSET },
+    { repo: cfg.repo, workflowPath: cfg.workflowPath, ref: cfg.ref ?? MAIN_REF, digest, sha: pointer.sha, runId: pointer.run_id, subjectName: SITE_ASSET },
     deps.roots,
   );
   log("attestation verified", { sha: verified.sha, run_id: verified.runId, signed_at: verified.signedAt.toISOString(), timestamps: verified.timestamps });
 
-  // Only move forward along main.
-  if (state) {
-    const status = await deps.github.compare(state.sha, pointer.sha);
-    if (status !== "ahead") throw new DeployError("not-ancestor", `${pointer.sha} is ${status} relative to deployed ${state.sha}`);
+  // Rollback floor (MIN_SITE_SHA): holds even when state.json is missing.
+  if (cfg.minSha && cfg.minSha !== pointer.sha) {
+    const status = await deps.github.compare(cfg.minSha, pointer.sha);
+    if (status !== "ahead") throw new DeployError("below-floor", `${pointer.sha} is ${status} relative to MIN_SITE_SHA ${cfg.minSha}`);
   }
 
+  // Only move forward along main. The same commit with a new digest (a rebuild, e.g. after SITE_ORIGIN changed)
+  // is allowed; so is any commit ahead. Either way the workflow run must be newer than the deployed one, so an
+  // edited pointer can't swap in an older attested build (run IDs only grow; re-runs keep their ID).
+  if (state) {
+    if (state.sha !== pointer.sha) {
+      const status = await deps.github.compare(state.sha, pointer.sha);
+      if (status !== "ahead") throw new DeployError("not-ancestor", `${pointer.sha} is ${status} relative to deployed ${state.sha}`);
+    }
+    if (!(pointer.run_id > state.run_id)) throw new DeployError("stale-run", `run ${pointer.run_id} is not newer than deployed run ${state.run_id}`);
+    if (state.signed_at && verified.signedAt.getTime() < Date.parse(state.signed_at)) throw new DeployError("stale-run", `attestation signed ${verified.signedAt.toISOString()} predates the deployed one (${state.signed_at})`);
+  }
+
+  // Unpacked files are views into the decompressed tar; drop the compressed bytes as soon as possible.
   const files = untarGz(tgz, limits);
+  tgz = undefined;
   const next: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const f of files) next[f.path] = sha256(f.body);
   const before = (p: string) => (state && Object.hasOwn(state.files, p) ? state.files[p] : undefined);
@@ -253,7 +284,7 @@ async function run(cfg: DeployConfig, deps: DeployDeps, now: () => Date, log: No
   if (paths.length > MAX_INVALIDATION_PATHS) paths = ["/*"];
   if (paths.length) await deps.cdn.invalidate(paths, `site-${pointer.sha}-${pointer.run_id}`);
 
-  const newState: DeployState = { sha: pointer.sha, run_id: pointer.run_id, digest, deployed_at: now().toISOString(), files: next };
+  const newState: DeployState = { sha: pointer.sha, run_id: pointer.run_id, digest, deployed_at: now().toISOString(), signed_at: verified.signedAt.toISOString(), files: next };
   await deps.store.putState(stateKey, `${JSON.stringify(newState, null, 2)}\n`, prev?.etag);
   log("deployed", { sha: pointer.sha, uploaded: ordered.length, deleted: stale.length, invalidated: paths.length });
   return { outcome: "deployed", sha: pointer.sha, uploaded: ordered.length, deleted: stale.length, invalidated: paths.length };

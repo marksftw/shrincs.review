@@ -8,7 +8,7 @@ import { FULCIO, GITHUB_ACTIONS_ISSUER, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_
 import { BUNDLE_ASSET, POINTER_ASSET, SITE_ASSET, cacheControl, contentType, deploy, htmlPaths, parsePointer, validatePrefix, type DeployConfig, type GithubPort, type ReleaseAsset, type StorePort } from "../site-deployer/handler.ts";
 import { DEFAULT_LIMITS, makeTar, safePath, untarGz } from "../site-deployer/untar.ts";
 import { DEFAULTS, OPTIONAL_ENV, REQUIRED_ENV, handler, loadBundledRoots, loadConfig, makeSiteDeployer, readCapped } from "../site-deployer/main.ts";
-import { silentLogger } from "../lib/env.ts";
+import { makeLogger } from "../lib/env.ts";
 import { FakeCdn, FakeInvoker, MemoryObjectStore, fakeFetch, jsonResponse } from "../lib/fakes.ts";
 
 // ---------------------------------------------------------------- test PKI
@@ -195,7 +195,10 @@ describe("attestation verification", () => {
   it("rejects the wrong repository", () => reject({ digest: DIGEST, id: { repo: "attacker/shrincs.review" } }, /^identity/));
   it("rejects the wrong issuer", () => reject({ digest: DIGEST, id: { issuer: "https://accounts.example.com" } }, /^identity: issuer/));
   it("rejects a self-hosted runner", () => reject({ digest: DIGEST, id: { runner: "self-hosted" } }, /runner environment/));
-  it("rejects a non-push trigger", () => reject({ digest: DIGEST, id: { trigger: "workflow_dispatch" } }, /build trigger/));
+  it("rejects a trigger other than push or workflow_dispatch", () => reject({ digest: DIGEST, id: { trigger: "pull_request" } }, /build trigger/));
+  it("accepts a workflow_dispatch run on main", () => {
+    expect(verifyAttestation(makeBundle({ digest: DIGEST, id: { trigger: "workflow_dispatch" } }), expected(DIGEST), ROOTS).sha).toBe(SHA1);
+  });
   it("rejects a commit other than the pointer's", () => reject({ digest: DIGEST, id: { sha: SHA2 } }, /source commit/));
   it("rejects a run other than the pointer's", () => reject({ digest: DIGEST, id: { runId: 1 } }, /run .* is not run 4242/));
   it("rejects a subject digest mismatch", () => reject({ digest: "cd".repeat(32) }, /^digest/));
@@ -223,6 +226,9 @@ describe("safe unpacking", () => {
   it("unpacks regular files and skips directories", () => {
     const files = untarGz(tgz([{ name: "./", type: "5" }, { name: "./index.html", body: "<h1>hi</h1>" }, { name: "./_astro/", type: "5" }, { name: "./_astro/a.Bc12_x9Z.css", body: "a{}" }]));
     expect(files.map((f) => f.path)).toEqual(["index.html", "_astro/a.Bc12_x9Z.css"]);
+    // Bodies are views into one decompressed buffer, not per-file copies.
+    expect(files[0]!.body.buffer).toBe(files[1]!.body.buffer);
+    expect(Buffer.from(files[1]!.body).toString()).toBe("a{}");
   });
 
   it.each([["../evil.html"], ["./../../etc/passwd"], ["/etc/passwd"], ["a/../../b"], ["a\\..\\b"], ["a//b"], ["_deploy/state.json"], ["bad\u0001name"]])("rejects the path %j", (name) => {
@@ -269,9 +275,10 @@ class FakeGithub implements GithubPort {
   compares: [string, string][] = [];
   status: Record<string, "ahead" | "behind" | "identical" | "diverged"> = {};
   release = true;
+  uploader: Record<string, string> = {};
   async getRelease() {
     if (!this.release) return undefined;
-    return { assets: [...this.assets.entries()].map(([name, b], i): ReleaseAsset => ({ id: i + 1, name, size: b.length })) };
+    return { assets: [...this.assets.entries()].map(([name, b], i): ReleaseAsset => ({ id: i + 1, name, size: b.length, uploader: this.uploader[name] ?? "github-actions[bot]" })) };
   }
   async downloadAsset(a: ReleaseAsset, max: number) {
     const b = this.assets.get(a.name)!;
@@ -387,6 +394,54 @@ describe("deploy", () => {
     expect(s.store.puts).toEqual([]);
   });
 
+  it("accepts the same commit with a new digest from a newer run, but not from an older or equal run", async () => {
+    const s = setup();
+    s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
+    await deploy(CFG, s.deps, now);
+    // Rebuild of the same commit (e.g. SITE_ORIGIN changed at launch): equal is not "behind".
+    s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V2 });
+    expect(await deploy(CFG, s.deps, now)).toMatchObject({ outcome: "rejected", code: "stale-run" });
+    s.github.publish({ sha: SHA1, runId: 4250, files: SITE_V2 });
+    expect(await deploy(CFG, s.deps, now)).toMatchObject({ outcome: "deployed", sha: SHA1 });
+    expect(s.github.compares).toEqual([]);
+    // An edited pointer naming an older attested build of the same commit is refused.
+    s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
+    expect(await deploy(CFG, s.deps, now)).toMatchObject({ outcome: "rejected", code: "stale-run" });
+  });
+
+  it("refuses an older attested build that is still ahead (pointer substitution)", async () => {
+    const s = setup();
+    s.github.publish({ sha: SHA1, runId: 5000, files: SITE_V1 });
+    await deploy(CFG, s.deps, now);
+    s.github.status[`${SHA1}...${SHA2}`] = "ahead";
+    s.github.publish({ sha: SHA2, runId: 4999, files: SITE_V2 });
+    expect(await deploy(CFG, s.deps, now)).toMatchObject({ outcome: "rejected", code: "stale-run" });
+  });
+
+  it("refuses release assets not uploaded by the publish workflow", async () => {
+    const s = setup();
+    s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
+    s.github.uploader[POINTER_ASSET] = "some-maintainer";
+    expect(await deploy(CFG, s.deps, now)).toMatchObject({ outcome: "rejected", code: "uploader" });
+    expect(s.store.puts).toEqual([]);
+  });
+
+  it("enforces the MIN_SITE_SHA rollback floor even without state.json", async () => {
+    const floor = "3333333333333333333333333333333333333333";
+    for (const [status, outcome] of [["behind", "rejected"], ["diverged", "rejected"], ["identical", "rejected"], ["ahead", "deployed"]] as const) {
+      const s = setup();
+      s.github.status[`${floor}...${SHA1}`] = status;
+      s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
+      const r = await deploy({ ...CFG, minSha: floor }, s.deps, now);
+      expect(r.outcome, status).toBe(outcome);
+      if (outcome === "rejected") expect(r).toMatchObject({ code: "below-floor" });
+    }
+    const s = setup();
+    s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
+    expect(await deploy({ ...CFG, minSha: SHA1 }, s.deps, now)).toMatchObject({ outcome: "deployed" });
+    expect(s.github.compares).toEqual([]);
+  });
+
   it("rejects when site.tgz does not match the pointer digest", async () => {
     const s = setup();
     s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1, pointerDigest: "00".repeat(32) });
@@ -463,14 +518,24 @@ describe("helpers and configuration", () => {
   });
 
   it("main.ts exports REQUIRED_ENV, defaults, and the bundled (still empty) trust roots", () => {
-    expect([...REQUIRED_ENV]).toEqual(["SITE_BUCKET", "DISTRIBUTION_ID", "CONTENT_REPO", "BROKER_FUNCTION_NAME", "AWS_REGION"]);
-    expect([...OPTIONAL_ENV]).toEqual(["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"]);
-    expect(DEFAULTS).toEqual({ CONTENT_REPO: "shrincsnet/shrincs.review", SITE_PREFIX: "site/", RELEASE_TAG: "site-current", WORKFLOW_PATH: ".github/workflows/site.yml" });
-    const env = { SITE_BUCKET: "b", DISTRIBUTION_ID: "E1", BROKER_FUNCTION_NAME: "broker-deployer", AWS_REGION: "us-east-1" };
-    expect(loadConfig(env)).toMatchObject({ repo: REPO, sitePrefix: "site/", releaseTag: "site-current", workflowPath: WORKFLOW, bucket: "b", callBudget: 30 });
+    expect([...REQUIRED_ENV]).toEqual(["SITE_BUCKET", "DISTRIBUTION_ID", "PLATFORM_REPO", "ATTESTATION_SIGNER_WORKFLOW", "BROKER_FUNCTION_NAME", "AWS_REGION"]);
+    expect([...OPTIONAL_ENV]).toEqual(["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "ATTESTATION_REF", "MIN_SITE_SHA", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"]);
+    expect(DEFAULTS).toEqual({ SITE_PREFIX: "site/", RELEASE_TAG: "site-current", WORKFLOW_PATH: ".github/workflows/site.yml", ATTESTATION_REF: "refs/heads/main" });
+    const env = { SITE_BUCKET: "b", DISTRIBUTION_ID: "E1", PLATFORM_REPO: REPO, ATTESTATION_SIGNER_WORKFLOW: `${REPO}/${WORKFLOW}`, BROKER_FUNCTION_NAME: "broker-deployer", AWS_REGION: "us-east-1" };
+    expect(loadConfig(env)).toMatchObject({ repo: REPO, sitePrefix: "site/", releaseTag: "site-current", workflowPath: WORKFLOW, ref: "refs/heads/main", bucket: "b", callBudget: 30, minSha: undefined });
+    // The signer comes from PLATFORM_REPO + ATTESTATION_SIGNER_WORKFLOW, never from CONTENT_REPO.
+    expect(loadConfig({ ...env, CONTENT_REPO: "someone/content" }).repo).toBe(REPO);
+    expect(loadConfig({ ...env, PLATFORM_REPO: "o/platform", ATTESTATION_SIGNER_WORKFLOW: "o/platform/.github/workflows/build.yml" })).toMatchObject({ repo: "o/platform", workflowPath: ".github/workflows/build.yml" });
+    expect(() => loadConfig({ ...env, ATTESTATION_SIGNER_WORKFLOW: `other/repo/${WORKFLOW}` })).toThrow(/is not PLATFORM_REPO/);
+    expect(() => loadConfig({ ...env, ATTESTATION_SIGNER_WORKFLOW: "shrincsnet/shrincs.review" })).toThrow(/ATTESTATION_SIGNER_WORKFLOW must be/);
+    expect(() => loadConfig({ ...env, WORKFLOW_PATH: ".github/workflows/ci.yml" })).toThrow(/disagrees/);
+    expect(loadConfig({ ...env, WORKFLOW_PATH: WORKFLOW }).workflowPath).toBe(WORKFLOW);
+    expect(() => loadConfig({ ...env, ATTESTATION_REF: "refs/heads/dev" })).toThrow(/ATTESTATION_REF/);
+    expect(loadConfig({ ...env, MIN_SITE_SHA: SHA1 }).minSha).toBe(SHA1);
+    expect(() => loadConfig({ ...env, MIN_SITE_SHA: "abc" })).toThrow(/MIN_SITE_SHA/);
     expect(() => loadConfig({ ...env, SITE_PREFIX: "data/" })).toThrow(/data/);
     expect(() => loadConfig({ ...env, SITE_BUCKET: "" })).toThrow(/SITE_BUCKET/);
-    expect(() => loadConfig({ ...env, CONTENT_REPO: "not a repo" })).toThrow(/CONTENT_REPO/);
+    expect(() => loadConfig({ ...env, PLATFORM_REPO: "not a repo" })).toThrow(/PLATFORM_REPO/);
     expect(() => loadConfig({ ...env, WORKFLOW_PATH: "../x.yml" })).toThrow(/WORKFLOW_PATH/);
     expect(typeof handler).toBe("function");
     // The bundled trust roots are empty until the owner pins them, so verification fails closed.
@@ -488,12 +553,12 @@ describe("helpers and configuration", () => {
 // ---------------------------------------------------------------- main.ts handler with the lib fakes
 
 describe("main handler with lib fakes", () => {
-  const ENV = { SITE_BUCKET: "public-site", DISTRIBUTION_ID: "E123", BROKER_FUNCTION_NAME: "broker-deployer", AWS_REGION: "us-east-1" };
+  const ENV = { SITE_BUCKET: "public-site", DISTRIBUTION_ID: "E123", PLATFORM_REPO: REPO, ATTESTATION_SIGNER_WORKFLOW: `${REPO}/${WORKFLOW}`, BROKER_FUNCTION_NAME: "broker-deployer", AWS_REGION: "us-east-1" };
 
   function world() {
     const assets = new Map<number, { name: string; body: Uint8Array }>();
     const compare: Record<string, string> = {};
-    const release = () => ({ id: 1, tag_name: "site-current", draft: false, prerelease: true, assets: [...assets.entries()].map(([id, a]) => ({ id, name: a.name, size: a.body.length, content_type: "application/octet-stream" })) });
+    const release = () => ({ id: 1, tag_name: "site-current", draft: false, prerelease: true, assets: [...assets.entries()].map(([id, a]) => ({ id, name: a.name, size: a.body.length, content_type: "application/octet-stream", uploader: { login: "github-actions[bot]" } })) });
     const fetch = fakeFetch((req) => {
       const p = req.url.pathname;
       if (req.url.origin === "https://api.github.com") expect(req.headers.authorization).toMatch(/ghs_deployer/);
@@ -520,8 +585,10 @@ describe("main handler with lib fakes", () => {
     const store = new MemoryObjectStore();
     const cdn = new FakeCdn();
     const invoker = new FakeInvoker({ "broker-deployer": () => ({ token: "ghs_deployer", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: "read" } }) });
-    const run = makeSiteDeployer(loadConfig(ENV), { invoker, store, cdn, fetch, sleep: async () => {}, roots: ROOTS, logger: silentLogger, now });
-    return { run, publish, compare, store, cdn, invoker, fetch };
+    const lines: string[] = [];
+    const logger = makeLogger({ fn: "site-deployer" }, (line) => void lines.push(line));
+    const run = makeSiteDeployer(loadConfig(ENV), { invoker, store, cdn, fetch, sleep: async () => {}, roots: ROOTS, logger, now });
+    return { run, publish, compare, store, cdn, invoker, fetch, lines };
   }
 
   it("deploys through the broker token, S3 fake and CloudFront fake; then refuses a non-ancestor", async () => {
@@ -544,7 +611,13 @@ describe("main handler with lib fakes", () => {
     expect(await w.run()).toEqual({ outcome: "up-to-date", sha: SHA1 });
 
     w.publish(SHA2, 4243, SITE_V2);
+    w.lines.length = 0;
     expect(await w.run()).toMatchObject({ outcome: "rejected", code: "not-ancestor" });
+    // Exactly one structured line an alarm metric filter can match: { $.msg = "site-deployer.rejected" }.
+    const rejected = w.lines.map((l) => JSON.parse(l)).filter((l) => l.msg === "site-deployer.rejected");
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toMatchObject({ level: "warn", fn: "site-deployer", code: "not-ancestor" });
+    expect(typeof rejected[0].reason).toBe("string");
     w.compare[`${SHA1}...${SHA2}`] = "ahead";
     expect(await w.run()).toMatchObject({ outcome: "deployed", sha: SHA2, uploaded: 2, deleted: 2 });
     expect(w.store.objects.has("public-site/site/old.html")).toBe(false);
