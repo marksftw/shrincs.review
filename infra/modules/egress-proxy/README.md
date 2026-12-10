@@ -7,7 +7,7 @@ A `t4g.nano` (`standard` credits, 8 GiB encrypted gp3, IMDSv2 hop 1, SSM-only ro
 | Source | CONNECT (443) | Plain HTTP (GET/HEAD, 80) |
 |---|---|---|
 | Orchestrator subnet | exactly the 03 §2.3 C list in [`allowlist-orchestrator.txt`](allowlist-orchestrator.txt) | none |
-| API host subnet | [`allowlist-api.txt`](allowlist-api.txt): `api.github.com`, `github.com` (OAuth device/web flow, GraphQL), `secretsmanager`, `ssm`, `ssmmessages`, `ec2messages`, `logs` in us-east-1; plus `lambda.us-east-1.amazonaws.com` while `prelaunch = true` (broker-webhost) | `ports.ubuntu.com` (apt) |
+| API host subnet | [`allowlist-api.txt`](allowlist-api.txt): `api.github.com`, `github.com` (OAuth device/web flow, GraphQL), `secretsmanager`, `ssm`, `ssmmessages`, `ec2messages`, `logs` in us-east-1; plus `lambda.us-east-1.amazonaws.com` while `enable_prelaunch_brokers = true` (broker-webhost) | `ports.ubuntu.com` (apt) |
 
 `raw.githubusercontent.com` and `gist.github.com` are allowed for nobody, and `github.com` only for the API host. Names are exact (`dstdomain -n`, no leading dot). S3 and DynamoDB never go through the proxy (gateway endpoints; clients set `NO_PROXY`). A change to a list is an infra PR with CODEOWNERS approval; the instance is rebuilt when its user data changes (it is stateless).
 

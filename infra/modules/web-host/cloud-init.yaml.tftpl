@@ -31,9 +31,10 @@ write_files:
     content: |
       [Service]
       Environment="HTTPS_PROXY=${proxy_url}" "HTTP_PROXY=${proxy_url}" "https_proxy=${proxy_url}" "http_proxy=${proxy_url}" "NO_PROXY=${no_proxy}" "no_proxy=${no_proxy}"
+  # install.sh changes this to root:shrincs 0640 once it has created the service user.
   - path: /etc/shrincs/api.env
     owner: root:root
-    permissions: "0644"
+    permissions: "0640"
     content: ${jsonencode(api_env)}
   - path: /usr/local/sbin/shrincs-install-release
     owner: root:root

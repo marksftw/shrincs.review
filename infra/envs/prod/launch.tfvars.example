@@ -5,7 +5,7 @@
 site_hostnames     = ["shrincs.review", "staging.shrincs.review"]
 artifacts_hostname = "artifacts.shrincs.review"
 launch             = true
-prelaunch          = true # set false at the phase 5b public flip (removes broker-webhost and broker-deployer)
+enable_prelaunch_brokers          = true # set false at the phase 5b public flip (removes broker-webhost and broker-deployer)
 
 enable_runner_fleet = false
 enable_orchestrator = false

@@ -65,7 +65,7 @@ variable "launch" {
   default     = false
 }
 
-variable "prelaunch" {
+variable "enable_prelaunch_brokers" {
   description = "true until the phase 5b public flip (C32): broker-webhost and broker-deployer exist (contents:read on the private repo)."
   type        = bool
   default     = true

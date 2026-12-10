@@ -185,11 +185,6 @@ variable "lambda_dist_dir" {
   type        = string
 }
 
-variable "sweeper_schedule" {
-  type    = string
-  default = "rate(1 day)"
-}
-
 variable "staging_retention_days" {
   type    = number
   default = 7

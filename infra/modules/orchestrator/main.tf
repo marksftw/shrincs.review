@@ -34,7 +34,8 @@ locals {
     caps                   = var.executor_caps
   }
 
-  no_proxy = join(",", ["169.254.169.254", "localhost", "127.0.0.1", "dynamodb.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", ".s3.${var.region}.amazonaws.com"])
+  # S3 and DynamoDB go through the gateway endpoints, never the proxy.
+  no_proxy = join(",", ["dynamodb.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", ".s3.${var.region}.amazonaws.com"])
 }
 
 # ---------------------------------------------------------------- network: egress only to the proxy (+ gateway endpoints)
@@ -180,6 +181,11 @@ data "aws_iam_policy_document" "orchestrator" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.orchestrator.arn}:*"]
   }
+  statement {
+    sid       = "InternalHmac"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [var.internal_hmac_secret_arn]
+  }
   dynamic "statement" {
     for_each = length(local.key_providers) > 0 ? [1] : []
     content {
@@ -224,7 +230,10 @@ resource "aws_lambda_function" "orchestrator" {
   }
 
   environment {
+    # REQUIRED_ENV of infra/lambdas/orchestrator/config.ts (AWS_REGION is set by Lambda), plus optional settings.
     variables = {
+      ORCHESTRATOR_ENABLED     = var.schedule_enabled ? "true" : "false"
+      INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn
       CONTENT_REPO             = var.content_repo
       PLATFORM_REPO            = var.platform_repo
       TASK_API_BASE            = var.task_api_base
@@ -232,7 +241,7 @@ resource "aws_lambda_function" "orchestrator" {
       HTTPS_PROXY              = var.proxy_url
       HTTP_PROXY               = var.proxy_url
       NO_PROXY                 = local.no_proxy
-      MODEL_PROVIDERS          = join(",", var.providers_enabled)
+      ORCHESTRATOR_PROVIDERS   = jsonencode(var.providers_enabled)
       BEDROCK_MODEL_ID         = var.bedrock_inference_profile_id
       PROVIDER_KEY_SECRET_ARNS = jsonencode({ for k, s in aws_secretsmanager_secret.provider_key : k => s.arn })
       BUDGET_TABLE             = aws_dynamodb_table.budget.name

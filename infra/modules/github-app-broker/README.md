@@ -12,8 +12,8 @@ GitHub App credentials and the Lambdas that talk to GitHub as `shrincs-review-bo
   | `broker-reconciler` | reconciler | calls `/app/hook/deliveries` itself, never returns the App JWT | always |
   | `broker-dispatcher` | dispatcher | `contents:read` | `enable_runner_fleet` |
   | `broker-collector` | result-collector | `checks:write` | `enable_runner_fleet` |
-  | `broker-webhost` | API host role | `contents:read` | `prelaunch` |
-  | `broker-deployer` | site-deployer | `contents:read` | `prelaunch` |
+  | `broker-webhost` | API host role | `contents:read` | `enable_prelaunch_brokers` |
+  | `broker-deployer` | site-deployer | `contents:read` | `enable_prelaunch_brokers` |
   | `broker-orchestrator` | orchestrator (orchestrator App) | contents, pull_requests, issues, discussions write | `enable_orchestrator` |
 
   `broker-backup` is disabled (owner decision). Broker env: `BROKER_NAME`, `BROKER_MODE` (`installation-token` or `hook-deliveries`), `BROKER_SCOPE` (JSON permissions), `BROKER_APP` (`bot`/`orchestrator`), `KMS_KEY_ID`, `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `CONTENT_REPO`, `TOKEN_CACHE_SECONDS` (3000).

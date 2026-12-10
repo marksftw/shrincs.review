@@ -17,7 +17,7 @@ data "aws_ec2_managed_prefix_list" "s3" {
 locals {
   account_id    = data.aws_caller_identity.current.account_id
   template_arns = [for t in aws_launch_template.job : t.arn]
-  lambda_names  = toset(["dispatcher", "result-collector", "reaper", "sweeper"])
+  lambda_names  = toset(["dispatcher", "result-collector", "reaper"])
   zips          = { for n in local.lambda_names : n => "${var.lambda_dist_dir}/${n}.zip" }
   lambda_arn    = "arn:aws:lambda:${var.region}:${local.account_id}:function"
   collector_fn  = "${var.name_prefix}-result-collector"
@@ -29,13 +29,13 @@ locals {
     dispatcher         = { memory = 512, timeout = 300, reserved = 1 }
     "result-collector" = { memory = 512, timeout = 120, reserved = 5 }
     reaper             = { memory = 256, timeout = 120, reserved = 1 }
-    sweeper            = { memory = 256, timeout = 300, reserved = 1 }
   }
+  # Exactly the REQUIRED_ENV of infra/lambdas/<name>/main.ts (AWS_REGION is set by Lambda), on top of
+  # the common env and caps on aws_lambda_function.fn.
   fn_env = {
-    dispatcher         = { BROKER_FUNCTION_NAME = var.broker_dispatcher_function_name, INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn }
-    "result-collector" = { BROKER_FUNCTION_NAME = var.broker_collector_function_name, ARTIFACTS_BUCKET = var.artifacts_bucket_name, ARTIFACTS_LOG_PREFIX = "logs/", ARTIFACTS_ORIGIN = var.artifacts_origin }
-    reaper             = { RESULT_COLLECTOR_FUNCTION_NAME = local.collector_fn }
-    sweeper            = {}
+    dispatcher         = { BROKER_FUNCTION_NAME = var.broker_dispatcher_function_name, INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn, COLLECTOR_FUNCTION_NAME = local.collector_fn }
+    "result-collector" = { BROKER_FUNCTION_NAME = var.broker_collector_function_name, ARTIFACTS_BUCKET = var.artifacts_bucket_name, ARTIFACTS_BASE_URL = var.artifacts_origin }
+    reaper             = { COLLECTOR_FUNCTION_NAME = local.collector_fn }
   }
   caps = {
     MAX_RUNNING_VMS            = tostring(var.max_running_vms)
@@ -479,6 +479,18 @@ resource "aws_iam_role_policy" "dispatcher" {
         Resource = aws_sqs_queue.jobs.arn
       },
       {
+        Sid      = "Requeue"
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = aws_sqs_queue.jobs.arn
+      },
+      {
+        Sid      = "InvokeCollector"
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = "${local.lambda_arn}:${local.collector_fn}"
+      },
+      {
         Sid      = "BrokerDispatcherOnly"
         Effect   = "Allow"
         Action   = "lambda:InvokeFunction"
@@ -538,28 +550,6 @@ resource "aws_iam_role_policy" "reaper" {
   })
 }
 
-# sweeper (daily): removes stale job rows and leftover staged inputs; never touches results/ (single-use keys).
-resource "aws_iam_role_policy" "sweeper" {
-  name = "sweeper"
-  role = aws_iam_role.fn["sweeper"].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      { Sid = "Describe", Effect = "Allow", Action = "ec2:DescribeInstances", Resource = "*" },
-      { Sid = "JobsTable", Effect = "Allow", Action = ["dynamodb:Scan", "dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"], Resource = aws_dynamodb_table.jobs.arn },
-      { Sid = "ListStaging", Effect = "Allow", Action = "s3:ListBucket", Resource = aws_s3_bucket.staging.arn, Condition = { StringLike = { "s3:prefix" = ["jobs/", "jobs/*"] } } },
-      { Sid = "DeleteStagedInputs", Effect = "Allow", Action = "s3:DeleteObject", Resource = "${aws_s3_bucket.staging.arn}/jobs/*" },
-      {
-        Sid       = "RunnerMetrics"
-        Effect    = "Allow"
-        Action    = "cloudwatch:PutMetricData"
-        Resource  = "*"
-        Condition = { StringEquals = { "cloudwatch:namespace" = "Shrincs/Runners" } }
-      }
-    ]
-  })
-}
-
 # ---------------------------------------------------------------- Lambda functions
 
 resource "aws_lambda_function" "fn" {
@@ -578,7 +568,7 @@ resource "aws_lambda_function" "fn" {
   environment {
     variables = merge(local.caps, {
       JOBS_TABLE       = aws_dynamodb_table.jobs.name
-      JOBS_QUEUE_URL   = aws_sqs_queue.jobs.url
+      JOB_QUEUE_URL    = aws_sqs_queue.jobs.url
       STAGING_BUCKET   = aws_s3_bucket.staging.bucket
       RESULTS_BUCKET   = aws_s3_bucket.results.bucket
       LAUNCH_TEMPLATES = jsonencode({ for k, t in aws_launch_template.job : k => t.id })
@@ -664,26 +654,6 @@ resource "aws_lambda_permission" "reaper_events" {
   function_name = aws_lambda_function.fn["reaper"].function_name
   principal     = "events.amazonaws.com"
   source_arn    = each.value
-}
-
-# ---------------------------------------------------------------- sweeper (daily)
-
-resource "aws_cloudwatch_event_rule" "sweeper" {
-  name                = "${var.name_prefix}-sweeper"
-  schedule_expression = var.sweeper_schedule
-}
-
-resource "aws_cloudwatch_event_target" "sweeper" {
-  rule = aws_cloudwatch_event_rule.sweeper.name
-  arn  = aws_lambda_function.fn["sweeper"].arn
-}
-
-resource "aws_lambda_permission" "sweeper" {
-  statement_id  = "events-schedule"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.fn["sweeper"].function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.sweeper.arn
 }
 
 # ---------------------------------------------------------------- Budgets action: deny RunInstances at the hard ceiling

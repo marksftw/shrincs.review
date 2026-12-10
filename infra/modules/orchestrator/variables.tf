@@ -145,3 +145,8 @@ variable "lambda_log_retention_days" {
   type    = number
   default = 30
 }
+
+variable "internal_hmac_secret_arn" {
+  description = "The shared internal HMAC secret (modules/github-app-broker) for /internal/* calls to the API."
+  type        = string
+}

@@ -4,7 +4,7 @@
 site_hostnames     = ["staging.shrincs.review"]
 artifacts_hostname = "artifacts.shrincs.review"
 launch             = false
-prelaunch          = true
+enable_prelaunch_brokers          = true
 
 enable_runner_fleet = false
 enable_orchestrator = false

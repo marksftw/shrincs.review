@@ -30,7 +30,7 @@ The decisions behind this layout: ADR 5001 (private API host and boot), 5002 (eg
 | `site_hostnames` | `["staging.shrincs.review"]` | Names on the site distribution; the first is canonical (`SITE_ORIGIN`, `TASK_API_BASE`) |
 | `artifacts_hostname` | `artifacts.shrincs.review` | Cookie-less job-log host |
 | `launch` | `false` | `false`: no record at the apex or `www` is created or changed. `true`: apex alias, `www` CNAME (redirected to the apex by a CloudFront Function), apex CAA, DMARC and null MX |
-| `prelaunch` | `true` | `broker-webhost` and `broker-deployer` (`contents:read` on the private repo) exist |
+| `enable_prelaunch_brokers` | `true` | `broker-webhost` and `broker-deployer` (`contents:read` on the private repo) exist |
 | `enable_runner_fleet`, `enable_orchestrator`, `enable_github` | `false` | The first deploy omits these modules |
 
 See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.

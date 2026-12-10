@@ -213,7 +213,7 @@ variable "snapshot_time_utc" {
 
 # ---- brokers and the site deployer ----
 
-variable "prelaunch" {
+variable "enable_prelaunch_brokers" {
   description = "Pre-launch (C32): the API host and the site deployer may invoke their own contents:read broker."
   type        = bool
   default     = true
@@ -246,4 +246,10 @@ variable "site_release_tag" {
 variable "attestation_signer_workflow" {
   description = "Workflow identity the deployer requires on the artifact attestation, <owner>/<repo>/.github/workflows/<file>."
   type        = string
+}
+
+variable "site_workflow_path" {
+  description = "Site build workflow in the content repo (site-deployer WORKFLOW_PATH)."
+  type        = string
+  default     = ".github/workflows/site.yml"
 }

@@ -78,7 +78,7 @@ variable "callers" {
   })
 }
 
-variable "prelaunch" {
+variable "enable_prelaunch_brokers" {
   description = "broker-webhost and broker-deployer exist only pre-launch (C32); deleted at the phase 5b public flip."
   type        = bool
   default     = true
@@ -176,4 +176,15 @@ variable "bot_sender_logins" {
 variable "lambda_log_retention_days" {
   type    = number
   default = 30
+}
+
+variable "sweeper_schedule" {
+  description = "Stale-PR sweeper schedule (03 §3.2)."
+  type        = string
+  default     = "rate(1 hour)"
+}
+
+variable "site_deployer_function_name" {
+  description = "The site-deployer Lambda (modules/web-host) that webhook-ingest invokes on site-relevant pushes."
+  type        = string
 }

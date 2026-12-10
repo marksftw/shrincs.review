@@ -66,7 +66,7 @@ resource "terraform_data" "guards" {
 
 check "lambda_zips_present" {
   assert {
-    condition = alltrue([for n in ["webhook-ingest", "hygiene", "broker", "merge-queue", "reconciler", "site-deployer"] :
+    condition = alltrue([for n in ["webhook-ingest", "hygiene", "broker", "merge-queue", "reconciler", "sweeper", "site-deployer"] :
     fileexists("${var.lambda_dist_dir}/${n}.zip")])
     error_message = "Lambda zips are missing under ${var.lambda_dist_dir}; build them before apply."
   }
@@ -90,7 +90,7 @@ module "egress_proxy" {
   api_client_cidr          = module.network.api_subnet_cidr
   orchestrator_client_cidr = var.enable_orchestrator ? module.network.orchestrator_subnet_cidr : null
   # broker-webhost is invoked through the Lambda API endpoint while it exists (ADR 5002).
-  api_extra_domains = var.prelaunch ? ["lambda.${var.region}.amazonaws.com"] : []
+  api_extra_domains = var.enable_prelaunch_brokers ? ["lambda.${var.region}.amazonaws.com"] : []
   ami_id            = local.ubuntu_ami
 }
 
@@ -118,11 +118,12 @@ module "web_host" {
   site_aliases                  = local.site_aliases
   redirect_hostnames            = local.redirect_hostnames
   artifacts_hostname            = var.artifacts_hostname
-  prelaunch                     = var.prelaunch
+  enable_prelaunch_brokers      = var.enable_prelaunch_brokers
   broker_webhost_function_name  = local.brokers["webhost"]
   broker_deployer_function_name = local.brokers["deployer"]
   lambda_dist_dir               = var.lambda_dist_dir
   attestation_signer_workflow   = "${var.platform_repo}/${var.site_attestation_workflow}"
+  site_workflow_path            = var.site_attestation_workflow
 }
 
 module "github_app_broker" {
@@ -133,7 +134,7 @@ module "github_app_broker" {
   platform_repo                 = var.platform_repo
   task_api_base                 = local.task_api
   lambda_dist_dir               = var.lambda_dist_dir
-  prelaunch                     = var.prelaunch
+  enable_prelaunch_brokers      = var.enable_prelaunch_brokers
   enable_runner_fleet           = var.enable_runner_fleet
   enable_orchestrator           = var.enable_orchestrator
   bot_app_id                    = var.bot_app_id
@@ -144,6 +145,7 @@ module "github_app_broker" {
   jobs_queue_url                = one(module.runner_fleet[*].jobs_queue_url)
   orchestrator_events_queue_arn = one(module.orchestrator[*].events_queue_arn)
   orchestrator_events_queue_url = one(module.orchestrator[*].events_queue_url)
+  site_deployer_function_name   = "${var.name_prefix}-site-deployer" # deterministic name of module.web_host's deployer
   callers = {
     dispatcher   = one(module.runner_fleet[*].dispatcher_role_arn)
     collector    = one(module.runner_fleet[*].collector_role_arn)
@@ -179,21 +181,22 @@ module "runner_fleet" {
 }
 
 module "orchestrator" {
-  count                = var.enable_orchestrator ? 1 : 0
-  source               = "../../modules/orchestrator"
-  name_prefix          = var.name_prefix
-  region               = var.region
-  vpc_id               = module.network.main_vpc_id
-  subnet_id            = module.network.orchestrator_subnet_id
-  vpc_resolver_cidr    = module.network.main_vpc_resolver_cidr
-  proxy_url            = module.egress_proxy.proxy_url
-  proxy_cidr           = "${module.egress_proxy.private_ip}/32"
-  broker_function_name = local.brokers["orchestrator"]
-  content_repo         = var.content_repo
-  platform_repo        = var.platform_repo
-  task_api_base        = local.task_api
-  lambda_dist_dir      = var.lambda_dist_dir
-  providers_enabled    = var.orchestrator_providers
+  count                    = var.enable_orchestrator ? 1 : 0
+  source                   = "../../modules/orchestrator"
+  name_prefix              = var.name_prefix
+  region                   = var.region
+  vpc_id                   = module.network.main_vpc_id
+  subnet_id                = module.network.orchestrator_subnet_id
+  vpc_resolver_cidr        = module.network.main_vpc_resolver_cidr
+  proxy_url                = module.egress_proxy.proxy_url
+  proxy_cidr               = "${module.egress_proxy.private_ip}/32"
+  broker_function_name     = local.brokers["orchestrator"]
+  content_repo             = var.content_repo
+  platform_repo            = var.platform_repo
+  task_api_base            = local.task_api
+  lambda_dist_dir          = var.lambda_dist_dir
+  providers_enabled        = var.orchestrator_providers
+  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
 }
 
 module "dns" {

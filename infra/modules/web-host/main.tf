@@ -23,52 +23,44 @@ locals {
   lambda_arn          = "arn:aws:lambda:${var.region}:${local.account_id}:function"
   deployer_fn         = "${var.name_prefix}-site-deployer"
   deployer_zip        = "${var.lambda_dist_dir}/site-deployer.zip"
-  broker_webhost_arn  = var.prelaunch ? "${local.lambda_arn}:${var.broker_webhost_function_name}" : null
-  broker_deployer_arn = var.prelaunch ? "${local.lambda_arn}:${var.broker_deployer_function_name}" : null
+  broker_webhost_arn  = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_webhost_function_name}" : null
+  broker_deployer_arn = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_deployer_function_name}" : null
 
-  no_proxy = join(",", ["169.254.169.254", "169.254.169.123", "localhost", "127.0.0.1", "s3.${var.region}.amazonaws.com", ".s3.${var.region}.amazonaws.com", "dynamodb.${var.region}.amazonaws.com"])
+  # NO_PROXY must contain IMDS and the S3 gateway endpoint names (infra/host/install.sh checks it).
+  no_proxy = join(",", ["169.254.169.254", "169.254.169.123", "localhost", "127.0.0.1", ".s3.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", "dynamodb.${var.region}.amazonaws.com"])
 
+  # The API host's own secrets (empty containers). The fourth key, INTERNAL_HMAC_KEY, is the shared
+  # internal-hmac secret from modules/github-app-broker.
   host_secrets = {
     github-client-secret = "Client secret of the shrincs-review-login GitHub App (identity only)."
     address-hash-key     = "Keyed-hash key for sign-in source addresses (01 REQ-1318)."
     bot-request-key      = "Key for bot-originated requests to the Task API."
-    session-signing-key  = "Session / API-token signing key."
+  }
+  secret_arns = {
+    GITHUB_CLIENT_SECRET = aws_secretsmanager_secret.host["github-client-secret"].arn
+    INTERNAL_HMAC_KEY    = var.internal_hmac_secret_arn
+    ADDRESS_HASH_KEY     = aws_secretsmanager_secret.host["address-hash-key"].arn
+    BOT_REQUEST_KEY      = aws_secretsmanager_secret.host["bot-request-key"].arn
   }
 
-  # Non-secret configuration only: hostnames, repo slugs, bucket names, region, secret ARNs, ports.
+  # Exactly the /etc/shrincs/api.env contract of infra/host/README.md: non-secret KEY=VALUE lines only.
+  # The secret names themselves never appear as keys (install.sh refuses them); SECRET_ARNS carries ARNs.
   api_env_map = {
-    SHRINCS_RELEASE                = var.api_release_version
-    AWS_REGION                     = var.region
-    AWS_DEFAULT_REGION             = var.region
-    SITE_ORIGIN                    = "https://${local.canonical}"
-    API_BASE                       = "https://${local.canonical}"
-    TASK_API_BASE                  = "https://${local.canonical}"
-    SITE_HOSTNAMES                 = join(",", var.site_hostnames)
-    ARTIFACTS_ORIGIN               = "https://${var.artifacts_hostname}"
-    HOST                           = "0.0.0.0"
-    PORT                           = tostring(var.api_port)
-    CONTENT_REPO                   = var.content_repo
-    PLATFORM_REPO                  = var.platform_repo
-    GITHUB_CLIENT_ID               = var.github_login_client_id
-    JOB_QUOTA_PER_DAY              = tostring(var.job_quota_per_day)
-    DATABASE_PATH                  = "/var/lib/shrincs/api.sqlite"
-    BACKUPS_BUCKET                 = aws_s3_bucket.backups.bucket
-    BACKUP_WAL_PREFIX              = "backups/web-wal/"
-    BACKUP_SNAPSHOT_PREFIX         = "backups/web-snapshots/"
-    SNAPSHOT_LOCK_DAYS             = tostring(var.snapshot_lock_days)
-    SITE_BUCKET                    = aws_s3_bucket.site.bucket
-    DATA_API_PREFIX                = "data/api/"
-    ARTIFACTS_BUCKET               = aws_s3_bucket.artifacts.bucket
-    LOG_GROUP                      = aws_cloudwatch_log_group.api.name
-    GITHUB_CLIENT_SECRET_ARN       = aws_secretsmanager_secret.host["github-client-secret"].arn
-    ADDRESS_HASH_KEY_SECRET_ARN    = aws_secretsmanager_secret.host["address-hash-key"].arn
-    BOT_REQUEST_KEY_SECRET_ARN     = aws_secretsmanager_secret.host["bot-request-key"].arn
-    SESSION_SIGNING_KEY_SECRET_ARN = aws_secretsmanager_secret.host["session-signing-key"].arn
-    INTERNAL_HMAC_SECRET_ARN       = var.internal_hmac_secret_arn
-    BROKER_FUNCTION_NAME           = var.prelaunch ? var.broker_webhost_function_name : ""
-    HTTPS_PROXY                    = var.proxy_url
-    HTTP_PROXY                     = var.proxy_url
-    NO_PROXY                       = local.no_proxy
+    API_PORT           = tostring(var.api_port)
+    SITE_ORIGIN        = "https://${local.canonical}"
+    API_BASE           = "https://${local.canonical}/api/v1"
+    CONTENT_REPO       = var.content_repo
+    PLATFORM_REPO      = var.platform_repo
+    AWS_REGION         = var.region
+    HTTPS_PROXY        = var.proxy_url
+    NO_PROXY           = local.no_proxy
+    BACKUP_BUCKET      = aws_s3_bucket.backups.bucket
+    SITE_BUCKET        = aws_s3_bucket.site.bucket
+    SECRET_ARNS        = join(",", [for k in ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] : "${k}=${local.secret_arns[k]}"])
+    DB_PATH            = "/var/lib/shrincs/api.sqlite"
+    GITHUB_CLIENT_ID   = var.github_login_client_id
+    JOB_QUOTA_PER_DAY  = tostring(var.job_quota_per_day)
+    SNAPSHOT_LOCK_DAYS = tostring(var.snapshot_lock_days)
   }
   api_env = join("", [for k in sort(keys(local.api_env_map)) : "${k}=${local.api_env_map[k]}\n"])
 
@@ -467,6 +459,18 @@ resource "aws_cloudfront_distribution" "site" {
     compress                   = true
   }
 
+  # The export manifest is rewritten every 15 minutes, so it gets the short (60 s) findings cache policy.
+  ordered_cache_behavior {
+    path_pattern               = "/data/api-manifest.json"
+    target_origin_id           = "data"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = aws_cloudfront_cache_policy.findings.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+    compress                   = true
+  }
+
   ordered_cache_behavior {
     path_pattern               = "/findings/FND-*"
     target_origin_id           = "findings"
@@ -571,7 +575,7 @@ resource "aws_s3_bucket_policy" "site" {
         Effect    = "Allow"
         Principal = { Service = "cloudfront.amazonaws.com" }
         Action    = "s3:GetObject"
-        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/api/*"]
+        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/api/*", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
         Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.site.arn } }
       }
     ]
@@ -716,19 +720,22 @@ data "aws_iam_policy_document" "api" {
     actions   = ["s3:GetObject"]
     resources = ["${aws_s3_bucket.artifacts.arn}/releases/api-host/*"]
   }
+  # Litestream (infra/host/README.md): read, write and delete its own WAL generations.
   statement {
-    sid     = "BackupsWrite"
-    actions = ["s3:PutObject", "s3:PutObjectRetention"]
-    resources = [
-      "${aws_s3_bucket.backups.arn}/backups/web-wal/*",
-      "${aws_s3_bucket.backups.arn}/backups/web-snapshots/*",
-    ]
+    sid       = "LitestreamWal"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.backups.arn}/backups/web-wal/*"]
   }
-  # Restore on rebuild (Litestream restore / snapshot download). No delete: lifecycle rules expire the WAL.
+  # Snapshots: write-once with a Governance lock (bucket policy); readable for the restore test. No delete.
   statement {
-    sid       = "BackupsRestoreRead"
+    sid       = "SnapshotsWrite"
+    actions   = ["s3:PutObject", "s3:PutObjectRetention"]
+    resources = ["${aws_s3_bucket.backups.arn}/backups/web-snapshots/*"]
+  }
+  statement {
+    sid       = "SnapshotsRestoreRead"
     actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.backups.arn}/backups/*"]
+    resources = ["${aws_s3_bucket.backups.arn}/backups/web-snapshots/*"]
   }
   statement {
     sid       = "BackupsList"
@@ -737,13 +744,14 @@ data "aws_iam_policy_document" "api" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["backups/*"]
+      values   = ["backups/web-wal/", "backups/web-wal/*", "backups/web-snapshots/", "backups/web-snapshots/*"]
     }
   }
+  # 15-minute export: immutable data/api/<kind>-<sha256>.json, then data/api-manifest.json last.
   statement {
     sid       = "ApiDataExport"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.site.arn}/data/api/*"]
+    resources = ["${aws_s3_bucket.site.arn}/data/api/*", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
   }
   statement {
     sid       = "OwnSecrets"
@@ -751,7 +759,7 @@ data "aws_iam_policy_document" "api" {
     resources = concat([for s in aws_secretsmanager_secret.host : s.arn], [var.internal_hmac_secret_arn])
   }
   dynamic "statement" {
-    for_each = var.prelaunch ? [1] : []
+    for_each = var.enable_prelaunch_brokers ? [1] : []
     content {
       sid       = "PrelaunchBrokerWebhost"
       actions   = ["lambda:InvokeFunction"]
@@ -919,7 +927,7 @@ data "aws_iam_policy_document" "deployer" {
     resources = ["${aws_cloudwatch_log_group.deployer.arn}:*"]
   }
   dynamic "statement" {
-    for_each = var.prelaunch ? [1] : []
+    for_each = var.enable_prelaunch_brokers ? [1] : []
     content {
       sid       = "PrelaunchBrokerDeployer"
       actions   = ["lambda:InvokeFunction"]
@@ -948,14 +956,17 @@ resource "aws_lambda_function" "deployer" {
 
   environment {
     variables = {
-      CONTENT_REPO                = var.content_repo
-      PLATFORM_REPO               = var.platform_repo
-      TASK_API_BASE               = "https://${local.canonical}"
-      BROKER_FUNCTION_NAME        = var.prelaunch ? var.broker_deployer_function_name : ""
+      CONTENT_REPO  = var.content_repo
+      PLATFORM_REPO = var.platform_repo
+      TASK_API_BASE = "https://${local.canonical}"
+      # Required by infra/lambdas/site-deployer/main.ts. Without the pre-launch brokers this names a
+      # function that does not exist (the repo is public by then; see ADR 5004).
+      BROKER_FUNCTION_NAME        = var.broker_deployer_function_name
       SITE_BUCKET                 = aws_s3_bucket.site.bucket
       SITE_PREFIX                 = "site/"
       DISTRIBUTION_ID             = aws_cloudfront_distribution.site.id
-      SITE_RELEASE_TAG            = var.site_release_tag
+      RELEASE_TAG                 = var.site_release_tag
+      WORKFLOW_PATH               = var.site_workflow_path
       ATTESTATION_SIGNER_WORKFLOW = var.attestation_signer_workflow
       ATTESTATION_REF             = "refs/heads/main"
     }
