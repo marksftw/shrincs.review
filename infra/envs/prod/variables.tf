@@ -231,3 +231,9 @@ variable "bot_sender_ids" {
   type        = list(string)
   default     = []
 }
+
+variable "min_site_sha" {
+  description = "Optional floor for the deployed site commit (site-deployer MIN_SITE_SHA); empty leaves it unset."
+  type        = string
+  default     = ""
+}

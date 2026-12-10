@@ -259,3 +259,13 @@ variable "boot_dependencies" {
   type        = list(string)
   default     = []
 }
+
+variable "min_site_sha" {
+  description = "Optional site-deployer MIN_SITE_SHA (a commit the deployed site must descend from); empty leaves it unset."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.min_site_sha == "" || can(regex("^[0-9a-f]{40}$", var.min_site_sha))
+    error_message = "min_site_sha must be empty or a 40-hex commit SHA."
+  }
+}

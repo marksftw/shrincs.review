@@ -1032,12 +1032,10 @@ resource "aws_lambda_function" "deployer" {
   reserved_concurrent_executions = 1
 
   environment {
-    variables = {
-      CONTENT_REPO  = var.content_repo
+    # REQUIRED_ENV of infra/lambdas/site-deployer/main.ts plus its optional settings (AWS_REGION is set by Lambda).
+    variables = merge({
       PLATFORM_REPO = var.platform_repo
-      TASK_API_BASE = "https://${local.canonical}"
-      # Required by infra/lambdas/site-deployer/main.ts. Without the pre-launch brokers this names a
-      # function that does not exist (the repo is public by then; see ADR 5004).
+      # Without the pre-launch brokers this is "none" (the repo is public by then; anonymous reads).
       BROKER_FUNCTION_NAME        = var.broker_deployer_function_name
       SITE_BUCKET                 = aws_s3_bucket.site.bucket
       SITE_PREFIX                 = "site/"
@@ -1046,7 +1044,7 @@ resource "aws_lambda_function" "deployer" {
       WORKFLOW_PATH               = var.site_workflow_path
       ATTESTATION_SIGNER_WORKFLOW = var.attestation_signer_workflow
       ATTESTATION_REF             = "refs/heads/main"
-    }
+    }, var.min_site_sha == "" ? {} : { MIN_SITE_SHA = var.min_site_sha })
   }
 
   depends_on = [aws_cloudwatch_log_group.deployer]

@@ -129,6 +129,7 @@ module "web_host" {
   lambda_dist_dir               = var.lambda_dist_dir
   attestation_signer_workflow   = "${var.platform_repo}/${var.site_attestation_workflow}"
   site_workflow_path            = var.site_attestation_workflow
+  min_site_sha                  = var.min_site_sha
 }
 
 module "github_app_broker" {
