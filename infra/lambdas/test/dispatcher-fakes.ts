@@ -18,7 +18,10 @@ export class FakeJobsTable implements JobsTablePort {
     if (!cur) return false;
     if (cond.state_in && !cond.state_in.includes(cur.state as never)) return false;
     for (const a of cond.attribute_not_exists ?? []) if (cur[a] !== undefined) return false;
-    Object.assign(cur, structuredClone(set));
+    for (const [k, v] of Object.entries(set)) {
+      if (v === undefined) delete cur[k];
+      else cur[k] = structuredClone(v);
+    }
     return true;
   }
   async scanJobs() {

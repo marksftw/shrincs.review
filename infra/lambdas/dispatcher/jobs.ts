@@ -67,8 +67,12 @@ export interface JobRecord {
   check_run_id?: number;
   /** Set once by the result-collector's single-collection guard. */
   collected_at?: string;
+  /** Check-run conclusion the collector posted (success | failure | timed_out | cancelled). */
   conclusion?: string;
   reason?: string;
+  /** Collector-validated manifest fields (structured only, REQ-577). */
+  result?: { status: string; exit_code: number; duration_s: number; tests?: { passed: number; failed: number; skipped: number } };
+  log_url?: string;
   spot_interrupted_at?: string;
   terminated_at?: string;
   requeued?: boolean;
@@ -104,7 +108,10 @@ export interface JobsTablePort {
   getItem(job_id: string): Promise<JobItem | undefined>;
   /** PutItem. With `ifAbsent`, ConditionExpression `attribute_not_exists(job_id)`; resolves false when it exists. */
   putItem(item: JobItem, opts?: { ifAbsent?: boolean }): Promise<boolean>;
-  /** UpdateItem SET fields under `cond`; resolves false on ConditionalCheckFailedException. */
+  /**
+   * UpdateItem: SET the fields (a field whose value is `undefined` is REMOVEd) under `cond`; resolves false on
+   * ConditionalCheckFailedException.
+   */
   updateItem(job_id: string, set: Record<string, unknown>, cond?: WriteCondition): Promise<boolean>;
   /** Scan of job records (kind = job) not yet expired. The table stays small: TTL removes old rows. */
   scanJobs(): Promise<JobRecord[]>;
