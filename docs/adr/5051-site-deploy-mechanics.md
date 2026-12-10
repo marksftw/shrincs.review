@@ -41,7 +41,10 @@ prefix and invalidates CloudFront HTML paths. Everything below that line was lef
 ## Consequences
 - Pages built for the old commit can briefly link to deleted hashed assets until their HTML cache expires
   (≤60 s plus invalidation time). Acceptable for a static site.
-- The content export that §2.3 A puts under S3 `data/content/*` is **not** produced by this deployer (it never
-  writes `data/`); if the site build emits it, a separate, narrowly scoped step must publish it.
+- The content export that §2.3 A puts under S3 `data/content/*` is **not** published by this deployer (it never
+  writes `data/`). Today's build emits `data/index.html`, `data/content-manifest.json` and `data/content/*`
+  inside `site/dist`; they land under `site/data/` and are only reachable if CloudFront sends `/data/*` there.
+  Open item for the lead/infra: either route `/data/content*` and `/data/` to the site prefix, or add a
+  separate, narrowly scoped publisher for `data/content/*`.
 - The Lambda needs `broker-deployer` (contents:read on the bot App) pre-launch, `s3:GetObject/PutObject/
   DeleteObject/ListBucket` on `site/*` only, and `cloudfront:CreateInvalidation` on the one distribution.
