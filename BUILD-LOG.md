@@ -212,3 +212,22 @@ Launch: `docs/runbooks/launch.md`.
   `delivery`.
 - **Not run here (operator/owner):** `tofu plan`/`apply`, App creation, DNS, secret upload, protocol signing, the public flip.
 
+
+## Session 3a (2026-12-10, verified pins)
+
+- **Changed (05be2f0):** `infra/host/pins.json` Litestream 0.3.13 linux-arm64 sha256
+  `9585f5a508516bd66af2b2376bab4de256a5ef8e2b73ec760559e679628f2d59` (operator-checked ~15:10Z: official
+  `benbjohnson/litestream` v0.3.13 release, uploaded by `github-actions[bot]` 2023-10-24, 8,828,938 bytes; the
+  local copy in /work/inputs matched both). apt defaults in `envs/prod` and the `web-host`/`egress-proxy` modules:
+  `sqlite3` `3.45.1-1ubuntu2.12`, `zstd` `1.5.5+dfsg2-2ubuntu0.1`, `squid` `6.14-0ubuntu0.24.04.5` (noble-updates/
+  noble-security arm64 Packages indexes on ports.ubuntu.com). UNVERIFIED notes replaced with date and source in the
+  HCL, `infra/README.md`, `infra/host/README.md`, ADR 5011 and `docs/runbooks/deploy-first-test.md` §3.1/§3.3.
+  `package-host.test.ts` now requires a real Litestream digest. The tfvars examples don't repeat the apt pins.
+- **Litestream 0.3.13 is a TOFU pin:** the release publishes no checksums file and GitHub records no asset digest.
+  Litestream 0.5.x publishes checksums; whether to move to it (and to its config format) is a **session-3 decision**.
+- `bun run package -- --litestream /work/inputs/...` built the API host release and all 11 Lambda zips (`dist/` not
+  committed).
+- **Checkpoint:** 05be2f0 passed `scripts/checkpoint-verify.sh` in a fresh clone (700 unit, 142 e2e, ALL CHECKS PASSED). **ckpt-13** = the commit that adds this entry (doc-only on top of 05be2f0, verified again before tagging).
+- **Noted, not fixed:** the operator re-checks the apt pins on the day of the plan (the archive keeps only the newest
+  revision). The other known gaps from the session-2 hand-off (trusted roots, backend account, Bedrock ARNs, ...)
+  are unchanged.
