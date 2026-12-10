@@ -6,5 +6,7 @@
   "artifactsOrigin": "https://artifacts.shrincs.review",
   "apiBase": "https://shrincs.review/api/v1",
   "protocolVersion": "0.2.0",
+  "minisignPubkey": "RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee",
+  "minisignKeyId": "C1DA24EE77117EA2",
   "sponsor": "AnchorWatch"
 }

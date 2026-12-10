@@ -1,6 +1,7 @@
 // site-deployer: attestation verification, safe unpacking and the S3/CloudFront sync, with a test PKI built
 // in-process (own Fulcio-like CA, TSA and transparency-log key). No network, no AWS, no GitHub.
 import { createHash, generateKeyPairSync, sign, X509Certificate, type KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import * as d from "../site-deployer/der.ts";
@@ -517,7 +518,7 @@ describe("helpers and configuration", () => {
     }
   });
 
-  it("main.ts exports REQUIRED_ENV, defaults, and the bundled (still empty) trust roots", () => {
+  it("main.ts exports REQUIRED_ENV, defaults, and well-formed bundled trust roots", () => {
     expect([...REQUIRED_ENV]).toEqual(["SITE_BUCKET", "DISTRIBUTION_ID", "PLATFORM_REPO", "ATTESTATION_SIGNER_WORKFLOW", "BROKER_FUNCTION_NAME", "AWS_REGION"]);
     expect([...OPTIONAL_ENV]).toEqual(["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "ATTESTATION_REF", "MIN_SITE_SHA", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"]);
     expect(DEFAULTS).toEqual({ SITE_PREFIX: "site/", RELEASE_TAG: "site-current", WORKFLOW_PATH: ".github/workflows/site.yml", ATTESTATION_REF: "refs/heads/main" });
@@ -538,8 +539,19 @@ describe("helpers and configuration", () => {
     expect(() => loadConfig({ ...env, PLATFORM_REPO: "not a repo" })).toThrow(/PLATFORM_REPO/);
     expect(() => loadConfig({ ...env, WORKFLOW_PATH: "../x.yml" })).toThrow(/WORKFLOW_PATH/);
     expect(typeof handler).toBe("function");
-    // The bundled trust roots are empty until the owner pins them, so verification fails closed.
-    expect(loadBundledRoots().cas).toEqual([]);
+    // The bundled roots are whatever the owner pinned (creating-main.md 6a): they must parse, and once pinned
+    // (non-empty) they must give at least one Fulcio CA and one transparency log. An empty file fails closed.
+    const file = JSON.parse(readFileSync(new URL("../site-deployer/trusted-roots.json", import.meta.url), "utf8")) as { roots?: unknown };
+    expect(Array.isArray(file.roots)).toBe(true);
+    const roots = file.roots as TrustedRoot[];
+    for (const r of roots) expect((r as { mediaType?: string }).mediaType).toMatch(/^application\/vnd\.dev\.sigstore\.trustedroot\+json;version=/);
+    const loaded = loadBundledRoots();
+    if (roots.length === 0) {
+      expect(loaded.cas).toEqual([]);
+    } else {
+      expect(loaded.cas.length).toBeGreaterThan(0);
+      expect(loaded.tlogs.length).toBeGreaterThan(0);
+    }
   });
 
   it("readCapped stops at the cap", async () => {

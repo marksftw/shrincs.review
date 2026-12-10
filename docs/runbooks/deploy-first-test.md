@@ -140,6 +140,10 @@ gh attestation trusted-root > /dev/shm/trusted-root.jsonl   # one JSON trusted r
 jq -s '{roots: .}' /dev/shm/trusted-root.jsonl > infra/lambdas/site-deployer/trusted-roots.json
 ```
 
+Then run `bun run test`: `infra/lambdas/test/site-deployer.test.ts` checks that the pinned file is well-formed
+(each entry a Sigstore `TrustedRoot`; once non-empty, at least one CA and one transparency log). It no longer
+expects the file to be empty.
+
 ### 3.3 apt package versions
 
 The pins for `squid`, `sqlite3` and `zstd` (root variables `proxy_apt_packages` and `api_apt_packages`) must be

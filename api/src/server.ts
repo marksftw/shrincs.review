@@ -15,7 +15,7 @@ function need(name: string): string {
 }
 
 const repoRoot = resolve(process.env.CONTENT_ROOT ?? join(import.meta.dirname, "..", ".."));
-const project = JSON.parse(readFileSync(join(repoRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string };
+const project = JSON.parse(readFileSync(join(repoRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string; minisignPubkey?: string | null };
 const siteOrigin = process.env.SITE_ORIGIN ?? project.siteOrigin;
 const config = defaultConfig({
   siteOrigin,
@@ -23,7 +23,7 @@ const config = defaultConfig({
   protocolVersion: process.env.PROTOCOL_VERSION ?? project.protocolVersion,
   contentRepo: process.env.CONTENT_REPO ?? project.contentRepo,
   jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 5),
-  minisignPubkey: process.env.MINISIGN_PUBKEY ?? null,
+  minisignPubkey: process.env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
 });
 
 const db = openDb(process.env.DB_PATH ?? process.env.DATABASE_PATH ??join(repoRoot, "api", "data", "api.sqlite"));

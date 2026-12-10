@@ -82,7 +82,10 @@ Before you start:
 6a. [ ] **Pin the Sigstore trust roots (first PR on `main`).** The checkpoint ships
    `infra/lambdas/site-deployer/trusted-roots.json` with `{"roots": []}` (the build box can't reach GitHub), and
    the deployed site-deployer zip has the same empty file, so it rejects every release until this step is done.
-   Check: `jq '.roots|length' infra/lambdas/site-deployer/trusted-roots.json` prints `0`.
+   Check: `jq '.roots|length' infra/lambdas/site-deployer/trusted-roots.json` prints `0` before the pin and `2`
+   after it (Sigstore public-good and GitHub). The unit test `site-deployer.test.ts` ("well-formed bundled trust
+   roots") accepts both states: empty, or every root a Sigstore `TrustedRoot` giving at least one CA and one
+   transparency log. Run `bun run test` on the branch before opening the PR.
    On the admin box, on a branch: run `deploy-first-test.md` §3.2 (`gh attestation trusted-root` → `jq -s`), commit
    with the three trailers, open the PR. It needs `shrincs-gate` and goes through the merge queue, so it doubles as
    the first maintainer merge. **OWNER** reviews and merges (CODEOWNERS on `infra/**`). Then, from a clean checkout

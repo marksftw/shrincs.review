@@ -425,3 +425,45 @@ Previous list plus **0014, 5005**.
 - KMS fix and the apt speed-up are unverified against AWS/Ubuntu.
 - The seed manifest is checked by test only; nothing stops a maintainer from editing it in a PR (it is CODEOWNERS
   territory via `scripts/**`, platform paths).
+
+## Session 5 (2026-12-10, minisign, trust-roots test, leftovers)
+
+| Time (UTC) | Event |
+|---|---|
+| 19:58 | Bundle `main-367cb3c.bundle` sha256 `dbdfd704…a862b4` OK. `367cb3c` parent = `ckpt-15` (11086ed), only `infra/lambdas/site-deployer/trusted-roots.json` (2 roots: Sigstore public-good + GitHub). `build/2026-12-10` and `integration` fast-forwarded to it, no rewrite. |
+| 20:01 | Session-5 changes in `8eeac04` (one commit, descends from `367cb3c`). |
+
+### What changed
+- **Trust-roots test** (`infra/lambdas/test/site-deployer.test.ts`): it no longer requires empty roots. Every entry
+  must be a Sigstore `TrustedRoot`. Once non-empty, the roots must give at least one CA and one tlog. `main`'s red
+  `check` is fixed. The runbooks (deploy-first-test §3.2, creating-main 6a) describe both states and say to run
+  `bun run test`.
+- **minisign:** byte copies of the owner's files. `protocol/shrincs-protocol.pub` (key ID `C1DA24EE77117EA2`),
+  `protocol/protocol.txt.minisig`, and `protocol/versions/protocol-v0.2.0.txt.minisig`. The key is in
+  `README.md`, `protocol/README.md` (with how to check) and `config/project.json` (`minisignPubkey`).
+  `api/src/server.ts` and `infra/host/src/hostctl.ts` (export) use it when `MINISIGN_PUBKEY` is unset, so
+  `/api/v1/status` `protocol.minisign_pubkey` carries it. The site's `/join` and `/status` fall back to the config
+  value when the snapshot has null. Test (`scripts/test/seed.test.ts`): Ed25519 verification of the signature over
+  `versions/protocol-v0.2.0.txt`, and of the trusted-comment global signature, with the committed key. It also
+  checks the key ID, the copies are identical, and the README/config match.
+- **PR template:** `protocol_version: 0.2.0`. A test ties it to `protocol.txt` `Version:` and `config.protocolVersion`.
+- **Squash trailers:** see ADR 5093 (PROPOSED), with notes in ADR 5092 and `infra/modules/github/README.md`.
+  The documented preset "PR title and commit details" changes only the title (`PR_TITLE`). The body is
+  `COMMIT_MESSAGES` either way, so it would not have kept `Signed-off-by` with `Agent`/`Task`. No preset does.
+  Operator: still set the documented preset (stable ` (#n)` titles), and change nothing else. Hygiene gates PR
+  commits (also in merge groups), not the squash commit, so merges are not blocked. Accept the split shape on
+  `main`. Follow-up: the post-main trailer audit and the squash-shape test should accept it.
+
+### Production
+- **site-deployer zip: no change.** `trusted-roots.json` and the deployer sources are unchanged since `367cb3c`.
+  The 6a plan/apply for the pinned roots is still the owner's step from creating-main.md.
+- **API host release: yes, a new release.** `config/project.json` (packaged as `content/config/project.json`) and
+  `api/src/server.ts` changed, so the release changes. Until it is rolled out, `/api/v1/status` keeps
+  `minisign_pubkey: null`. Alternative with no release: set `MINISIGN_PUBKEY` in the host env. No OpenTofu change
+  beyond what the release process already does (no `infra/modules` HCL changed).
+- **Site pages that change:** `/join` (signing key) and `/status` (minisign public key) show the key after the next
+  site build, even before the API release, through the config fallback. No other page's output changes. The new
+  files are in the repo (GitHub), not on the site.
+
+### Open PROPOSED ADRs
+Previous list plus **5093**.

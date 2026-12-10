@@ -112,6 +112,10 @@ UNVERIFIED: that the merge queue's squash uses the repo's default commit message
 GitHub writes for a single commit. The phase-2 post-main check (`docs/runbooks/creating-main.md`) confirms both on
 the first merge.
 
+Observed on the first merge (PR #6, ADR 5093): GitHub put `Signed-off-by:` in its own final paragraph, after a
+blank line, so `Agent:`/`Task:` are the paragraph before it. The preset above sets only the title (`PR_TITLE`).
+The body is `COMMIT_MESSAGES` either way, and no preset keeps the three together. Accept the split shape on `main`.
+
 ## UNVERIFIED
 
 - `required_approving_review_count = 0` with Code Owners review: 03 §9 #4 says "no required approvals overall",

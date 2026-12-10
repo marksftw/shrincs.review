@@ -31,8 +31,10 @@ Each release has two independent integrity marks. Check whichever exist; this te
    is visible on GitHub; this file does not record it.
 2. **minisign signature** (03 §2.3 A, Q-I16). The owner signs `protocol.txt` offline and publishes
    `protocol.txt.minisig` next to it and the public key on `/join` and in `/api/v1/status`
-   (`protocol.minisign_pubkey`). Until the owner publishes them, those places say the key is not published, and
-   there is no `.minisig` file to check.
+   (`protocol.minisign_pubkey`). The key is in [`shrincs-protocol.pub`](shrincs-protocol.pub) (key ID
+   `C1DA24EE77117EA2`) and in `config/project.json`. Each release's signature is also kept as
+   `versions/protocol-v<version>.txt.minisig`. Check it with
+   `minisign -Vm protocol/protocol.txt -p protocol/shrincs-protocol.pub`.
 
 The SHA-256 in `SHA256SUMS` and `README.md` is always available. Signature checking is recommended but optional, so
 `git`, `gh` and `curl` alone suffice (C29).

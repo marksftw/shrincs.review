@@ -129,7 +129,7 @@ export function planUploads(files: ManifestFile[], uploaded: Set<string>): Manif
 
 export function exportCtx(env: Env) {
   const contentRoot = req(env, "CONTENT_ROOT");
-  const project = JSON.parse(readFileSync(join(contentRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string };
+  const project = JSON.parse(readFileSync(join(contentRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string; minisignPubkey?: string | null };
   const siteOrigin = env.SITE_ORIGIN ?? project.siteOrigin;
   const config = defaultConfig({
     siteOrigin,
@@ -137,7 +137,7 @@ export function exportCtx(env: Env) {
     protocolVersion: env.PROTOCOL_VERSION ?? project.protocolVersion,
     contentRepo: env.CONTENT_REPO ?? project.contentRepo,
     jobQuotaPerDay: Number(env.JOB_QUOTA_PER_DAY ?? 5),
-    minisignPubkey: env.MINISIGN_PUBKEY ?? null,
+    minisignPubkey: env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
   });
   // Export only reads; GitHub and secrets are never used on this path.
   const unused = "export-does-not-use-secrets";

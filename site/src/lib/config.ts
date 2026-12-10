@@ -32,6 +32,8 @@ interface ProjectJson {
   artifactsOrigin: string;
   apiBase: string;
   protocolVersion: string;
+  /** Owner's minisign public key for protocol.txt; the API snapshot's value wins when present. */
+  minisignPubkey?: string | null;
   sponsor: string;
 }
 

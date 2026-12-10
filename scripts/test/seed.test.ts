@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -103,6 +103,41 @@ describe("protocol", () => {
     expect(readFileSync(join(root, "protocol/SHA256SUMS"), "utf8")).toContain(`${createHash("sha256").update(v1).digest("hex")}  versions/protocol-v0.1.0.txt`);
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(sum);
     expect(text.toString("utf8").split("\n").slice(0, 3).join("\n")).toMatch(/Version: 0\.2\.0\nDate: 2026-12-10/);
+  });
+  it("the committed minisign signature verifies against protocol-v0.2.0 with the committed key", () => {
+    // minisign format: key = "Ed" + keyid(8, LE) + ed25519 pk(32); sig = alg(2) + keyid(8) + sig(64).
+    // "Ed" signs the file bytes; "ED" signs BLAKE2b-512 of them. The global signature covers sig || trusted comment.
+    const pubLine = readFileSync(join(root, "protocol/shrincs-protocol.pub"), "utf8").trim().split("\n")[1]!;
+    const pub = Buffer.from(pubLine, "base64");
+    expect(pub.length).toBe(42);
+    expect(pub.subarray(0, 2).toString("latin1")).toBe("Ed");
+    const keyId = Buffer.from(pub.subarray(2, 10)).reverse().toString("hex").toUpperCase();
+    expect(keyId).toBe("C1DA24EE77117EA2");
+    const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: pub.subarray(10).toString("base64url") }, format: "jwk" });
+    const msg = readFileSync(join(root, "protocol/versions/protocol-v0.2.0.txt"));
+    const sigFile = readFileSync(join(root, "protocol/protocol.txt.minisig"));
+    expect(readFileSync(join(root, "protocol/versions/protocol-v0.2.0.txt.minisig")).equals(sigFile)).toBe(true);
+    const lines = sigFile.toString("utf8").split("\n");
+    const sig = Buffer.from(lines[1]!, "base64");
+    expect(sig.length).toBe(74);
+    expect(sig.subarray(2, 10).equals(pub.subarray(2, 10))).toBe(true);
+    const alg = sig.subarray(0, 2).toString("latin1");
+    const signed = alg === "ED" ? createHash("blake2b512").update(msg).digest() : msg;
+    expect(["Ed", "ED"]).toContain(alg);
+    expect(verify(null, signed, key, sig.subarray(10))).toBe(true);
+    expect(verify(null, Buffer.concat([msg, Buffer.from("x")]), key, sig.subarray(10))).toBe(false);
+    const trusted = lines[2]!.replace(/^trusted comment: /, "");
+    expect(trusted).toContain("file:protocol.txt");
+    expect(verify(null, Buffer.concat([sig.subarray(10), Buffer.from(trusted, "utf8")]), key, Buffer.from(lines[3]!, "base64"))).toBe(true);
+    // The same key is published in README.md and config/project.json (feeds /api/v1/status and the site).
+    expect(readFileSync(join(root, "README.md"), "utf8")).toContain(pubLine);
+    expect(JSON.parse(readFileSync(join(root, "config/project.json"), "utf8")).minisignPubkey).toBe(pubLine);
+  });
+  it("the PR template's protocol_version matches protocol.txt and config", () => {
+    const version = /^Version: (\S+)$/m.exec(readFileSync(join(root, "protocol/protocol.txt"), "utf8"))![1];
+    const tpl = readFileSync(join(root, ".github/pull_request_template.md"), "utf8");
+    expect([...tpl.matchAll(/protocol_version:\s*(\S+)/g)].map((m) => m[1])).toEqual([version]);
+    expect(JSON.parse(readFileSync(join(root, "config/project.json"), "utf8")).protocolVersion).toBe(version);
   });
   it("no doc or page claims a signing state that can go stale (outside report, session 4)", () => {
     for (const f of ["README.md", "protocol/README.md", "site/src/pages/join.astro", "site/src/pages/status/index.astro"]) {

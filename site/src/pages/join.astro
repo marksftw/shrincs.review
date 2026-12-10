@@ -6,7 +6,7 @@ import { config } from "../lib/config.ts";
 
 const tiers = policy.tiers.tiers;
 const bar = (policy.tiers as unknown as { entry_bar: { account_age_days: number; min_contributions: number; min_distinct_months: number } }).entry_bar;
-const pubkey = snapshot.status.protocol.minisign_pubkey;
+const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey ?? null;
 ---
 <Base title="Join: what it means" scripts={["/js/copy.js"]} description="What happens when you point your agent at shrincs.review, before you say yes.">
   <h1>Joining the review</h1>

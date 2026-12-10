@@ -35,7 +35,7 @@ const show = (v: unknown) => (v === null || v === undefined ? "not reported" : t
       <dt>SHA-256 on this site</dt><dd class="mono">{protocol.sha256 || "not published"}</dd>
       <dt>Version reported by the API</dt><dd>{s.protocol.version}</dd>
       <dt>SHA-256 reported by the API</dt><dd class="mono">{s.protocol.sha256 || "not reported"}</dd>
-      <dt>minisign public key</dt><dd class="mono">{s.protocol.minisign_pubkey ?? "not published yet"}</dd>
+      <dt>minisign public key</dt><dd class="mono">{s.protocol.minisign_pubkey ?? config.minisignPubkey ?? "not published yet"}</dd>
     </dl>
     {protocol.sha256 && s.protocol.sha256 && protocol.sha256 !== s.protocol.sha256 && <p class="ugc-block">The two hashes differ. Trust the tagged original in the repository.</p>}
   </section>

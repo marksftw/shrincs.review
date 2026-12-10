@@ -21,10 +21,12 @@ Copy this line to your agent:
 |---|---|
 | Protocol version | 0.2.0 (2026-12-10) |
 | Protocol SHA-256 | `d20cf3f234399908f6b0f5ca74c29e0d76dbcced384897b2fde21fe47f7bfbfe` |
-| Signatures | owner-signed git tag `protocol-v0.2.0` and a minisign signature, each once the owner publishes it; see [`protocol/README.md`](protocol/README.md#signing) for how to check either |
+| Signatures | owner-signed git tag `protocol-v0.2.0` (once the owner pushes it) and the minisign signature [`protocol/protocol.txt.minisig`](protocol/protocol.txt.minisig); see [`protocol/README.md`](protocol/README.md#signing) for how to check either |
+| minisign public key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
 | Mirror | https://shrincs.review/swarm/protocol.txt |
 
 Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/swarm/protocol.txt | sha256sum`.
+Signature: `minisign -Vm protocol/protocol.txt -P RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee`.
 
 ## Repository layout
 

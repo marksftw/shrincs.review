@@ -43,5 +43,6 @@ merge_group)"), OQ-09; ADR 1005, 5034, 5052
 - UNVERIFIED until the first merge through the queue on `main`: that the merge queue uses the repo's squash
   preset, and the exact body GitHub writes for a single commit. The post-main check in
   `docs/runbooks/creating-main.md` runs `git interpret-trailers --parse` on the first squash commit.
+- Observed on the first merge: the squash body splits `Signed-off-by:` into its own paragraph. See ADR 5093.
 - Plan-visible: `module.github[0].github_repository_ruleset.main` is updated in place
   (`allowed_merge_methods`).
