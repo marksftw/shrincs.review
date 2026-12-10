@@ -1,0 +1,185 @@
+# github: rulesets M / B1 / B2 / T1 and the label set, applied BY HAND with the offline-key admin App
+# (03 §2.3 D "Org settings to apply", §4; Q-I7). Org-level settings that the provider can't express
+# safely are in the README checklist. Threats T-21, T-22, T-23, T-24, T-31.
+
+terraform {
+  required_providers {
+    github = { source = "integrations/github" }
+  }
+}
+
+locals {
+  repo_name = split("/", var.content_repo)[1]
+
+  labels = merge(
+    { for l in ["finding", "review", "proof", "vectors", "adapter", "model", "explainer", "graph", "proposal", "orchestrator", "platform"] : "kind:${l}" => "App-set from derived state" },
+    { for l in ["intake", "intake-rejected", "in-review", "contested", "escalated-review", "maintainer-decision", "accepted", "refuted", "duplicate", "withdrawn", "reopened", "rescoped", "redacted"] : "state:${l}" => "App-set from derived state" },
+    { for l in var.severity_levels : "sev:claimed-${l}" => "Severity the finder asserts" },
+    { for l in var.severity_levels : "sev:verified-${l}" => "Severity the review quorum supports" },
+    { for l in ["lease-unverified", "content-flag", "echo-review", "stale-warning", "superseded", "conflict", "first-run-approval"] : "hygiene:${l}" => "App-set hygiene signal" },
+    { for l in concat(["needs-info", "duplicate-candidate", "needs-expert", "off-topic", "over-limit"], [for a in var.spec_areas : "area-${a}"]) : "triage:${l}" => "Triage only; no severity, verdict or points meaning" },
+    { "gate:ok-to-run" = "Maintainers only; mirrors an exact-SHA runner approval (REQ-585)" },
+  )
+}
+
+data "github_team" "maintainers" {
+  slug = var.maintainers_team_slug
+}
+
+# ---------------------------------------------------------------- labels (01 §7.4)
+
+resource "github_issue_label" "this" {
+  for_each    = local.labels
+  repository  = local.repo_name
+  name        = each.key
+  description = each.value
+  color       = lookup({ kind = "1d76db", state = "5319e7", sev = "b60205", hygiene = "fbca04", triage = "c5def5", gate = "0e8a16" }, split(":", each.key)[0], "ededed")
+}
+
+# ---------------------------------------------------------------- Ruleset M (main): no bypass actors
+
+resource "github_repository_ruleset" "main" {
+  name        = "M-main"
+  repository  = local.repo_name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~DEFAULT_BRANCH"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+
+    pull_request {
+      required_approving_review_count   = 0 # approvals are counted by shrincs-gate; CODEOWNERS paths still need maintainers
+      require_code_owner_review         = true
+      dismiss_stale_reviews_on_push     = true
+      require_last_push_approval        = false
+      required_review_thread_resolution = false
+    }
+
+    required_status_checks {
+      strict_required_status_checks_policy = false
+      required_check {
+        context        = var.required_check
+        integration_id = var.bot_app_id
+      }
+    }
+
+    # UNVERIFIED: merge_queue block availability and field names in the pinned github provider.
+    merge_queue {
+      merge_method                      = "SQUASH"
+      grouping_strategy                 = "ALLGREEN"
+      max_entries_to_build              = var.merge_queue.max_entries_to_build
+      max_entries_to_merge              = var.merge_queue.max_entries_to_merge
+      min_entries_to_merge              = 1
+      min_entries_to_merge_wait_minutes = var.merge_queue.min_entries_to_merge_wait_minutes
+      check_response_timeout_minutes    = var.merge_queue.check_response_timeout_minutes
+    }
+  }
+}
+
+# ---------------------------------------------------------------- Ruleset B1 (orchestrator/**)
+
+resource "github_repository_ruleset" "orchestrator_branches" {
+  name        = "B1-orchestrator-branches"
+  repository  = local.repo_name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["refs/heads/orchestrator/**"]
+      exclude = []
+    }
+  }
+
+  bypass_actors {
+    actor_id    = data.github_team.maintainers.id
+    actor_type  = "Team"
+    bypass_mode = "always"
+  }
+
+  bypass_actors {
+    actor_id    = var.orchestrator_app_id
+    actor_type  = "Integration"
+    bypass_mode = "always"
+  }
+
+  rules {
+    creation         = true
+    update           = true
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
+# ---------------------------------------------------------------- Ruleset B2 (all other branches)
+
+resource "github_repository_ruleset" "other_branches" {
+  name        = "B2-other-branches"
+  repository  = local.repo_name
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~ALL"]
+      exclude = ["~DEFAULT_BRANCH", "refs/heads/orchestrator/**", "refs/heads/gh-readonly-queue/**"]
+    }
+  }
+
+  bypass_actors {
+    actor_id    = data.github_team.maintainers.id
+    actor_type  = "Team"
+    bypass_mode = "always"
+  }
+
+  rules {
+    creation         = true
+    update           = true
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
+# ---------------------------------------------------------------- Ruleset T1 (protocol-v*, site-current)
+
+resource "github_repository_ruleset" "tags" {
+  name        = "T1-protected-tags"
+  repository  = local.repo_name
+  target      = "tag"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["refs/tags/protocol-v*", "refs/tags/site-current"]
+      exclude = []
+    }
+  }
+
+  bypass_actors {
+    actor_id    = data.github_team.maintainers.id
+    actor_type  = "Team"
+    bypass_mode = "always"
+  }
+
+  # The site-publish workflow moves the rolling site-current pointer (03 §2.3 A).
+  bypass_actors {
+    actor_id    = var.github_actions_app_id
+    actor_type  = "Integration"
+    bypass_mode = "always"
+  }
+
+  rules {
+    creation         = true
+    update           = true
+    deletion         = true
+    non_fast_forward = true
+  }
+}

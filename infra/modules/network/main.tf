@@ -1,0 +1,211 @@
+# network: main VPC (10.42.0.0/16) + separate runner VPC (10.43.0.0/16), no peering, no NAT.
+# 03 §2.1 principles 3 and 5, §2.3 B (Network & DNS Firewall), §3.1. Threats T-16, A-04.
+
+terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws" }
+  }
+}
+
+locals {
+  runner_bucket_arns = flatten([for b in var.runner_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
+  main_bucket_arns   = flatten([for b in var.main_vpc_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
+  # 03 §2.3 B: DNS Firewall allows only the exact bucket FQDNs.
+  runner_allowed_fqdns = [for b in var.runner_bucket_names : "${b}.s3.${var.region}.amazonaws.com."]
+}
+
+# ---------------------------------------------------------------- main VPC
+
+resource "aws_vpc" "main" {
+  cidr_block           = var.main_vpc_cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+  tags                 = { Name = "${var.name_prefix}", "shrincs:role" = "network" }
+}
+
+# Lock down the default SG so nothing lands in an open group by accident.
+resource "aws_default_security_group" "main" {
+  vpc_id = aws_vpc.main.id
+  tags   = { Name = "${var.name_prefix}-default-unused", "shrincs:role" = "network" }
+}
+
+resource "aws_internet_gateway" "main" {
+  vpc_id = aws_vpc.main.id
+  tags   = { Name = "${var.name_prefix}-igw", "shrincs:role" = "network" }
+}
+
+resource "aws_subnet" "public" {
+  count                   = length(var.public_subnet_cidrs)
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = var.public_subnet_cidrs[count.index]
+  availability_zone       = var.azs[count.index]
+  map_public_ip_on_launch = false # EIPs are attached explicitly
+  tags                    = { Name = "${var.name_prefix}-public-${count.index}", "shrincs:role" = "public" }
+}
+
+resource "aws_subnet" "orchestrator" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = var.orchestrator_subnet_cidr
+  availability_zone       = var.azs[0]
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${var.name_prefix}-orchestrator", "shrincs:role" = "orchestrator" }
+}
+
+resource "aws_subnet" "bake" {
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = var.bake_subnet_cidr
+  availability_zone       = var.azs[0]
+  map_public_ip_on_launch = true # temporary bake VM needs egress (03 §2.3 B image supply chain)
+  tags                    = { Name = "${var.name_prefix}-bake", "shrincs:role" = "bake" }
+}
+
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.main.id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.main.id
+  }
+  tags = { Name = "${var.name_prefix}-public", "shrincs:role" = "public" }
+}
+
+resource "aws_route_table_association" "public" {
+  count          = length(aws_subnet.public)
+  subnet_id      = aws_subnet.public[count.index].id
+  route_table_id = aws_route_table.public.id
+}
+
+resource "aws_route_table_association" "bake" {
+  subnet_id      = aws_subnet.bake.id
+  route_table_id = aws_route_table.public.id
+}
+
+# Orchestrator: local + S3 gateway endpoint only. Internet only via the egress proxy.
+resource "aws_route_table" "orchestrator" {
+  vpc_id = aws_vpc.main.id
+  tags   = { Name = "${var.name_prefix}-orchestrator", "shrincs:role" = "orchestrator" }
+}
+
+resource "aws_route_table_association" "orchestrator" {
+  subnet_id      = aws_subnet.orchestrator.id
+  route_table_id = aws_route_table.orchestrator.id
+}
+
+resource "aws_vpc_endpoint" "main_s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.orchestrator.id]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "ProjectBucketsOnly"
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
+      Resource  = local.main_bucket_arns
+    }]
+  })
+  tags = { Name = "${var.name_prefix}-s3", "shrincs:role" = "network" }
+}
+
+# ---------------------------------------------------------------- runner VPC (no IGW, no NAT, no peering)
+
+resource "aws_vpc" "runners" {
+  cidr_block           = var.runner_vpc_cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = false
+  tags                 = { Name = "shrincs-runners", "shrincs:role" = "runner-network" }
+}
+
+resource "aws_default_security_group" "runners" {
+  vpc_id = aws_vpc.runners.id
+  tags   = { Name = "shrincs-runners-default-unused", "shrincs:role" = "runner-network" }
+}
+
+resource "aws_subnet" "runner" {
+  count                   = length(var.runner_subnet_cidrs)
+  vpc_id                  = aws_vpc.runners.id
+  cidr_block              = var.runner_subnet_cidrs[count.index]
+  availability_zone       = var.azs[count.index]
+  map_public_ip_on_launch = false
+  tags                    = { Name = "shrincs-runners-${count.index}", "shrincs:role" = "job" }
+}
+
+# Only the implicit `local` route plus the S3 gateway endpoint route. No 0.0.0.0/0 route exists.
+resource "aws_route_table" "runners" {
+  vpc_id = aws_vpc.runners.id
+  tags   = { Name = "shrincs-runners", "shrincs:role" = "runner-network" }
+}
+
+resource "aws_route_table_association" "runner" {
+  count          = length(aws_subnet.runner)
+  subnet_id      = aws_subnet.runner[count.index].id
+  route_table_id = aws_route_table.runners.id
+}
+
+resource "aws_vpc_endpoint" "runner_s3" {
+  vpc_id            = aws_vpc.runners.id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.runners.id]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "ProjectRunnerBucketsOnly"
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = ["s3:GetObject", "s3:PutObject"]
+      Resource  = local.runner_bucket_arns
+    }]
+  })
+  tags = { Name = "shrincs-runners-s3", "shrincs:role" = "runner-network" }
+}
+
+# Explicit deny-all NACL egress outside the VPC except S3 is not expressible by prefix list in NACLs,
+# so the controls are: no route, SG egress to the S3 prefix list only, and DNS Firewall.
+
+# ---------------------------------------------------------------- Route 53 Resolver DNS Firewall (runner VPC)
+
+resource "aws_route53_resolver_firewall_domain_list" "runner_allow" {
+  name    = "${var.name_prefix}-runner-allow"
+  domains = local.runner_allowed_fqdns
+}
+
+resource "aws_route53_resolver_firewall_domain_list" "runner_block_all" {
+  name    = "${var.name_prefix}-runner-block-all"
+  domains = ["*."]
+}
+
+resource "aws_route53_resolver_firewall_rule_group" "runner" {
+  name = "${var.name_prefix}-runner"
+}
+
+resource "aws_route53_resolver_firewall_rule" "allow_buckets" {
+  name                    = "allow-project-buckets"
+  action                  = "ALLOW"
+  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runner_allow.id
+  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.runner.id
+  priority                = 100
+}
+
+resource "aws_route53_resolver_firewall_rule" "block_everything_else" {
+  name                    = "block-all-other-names"
+  action                  = "BLOCK"
+  block_response          = "NXDOMAIN"
+  firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runner_block_all.id
+  firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.runner.id
+  priority                = 200
+}
+
+resource "aws_route53_resolver_firewall_rule_group_association" "runner" {
+  name                   = "${var.name_prefix}-runner"
+  firewall_rule_group_id = aws_route53_resolver_firewall_rule_group.runner.id
+  vpc_id                 = aws_vpc.runners.id
+  priority               = 101
+}
+
+# Fail closed: if DNS Firewall is impaired, queries are blocked rather than allowed.
+resource "aws_route53_resolver_firewall_config" "runner" {
+  resource_id        = aws_vpc.runners.id
+  firewall_fail_open = "DISABLED"
+}

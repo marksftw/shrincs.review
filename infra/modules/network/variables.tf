@@ -1,0 +1,62 @@
+variable "name_prefix" {
+  description = "Prefix for resource names."
+  type        = string
+}
+
+variable "region" {
+  description = "AWS region (03 §1: us-east-1)."
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "azs" {
+  description = "Two availability zones for the public and runner subnets (03 §3.1: two AZs)."
+  type        = list(string)
+  default     = ["us-east-1a", "us-east-1b"] # UNVERIFIED: AZ choice not in spec
+}
+
+variable "main_vpc_cidr" {
+  description = "Main VPC shrincs-review (03 §2.2, §3.1)."
+  type        = string
+  default     = "10.42.0.0/16"
+}
+
+variable "public_subnet_cidrs" {
+  description = "Two /24 public subnets: web host and egress proxy (03 §3.1)."
+  type        = list(string)
+  default     = ["10.42.0.0/24", "10.42.1.0/24"] # UNVERIFIED: exact /24 offsets not in spec
+}
+
+variable "orchestrator_subnet_cidr" {
+  description = "One /24 private orchestrator subnet, no internet route (03 §3.1)."
+  type        = string
+  default     = "10.42.10.0/24" # UNVERIFIED: exact /24 offset not in spec
+}
+
+variable "bake_subnet_cidr" {
+  description = "One /24 public subnet used only while an image bake runs (03 §3.1)."
+  type        = string
+  default     = "10.42.20.0/24" # UNVERIFIED: exact /24 offset not in spec
+}
+
+variable "runner_vpc_cidr" {
+  description = "Separate runner VPC shrincs-runners: no IGW, no NAT, no peering (03 §2.3 B, §3.1)."
+  type        = string
+  default     = "10.43.0.0/16"
+}
+
+variable "runner_subnet_cidrs" {
+  description = "Two /20 private runner subnets (03 §3.1)."
+  type        = list(string)
+  default     = ["10.43.0.0/20", "10.43.16.0/20"]
+}
+
+variable "runner_bucket_names" {
+  description = "Names of the project buckets runners may reach (staging + results). Used by the S3 endpoint policy and the DNS Firewall allow-list (03 §2.3 B)."
+  type        = list(string)
+}
+
+variable "main_vpc_bucket_names" {
+  description = "Project buckets reachable through the main-VPC S3 gateway endpoint (orchestrator subnet)."
+  type        = list(string)
+}

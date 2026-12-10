@@ -1,0 +1,49 @@
+output "main_vpc_id" {
+  value = aws_vpc.main.id
+}
+
+output "main_vpc_cidr" {
+  value = aws_vpc.main.cidr_block
+}
+
+output "public_subnet_ids" {
+  value = aws_subnet.public[*].id
+}
+
+output "orchestrator_subnet_id" {
+  value = aws_subnet.orchestrator.id
+}
+
+output "bake_subnet_id" {
+  value = aws_subnet.bake.id
+}
+
+output "runner_vpc_id" {
+  value = aws_vpc.runners.id
+}
+
+output "runner_vpc_cidr" {
+  value = aws_vpc.runners.cidr_block
+}
+
+output "runner_subnet_ids" {
+  value = aws_subnet.runner[*].id
+}
+
+output "runner_s3_endpoint_id" {
+  description = "Used for the aws:SourceVpce lock on runner uploads (03 §2.3 B)."
+  value       = aws_vpc_endpoint.runner_s3.id
+}
+
+output "main_s3_endpoint_id" {
+  value = aws_vpc_endpoint.main_s3.id
+}
+
+# The Amazon-provided resolver is at the VPC base + 2.
+output "main_vpc_resolver_cidr" {
+  value = "${cidrhost(aws_vpc.main.cidr_block, 2)}/32"
+}
+
+output "runner_vpc_resolver_cidr" {
+  value = "${cidrhost(aws_vpc.runners.cidr_block, 2)}/32"
+}
