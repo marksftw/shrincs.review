@@ -1,0 +1,64 @@
+# shrincs.review Task API (api/src/server.ts bundled as app/server.js). Installed by infra/host/install.sh.
+# Listens on 0.0.0.0:${API_PORT} (default 8080) inside the private subnet; CloudFront reaches it through a
+# VPC origin. Secrets are fetched at start from Secrets Manager into tmpfs (/run/shrincs), never written to disk.
+[Unit]
+Description=shrincs.review Task API
+Documentation=file:///opt/shrincs/current/host/README.md
+Wants=network-online.target litestream.service
+After=network-online.target litestream.service
+
+[Service]
+Type=simple
+User=shrincs
+Group=shrincs
+WorkingDirectory=/var/lib/shrincs
+# Defaults; /etc/shrincs/api.env overrides them (EnvironmentFile wins over Environment).
+Environment=API_PORT=8080
+Environment=HOST=0.0.0.0
+Environment=CONTENT_ROOT=/opt/shrincs/current/content
+Environment=DB_PATH=/var/lib/shrincs/api.sqlite
+EnvironmentFile=/etc/shrincs/api.env
+# Written by ExecStartPre. Marked optional because systemd also reads it before ExecStartPre runs; the API
+# itself refuses to start when a required secret is missing.
+EnvironmentFile=-/run/shrincs/api-secrets.env
+RuntimeDirectory=shrincs
+RuntimeDirectoryMode=0700
+ExecStartPre=/opt/shrincs/current/bin/bun /opt/shrincs/current/app/hostctl.js fetch-secrets --out /run/shrincs/api-secrets.env
+ExecStart=/opt/shrincs/current/bin/bun /opt/shrincs/current/app/server.js
+ExecStopPost=/bin/rm -f /run/shrincs/api-secrets.env
+Restart=always
+RestartSec=5
+TimeoutStartSec=90
+MemoryMax=2G
+TasksMax=512
+LimitNOFILE=65536
+UMask=0077
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/shrincs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

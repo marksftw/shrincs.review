@@ -26,7 +26,7 @@ const config = defaultConfig({
   minisignPubkey: process.env.MINISIGN_PUBKEY ?? null,
 });
 
-const db = openDb(process.env.DATABASE_PATH ?? join(repoRoot, "api", "data", "api.sqlite"));
+const db = openDb(process.env.DB_PATH ?? process.env.DATABASE_PATH ??join(repoRoot, "api", "data", "api.sqlite"));
 const github = new HttpGitHubClient(need("GITHUB_CLIENT_ID"), need("GITHUB_CLIENT_SECRET"), `${siteOrigin}/auth/github/callback`, process.env.GITHUB_APP_READ_TOKEN ?? null);
 const { app, sweep, ctx } = createApp({
   db,
@@ -41,8 +41,22 @@ setInterval(() => sweep(), 30_000);
 const exportDir = process.env.EXPORT_DIR;
 if (exportDir) setInterval(() => exportData(ctx, exportDir), 15 * 60_000);
 
-const port = Number(process.env.PORT ?? 8787);
-Bun.serve({ port, hostname: process.env.HOST ?? "127.0.0.1", fetch: app.fetch, maxRequestBodySize: 512 * 1024 });
-console.log(`task api listening on ${port}`);
+// The API host listens on 0.0.0.0:${API_PORT:-8080} in the private subnet; CloudFront reaches it through a VPC origin
+// (infra/host/README.md). /healthz is answered here, outside the app's rate limits.
+const port = Number(process.env.API_PORT ?? process.env.PORT ?? 8080);
+const hostname = process.env.HOST ?? "0.0.0.0";
+const healthz = (): Response => {
+  let ok = true;
+  try {
+    db.prepare("SELECT 1").get();
+  } catch {
+    ok = false;
+  }
+  return new Response(`${JSON.stringify({ ok })}\n`, { status: ok ? 200 : 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+};
+const fetchHandler = (r: Request): Response | Promise<Response> =>
+  new URL(r.url).pathname === "/healthz" && (r.method === "GET" || r.method === "HEAD") ? healthz() : app.fetch(r);
+Bun.serve({ port, hostname, fetch: fetchHandler, maxRequestBodySize: 512 * 1024 });
+console.log(`task api listening on ${hostname}:${port}`);
 
 declare const Bun: { serve(o: { port: number; hostname: string; fetch: (r: Request) => Response | Promise<Response>; maxRequestBodySize: number }): unknown };

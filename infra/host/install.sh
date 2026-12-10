@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Install or upgrade one API host release. Idempotent; run as root from inside an extracted release:
+#   tar -xzf api-host-<version>.tar.gz -C /tmp && sudo /tmp/api-host-<version>/host/install.sh [--no-start]
+# Reads /etc/shrincs/api.env (written by cloud-init; contract in host/README.md). Never prints secret values.
+set -euo pipefail
+umask 022
+
+die() { echo "install.sh: $*" >&2; exit 1; }
+log() { echo "install.sh: $*"; }
+
+START=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-start) START=0 ;;
+    *) die "unknown option $arg" ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+
+ENV_FILE="${SHRINCS_ENV_FILE:-/etc/shrincs/api.env}"
+PREFIX="${SHRINCS_PREFIX:-/opt/shrincs}"
+DATA_DIR=/var/lib/shrincs
+UNIT_DIR="${SHRINCS_UNIT_DIR:-/etc/systemd/system}"
+SVC_USER=shrincs
+
+REL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+[ -f "$REL_DIR/release.json" ] || die "no release.json next to host/ (run from an extracted release)"
+VERSION="$(sed -n 's/^  "version": "\([A-Za-z0-9._-]*\)",\{0,1\}$/\1/p' "$REL_DIR/release.json")"
+[[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "cannot read a valid version from release.json"
+
+log "verifying release $VERSION"
+(cd "$REL_DIR" && sha256sum --quiet --strict -c SHA256SUMS) || die "SHA256SUMS check failed"
+
+# ---- api.env (parsed, never sourced) -------------------------------------------------------------------
+[ -f "$ENV_FILE" ] || die "$ENV_FILE is missing (cloud-init writes it)"
+declare -A CFG=()
+while IFS= read -r line || [ -n "$line" ]; do
+  line="${line%$'\r'}"
+  [[ -z "${line//[[:space:]]/}" || "$line" =~ ^[[:space:]]*# ]] && continue
+  [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die "$ENV_FILE: bad line (expected KEY=VALUE)"
+  CFG["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+done < "$ENV_FILE"
+
+for k in API_PORT SITE_ORIGIN CONTENT_REPO PLATFORM_REPO AWS_REGION HTTPS_PROXY NO_PROXY BACKUP_BUCKET SITE_BUCKET SECRET_ARNS DB_PATH GITHUB_CLIENT_ID; do
+  [ -n "${CFG[$k]:-}" ] || die "$ENV_FILE: $k is required"
+done
+for k in INTERNAL_HMAC_KEY ADDRESS_HASH_KEY BOT_REQUEST_KEY GITHUB_CLIENT_SECRET; do
+  [ -z "${CFG[$k]:-}" ] || die "$ENV_FILE must not contain $k; secrets come from Secrets Manager via SECRET_ARNS"
+done
+[[ "${CFG[API_PORT]}" =~ ^[0-9]{2,5}$ ]] && [ "${CFG[API_PORT]}" -ge 1024 ] && [ "${CFG[API_PORT]}" -le 65535 ] || die "API_PORT must be 1024-65535"
+[[ "${CFG[DB_PATH]}" =~ ^$DATA_DIR/[A-Za-z0-9._-]+\.sqlite$ ]] || die "DB_PATH must be $DATA_DIR/<name>.sqlite"
+[[ "${CFG[AWS_REGION]}" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || die "AWS_REGION looks wrong"
+for k in BACKUP_BUCKET SITE_BUCKET; do
+  [[ "${CFG[$k]}" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die "$k is not a valid bucket name"
+done
+[[ "${CFG[SITE_ORIGIN]}" =~ ^https://[a-z0-9.-]+$ ]] || die "SITE_ORIGIN must be an https origin without a path"
+[[ "${CFG[HTTPS_PROXY]}" =~ ^https?://[A-Za-z0-9.-]+:[0-9]+/?$ ]] || die "HTTPS_PROXY must be http(s)://host:port"
+[[ ",${CFG[NO_PROXY]}," == *",169.254.169.254,"* ]] || die "NO_PROXY must contain 169.254.169.254 (IMDS)"
+[[ "${CFG[NO_PROXY]}" == *"s3.${CFG[AWS_REGION]}.amazonaws.com"* ]] || die "NO_PROXY must contain .s3.${CFG[AWS_REGION]}.amazonaws.com (gateway endpoint)"
+
+# ---- user and directories ------------------------------------------------------------------------------
+if ! getent passwd "$SVC_USER" >/dev/null; then
+  log "creating system user $SVC_USER"
+  useradd --system --user-group --home-dir "$DATA_DIR" --no-create-home --shell /usr/sbin/nologin "$SVC_USER"
+fi
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 0750 "$DATA_DIR" "$DATA_DIR/export" "$DATA_DIR/tmp"
+install -d -o root -g "$SVC_USER" -m 0750 "$(dirname "$ENV_FILE")"
+chown root:"$SVC_USER" "$ENV_FILE"
+chmod 0640 "$ENV_FILE"
+install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/releases"
+
+# ---- release -------------------------------------------------------------------------------------------
+DEST="$PREFIX/releases/$VERSION"
+if [ -d "$DEST" ] && cmp -s "$DEST/SHA256SUMS" "$REL_DIR/SHA256SUMS"; then
+  log "release $VERSION already installed"
+elif [ "$REL_DIR" != "$DEST" ]; then
+  log "installing release to $DEST"
+  rm -rf "$DEST.tmp"
+  cp -a "$REL_DIR" "$DEST.tmp"
+  chown -R root:root "$DEST.tmp"
+  chmod -R go-w "$DEST.tmp"
+  rm -rf "$DEST"
+  mv "$DEST.tmp" "$DEST"
+fi
+(cd "$DEST" && sha256sum --quiet --strict -c SHA256SUMS) || die "installed release failed SHA256SUMS"
+
+# ---- Litestream config ---------------------------------------------------------------------------------
+LS_CONF="$(dirname "$ENV_FILE")/litestream.yml"
+sed -e "s|@DB_PATH@|${CFG[DB_PATH]}|" -e "s|@BACKUP_BUCKET@|${CFG[BACKUP_BUCKET]}|" -e "s|@AWS_REGION@|${CFG[AWS_REGION]}|" \
+  "$DEST/host/litestream.yml.tmpl" > "$LS_CONF.tmp"
+chown root:"$SVC_USER" "$LS_CONF.tmp"
+chmod 0640 "$LS_CONF.tmp"
+mv -f "$LS_CONF.tmp" "$LS_CONF"
+
+# ---- systemd units -------------------------------------------------------------------------------------
+UNITS=(shrincs-api.service litestream.service shrincs-snapshot.service shrincs-snapshot.timer shrincs-export.service shrincs-export.timer)
+for u in "${UNITS[@]}"; do
+  install -o root -g root -m 0644 "$DEST/host/systemd/$u" "$UNIT_DIR/$u"
+done
+
+# ---- activate (atomic symlink swap) --------------------------------------------------------------------
+PREV="$(readlink "$PREFIX/current" 2>/dev/null || true)"
+ln -sfn "releases/$VERSION" "$PREFIX/current.tmp"
+mv -Tf "$PREFIX/current.tmp" "$PREFIX/current"
+log "current -> releases/$VERSION${PREV:+ (was $PREV)}"
+
+if [ "${SHRINCS_SKIP_SYSTEMCTL:-0}" != 1 ]; then
+  systemctl daemon-reload
+  systemctl enable litestream.service shrincs-api.service shrincs-snapshot.timer shrincs-export.timer
+  if [ "$START" = 1 ]; then
+    systemctl restart litestream.service shrincs-api.service
+    systemctl start shrincs-snapshot.timer shrincs-export.timer
+    for _ in $(seq 1 30); do
+      if curl -fsS --noproxy '*' "http://127.0.0.1:${CFG[API_PORT]}/healthz" >/dev/null 2>&1; then
+        log "healthz OK"
+        break
+      fi
+      sleep 1
+    done
+    curl -fsS --noproxy '*' "http://127.0.0.1:${CFG[API_PORT]}/healthz" >/dev/null || die "API did not become healthy; see journalctl -u shrincs-api"
+  fi
+fi
+
+# ---- keep the current release plus the three newest others --------------------------------------------
+mapfile -t OLD < <(ls -1t "$PREFIX/releases" | grep -vx "$VERSION" | grep -v '\.tmp$' | tail -n +4 || true)
+for r in "${OLD[@]}"; do
+  [ -n "$r" ] && rm -rf "${PREFIX:?}/releases/$r"
+done
+log "done ($VERSION)"
