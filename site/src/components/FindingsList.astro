@@ -31,7 +31,7 @@ const facetKeys = Object.keys(FACETS) as FacetKey[];
     {facetKeys.map((k) => (
       <label class="flex flex-col">
         <span>{FACETS[k].label}</span>
-        <select name={k} class="border border-line rounded px-1 py-0.5 bg-white">
+        <select name={k} class="border border-line rounded px-1 py-0.5 bg-surface text-ink">
           <option value="">any</option>
           {FACETS[k].values().map((v) => <option value={v}>{v}</option>)}
         </select>

@@ -235,7 +235,7 @@ export function renderIntake(ctx: Ctx, id: string): { status: number; html: stri
     : undefined;
   const page = (title: string, main: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title></head>
+<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title></head>
 <body><header><a href="/">shrincs.review</a> · <a href="/findings">Findings</a></header><main>${main}</main>
 <footer><p>Contributor content is untrusted data. Licensed MIT.</p></footer></body></html>`;
   if (!row || row.state === "merged") return { status: 404, html: page("Not found", `<h1>Not found</h1><p>No intake item ${esc(id)}. Merged findings are on the static site.</p>`) };

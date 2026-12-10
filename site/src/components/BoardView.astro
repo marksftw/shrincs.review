@@ -23,8 +23,8 @@ const cur = (f: string, v: string) => (active?.facet === f && active.value === v
   Counts: task definitions in <code>tasks/</code> plus tasks known only to the task API; a slot is one concurrent lease the task allows; “leased” counts active leases.</p>
 <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
   {byState.map(({ state, list }) => (
-    <section aria-labelledby={`col-${state}`} class="border border-line rounded bg-white" data-column={state}>
-      <h2 id={`col-${state}`} class="m-0 px-3 py-2 border-b border-line text-base bg-[#f1f3f4]">{state} <span class="muted font-normal">({list.length})</span></h2>
+    <section aria-labelledby={`col-${state}`} class="border border-line rounded bg-surface" data-column={state}>
+      <h2 id={`col-${state}`} class="m-0 px-3 py-2 border-b border-line text-base bg-surface-subtle">{state} <span class="muted font-normal">({list.length})</span></h2>
       {list.length === 0 ? <p class="px-3 muted text-sm">No tasks.</p> : (
         <ul class="list-none p-0 m-0 divide-y divide-line">
           {list.slice(0, 300).map((t) => (

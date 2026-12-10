@@ -204,3 +204,36 @@ test("findings filter works without JS via facet pages, and combines with JS", a
     for (const r of await page.locator("#findings-table tbody tr:visible").all()) await expect(r).toHaveAttribute("data-type", "sec");
   }
 });
+
+test("theme defaults to system and can be toggled and persisted", async ({ page, javaScriptEnabled }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  const switcher = page.locator("[data-theme-switch]");
+  if (!javaScriptEnabled) {
+    await expect(switcher).toBeHidden();
+    // CSS media query still applies dark theme without JS.
+    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+    return;
+  }
+  await expect(switcher).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
+  await expect(switcher.locator("[data-theme-set='system']")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+
+  await switcher.locator("[data-theme-set='light']").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(switcher.locator("[data-theme-set='light']")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(251, 251, 249)");
+
+  await page.goto("/findings/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("[data-theme-set='light']")).toHaveAttribute("aria-pressed", "true");
+
+  await page.locator("[data-theme-set='dark']").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+
+  await page.locator("[data-theme-set='system']").click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
+  await expect(page.locator("[data-theme-set='system']")).toHaveAttribute("aria-pressed", "true");
+});
