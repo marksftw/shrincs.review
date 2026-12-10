@@ -225,3 +225,9 @@ variable "proxy_apt_packages" {
     squid = "6.13-0ubuntu0.24.04.3" # UNVERIFIED: operator confirms the current noble-updates version before plan
   }
 }
+
+variable "bot_sender_ids" {
+  description = "Optional numeric user IDs of shrincs-review-bot[bot] and shrincs-review-orchestrator[bot] (webhook-ingest BOT_SENDER_IDS)."
+  type        = list(string)
+  default     = []
+}

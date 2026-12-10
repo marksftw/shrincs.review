@@ -216,13 +216,14 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit" {
     }
   }
   rule {
-    id     = "dedup-30d"
+    # Kept as long as audit/: once a marker expires, a captured body could be replayed.
+    id     = "dedup-retention"
     status = "Enabled"
     filter {
       prefix = "dedup/"
     }
     expiration {
-      days = 30
+      days = var.audit_retention_days
     }
     noncurrent_version_expiration {
       noncurrent_days = 1
@@ -374,6 +375,8 @@ resource "aws_iam_role_policy" "webhook_ingest" {
         # dedup/<delivery> markers (create-if-absent, removed again on a failed fan-out); audit/ is write-only.
         { Sid = "DedupMarkers", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = "${aws_s3_bucket.audit.arn}/dedup/*" },
         { Sid = "AuditWriteOnly", Effect = "Allow", Action = "s3:PutObject", Resource = "${aws_s3_bucket.audit.arn}/audit/*" },
+        # Without ListBucket a missing marker is 403, not 404, and every delivery would fail (ADR 5026).
+        { Sid = "DedupList", Effect = "Allow", Action = "s3:ListBucket", Resource = aws_s3_bucket.audit.arn, Condition = { StringLike = { "s3:prefix" = ["dedup/*"] } } },
         { Sid = "FanOut", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = [aws_lambda_function.fn["hygiene"].arn, aws_lambda_function.fn["merge-queue"].arn, "${local.lambda_arn}:${var.site_deployer_function_name}"] },
         { Sid = "Logs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["webhook-ingest"].arn}:*" },
       ],
@@ -462,6 +465,7 @@ resource "aws_lambda_function" "fn" {
         INTERNAL_HMAC_SECRET_ARN = aws_secretsmanager_secret.internal_hmac.arn
       },
       local.fn_env[each.key],
+      each.key == "webhook-ingest" && length(var.bot_sender_ids) > 0 ? { BOT_SENDER_IDS = join(",", var.bot_sender_ids) } : {},
     )
   }
 

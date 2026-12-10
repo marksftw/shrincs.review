@@ -188,3 +188,13 @@ variable "site_deployer_function_name" {
   description = "The site-deployer Lambda (modules/web-host) that webhook-ingest invokes on site-relevant pushes."
   type        = string
 }
+
+variable "bot_sender_ids" {
+  description = "Numeric GitHub user IDs of the bot accounts (webhook-ingest BOT_SENDER_IDS); empty leaves it unset."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for i in var.bot_sender_ids : can(regex("^[0-9]+$", i))])
+    error_message = "bot_sender_ids must be numeric user IDs."
+  }
+}

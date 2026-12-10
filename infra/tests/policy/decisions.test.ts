@@ -397,6 +397,8 @@ describe("review fixes (boot order, least privilege)", () => {
     expect(b).toMatch(/"s3:GetObject", "s3:PutObject", "s3:DeleteObject"\], Resource = "\$\{aws_s3_bucket\.audit\.arn\}\/dedup\/\*"/);
     expect(b).not.toMatch(/DeleteObject"\], Resource = "\$\{aws_s3_bucket\.audit\.arn\}\/audit/);
     expect(block("modules/github-app-broker/main.tf", "aws_s3_bucket_versioning", "audit")).toMatch(/status = "Enabled"/);
+    expect(b).toMatch(/Action = "s3:ListBucket", Resource = aws_s3_bucket\.audit\.arn, Condition = \{ StringLike = \{ "s3:prefix" = \["dedup\/\*"\] \} \}/);
+    expect(block("modules/github-app-broker/main.tf", "aws_s3_bucket_lifecycle_configuration", "audit")).toMatch(/prefix = "dedup\/"\s*\}\s*expiration \{\s*days = var\.audit_retention_days/);
   });
   it("tag ruleset T1 is split: protocol-v* maintainers only, site-current also the Actions integration", () => {
     const g = code("modules/github/main.tf");

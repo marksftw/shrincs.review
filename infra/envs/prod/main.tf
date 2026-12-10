@@ -144,6 +144,7 @@ module "github_app_broker" {
   enable_orchestrator           = var.enable_orchestrator
   bot_app_id                    = var.bot_app_id
   bot_installation_id           = var.bot_installation_id
+  bot_sender_ids                = var.bot_sender_ids
   orchestrator_app_id           = var.orchestrator_app_id
   orchestrator_installation_id  = var.orchestrator_installation_id
   jobs_queue_arn                = one(module.runner_fleet[*].jobs_queue_arn)
