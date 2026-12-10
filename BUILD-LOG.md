@@ -242,3 +242,115 @@ Next checkpoint tag: `ckpt-14`. Briefs: `/tmp/briefs3/*.md` (copy in `/work/brie
 | +10 min | Lead: cb26842 runbook gaps (#8 except App README redirect note, owned by D until merge), ADR 0012 (management account off-limits, ACCEPTED), ADR 0013 (Litestream 0.5, PROPOSED). Policy + script tests green. Pending lead: launch.md budgets/MX after C, App README UNVERIFIED redirect note after D, infra/host/README Litestream line after B. |
 | +25 min | Merged D GITHUB-CI (e7519f0; ADRs 5090–5092, creating-main.md, `phase-exit --phase 2 --post-main`). Lead 78ae59e: creating-main step 6a (trust-roots PR is the first main merge, then repackage + apply), rulesets only after main is default, loopback redirect verified. Hand-off note: once B2 is on, only maintainers push `build/**`. Sent A the webhook-ingest workflow_dispatch site trigger. |
 | +40 min | Merged B HOST-EDGE (fd0ada9; ADRs 5070–5072: readiness gate, ssh masked, site 404 via Lambda@Edge `edge-not-found`) and A LAMBDAS-API (b89be73; ADRs 5060–5062: int64 delivery ids as strings, reconciler failure handling, re-sync through broker-reconciler, 60 s refresh replay + reuse revokes session, base-missing). Unit suite 776 green. Runbook text for both added (4388878). Waiting on C. |
+| +60 min | Merged C MAIL-BUDGET (378fe47; ADRs 5080–5083, `infra/envs/mail`, `mail-forwarder`, `infra/docs/runbooks/mail.md`); one README conflict resolved (both sides kept). Independent review of auth/boot/edge: no high findings; fixed device-poll stale replay, SSM-agent restart on first-boot re-run, dpkg lock wait; lambda-env test now covers `edge-not-found` (merge interaction B×C caught by the fresh-clone run). |
+
+## Hand-off (session 3, 2026-12-10)
+
+Latest checkpoint: **ckpt-14** (`build/2026-12-10`; `integration` equals it). Suite: `bun run check` (lint, typecheck,
+tofu fmt/validate for **every** root under `infra/bootstrap` and `infra/envs/*`, ~820 unit, build, 142+ e2e).
+`bun run package` now builds 13 Lambda zips (new: `edge-not-found`, `mail-forwarder`).
+
+### What changed in session 3
+- **Staging failures fixed (operator report items 1–7):**
+  1. *Reconciler:* hook delivery IDs travel as exact decimal strings (GitHub → broker → reconciler → broker). Deduced
+     cause: IDs above 2^53 that `JSON.parse` rounds, so the broker's safe-integer check refused them (the only value
+     consistent with "list ok, redeliver refused"; confirm on staging, see below). Per-delivery failures no longer
+     abort the run; the run saves its checkpoint and throws one summarised error only when something is really
+     broken. Re-sync goes through `broker-reconciler` (`list-lease-unverified`); `RESYNC_BROKER_FUNCTION_NAME` and
+     `reconciler.resync-disabled` are gone. Reconciler async retries off. ADR 5061.
+  2. *First boot:* `shrincs-first-boot` (re-runnable) waits until the proxy **allows** every needed host (403/407/5xx
+     = not ready, 600 s cap), verifies the pinned apt packages (retries, dpkg lock wait, fails loudly), and
+     `install.sh` starts Litestream and both timers before the API. Squid no longer starts with Ubuntu's default
+     config (closed port until the allow-list is loaded). User data is gzip'd (it passed 16 KiB). ADR 5070.
+  3. *sshd:* `ssh.socket` and `ssh.service` disabled and masked on the API host and the proxy;
+     `/usr/local/sbin/shrincs-check-no-ssh` is phase-1 evidence. ADR 5071.
+  4. *Site 404:* Lambda@Edge `edge-not-found` (origin-response, default behaviour only) turns S3's 403/404 into the
+     site's `404.html` with status 404 and noindex; API, `/findings/FND-*`, `/data/*` and artifacts untouched.
+     `bun run smoke` checks `/nope-404`. ADR 5072.
+  5. *Bot manifest:* `merge_queues: read` added (key name UNVERIFIED), the event→permission map is tested. Live App
+     owner steps: `.github/apps/README.md` "Adding Merge queues to an already registered bot". ADR 5090.
+  6. *Refresh replay:* 60 s, once, only while the returned tokens are still current; any other reuse of a retired
+     refresh token revokes the session (`refresh_retired`, schema v3, auto-migrates). Device-poll replays use the
+     same "still current" check. ADR 5060.
+  7. *Missing `main`:* hygiene, sweeper and merge-queue log `<fn>.base-missing` (warn) and return cleanly. ADR 5062.
+     webhook-ingest also triggers the site-deployer for `workflow_dispatch` runs of `site.yml` on `main`.
+- **Runbook gaps (item 8):** `tofu init -lockfile=readonly` everywhere; bootstrap state migration via gitignored
+  `infra/bootstrap/backend_override.tf` (copy the `.example`); secret containers and the artifacts bucket by fixed
+  name after the targeted apply; Litestream has no checksums file (TOFU, ADR 0013); loopback `redirect_url` verified;
+  5.4 = owner sets the URL and ticks Active only.
+- **Owner decisions:** $3,000 account budget, alerts only at $500/$1,000/$2,000/$3,000; `budget_hard_ceiling_usd`
+  3000; root `llm_monthly_cap_usd` (default 1000) feeds the Bedrock budget and the orchestrator cap; a policy test
+  keeps every budget action away from the site, API host, DNS and webhook path (ADR 5080). Null MX removed, no HCL
+  touches MX/DKIM/apex TXT, DMARC `v=DMARC1; p=reject; adkim=s; rua=mailto:ops+dmarc@shrincs.review;` created
+  without overwrite (ADR 5081). Mail forwarder Lambda + separate root `infra/envs/mail` importing the operator's
+  rule set, bucket(+policy) and topic (ADRs 5082, 5083; runbook `infra/docs/runbooks/mail.md`). Management account
+  off-limits, step 1.2 skipped (ADR 0012, ACCEPTED). Litestream stays 0.3.13 (ADR 0013, PROPOSED).
+- **`main` readiness:** `site-publish` never moves the `site-current` tag (assets only; ADR 5091); full `check` skips
+  `merge_group`; ruleset M squash-only, T1-site-current bypass maintainers only, ordered manual checklist in
+  `infra/modules/github/README.md` tied to HCL and `ci.yml` by tests (ADR 5092); squash setting must be "Pull request
+  title and commit details" (keeps trailers). New `docs/runbooks/creating-main.md` and
+  `bun run smoke -- phase-exit --phase 2 --post-main`.
+
+### What the operator must re-apply on staging
+From a fresh clone at `ckpt-14`, `bun install --frozen-lockfile`, `bun run package -- --litestream …` (a new API host
+release and 13 zips), upload the release, then:
+1. **bootstrap** (`tofu init -lockfile=readonly` with `backend_override.tf`): `aws_budgets_budget.monthly` **update in
+   place** ($3,000, four alerts). Nothing else.
+2. **envs/prod** plan — expect exactly:
+   - **replace** `module.egress_proxy.aws_instance.proxy` (user data): a few minutes without egress for the private
+     hosts. Schedule it.
+   - **add** `module.web_host.aws_iam_role.edge_not_found`, `aws_iam_role_policy.edge_not_found`,
+     `aws_lambda_function.edge_not_found`; **update in place** `module.web_host.aws_cloudfront_distribution.site`
+     (one Lambda association; 10–20 min propagation).
+   - **add** `module.github_app_broker.aws_lambda_function_event_invoke_config.reconciler`.
+   - **update in place** (new zips): `module.github_app_broker.aws_lambda_function.broker[*]`, `…fn["reconciler"]`,
+     `["hygiene"]`, `["sweeper"]`, `["merge-queue"]`, `["webhook-ingest"]`, `module.web_host.aws_lambda_function.deployer`.
+     Deploy broker and reconciler together (the broker now returns string IDs).
+   - **no change** to `module.web_host.aws_instance.api` (user data ignored), no Route 53 changes with `launch=false`.
+   - Stop if anything else is replaced or destroyed.
+3. **API host in place** (SSM): mask ssh, install missing `sqlite3`/`zstd` pins, `systemctl enable --now
+   shrincs-snapshot.timer shrincs-export.timer`, then `sudo /usr/local/sbin/shrincs-install-release <new version> <sha>`
+   (auth change + install.sh fix). Or replace it: `tofu apply -replace=module.web_host.aws_instance.api` (restores
+   from Litestream) — that also gets `shrincs-first-boot` and `shrincs-check-no-ssh`.
+4. **Confirm the reconciler cause:** `aws lambda invoke --function-name shrincs-review-broker-reconciler --payload
+   '{"action":"list-deliveries"}' …` and look at the `id` values (strings now). If they are below 2^53 the cause was
+   something else; the new logs (`reconciler.redeliver-refused` / `-failed`) will say what.
+5. **envs/mail** (new root, optional, after the SES sandbox step): `infra/docs/runbooks/mail.md` steps 1–4. First plan:
+   5 to import, 7–8 to add, 0–3 to change, **0 to destroy**.
+6. Owner: live bot App gets Merge queues: Read + Merge group event, and accepts it on the installation.
+7. Re-run `bun run smoke` and phase-exit 1/2; new evidence: `shrincs-check-no-ssh` on both hosts, `/nope-404` → 404.
+
+### Creating `main` (summary; full steps in `docs/runbooks/creating-main.md`)
+1. OWNER sets the repo variables first (creating `main` starts the first `site` run).
+2. OWNER creates `main` at the `ckpt-14` commit and makes it the default branch.
+3. `ci` and `site` run on the push; `site-current` release exists with `site.tgz` + attestation.
+4. OWNER accepts the bot's Merge queues permission.
+5. OWNER applies repo settings + rulesets M, B1, B2, T1×2 (only after `main` is default; M targets the default branch).
+6. First PR on `main`: pin the Sigstore trust roots (`trusted-roots.json` is empty in the checkpoint), merge through the
+   queue, repackage, apply (site-deployer zip only). Then the deployer logs `site-deployer.deployed`.
+7. Phase-2 post-main: T0 PR → `shrincs-gate` failure `no-lease`; leased PR passes through the merge queue; squash
+   commit carries the trailers; `*.base-missing` stops; `bun run smoke -- phase-exit --phase 2 --post-main`.
+Once B2 is on, only maintainers can push `build/**` to GitHub.
+
+### Open PROPOSED ADRs
+0011, 0013, 5001–5004, 5010–5014, 5020–5026, 5030–5037, 5040–5043, 5050–5052, **new:** 5060–5062, 5070–5072,
+5080–5083, 5090–5092. (0012 is ACCEPTED, owner decision.)
+
+### Known gaps
+- Reconciler root cause is deduced, not observed (step 4 above confirms it).
+- UNVERIFIED GitHub details: manifest key `merge_queues`; whether `enqueuePullRequest` needs Merge queues write for
+  `broker-merge`; whether the merge queue uses the repo squash setting; `github-actions[bot]` uploader login.
+- `ci-merge-group` is not a required check (only `shrincs-gate`); merge-queue min group size 1 vs REQ-751's batching
+  (owner options in ADR 5092).
+- Lambda@Edge: origin-response request fields and in-place header edits not checked on AWS; a real S3 403 (broken
+  OAC) now looks like a 404; removing the function later takes hours (edge replicas).
+- Boot scripts tested against stubs, not a real Ubuntu boot. Unreachable hosts mean up to 2×10 min waits; the
+  install health wait can run long; on the proxy `policy-rc.d` is removed only in runcmd.
+- The refresh replay cache is in memory: a retry across an API restart revokes the session, and the client signs in again (now noted in ADR 5060).
+- Mail: lock file for `envs/mail` copied from bootstrap (registry unreachable here); operator must check the rule's
+  object prefix/KMS key and recipients; a Lambda retry after SES accepted can duplicate a message; the forwarder Errors
+  alarm mails through the forwarder, so keep the raw SNS subscription until that alarm is tested.
+- Orchestrator still resolves `main` with a plain `getRef` (off until phase 5).
+- `MIN_SITE_SHA` must be a commit already on `main`, otherwise the deployer errors instead of rejecting.
+- Earlier gaps unchanged: Bedrock ARNs/prices, `${ec2:InstanceId}` in runner IAM, snapshot integrity at site build,
+  Discussions not wired, HMAC v1 (ADR 0011).

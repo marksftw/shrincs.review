@@ -39,3 +39,7 @@ able to retry without losing the session, because its old token has already been
   has to sign in again. The CLI/site should retry a failed refresh once, promptly (documentation for the client).
 - The remaining exposure is one replay within 60 s of a legitimate rotation.
 - Schema v3 migration runs automatically at API start (adds one table and an index; no data change).
+
+## Session-3 review addendum
+- Device-poll replays are also returned only while the tokens are still the session's current ones; otherwise `poll-token-already-exchanged` (no revocation).
+- The replay cache is in memory. A retry that crosses an API restart finds no entry, hits `refresh_retired` and revokes the session; the client signs in again. Accepted for now.
