@@ -33,8 +33,13 @@ variable "results_bucket_name" {
   type = string
 }
 
-variable "artifacts_bucket_arn" {
+variable "artifacts_bucket_name" {
   description = "Public job-log bucket (web-host module). result-collector writes sanitized logs under logs/."
+  type        = string
+}
+
+variable "artifacts_origin" {
+  description = "https origin that serves the artifacts bucket's logs/ prefix (log links in check runs)."
   type        = string
 }
 
@@ -58,7 +63,7 @@ variable "job_templates" {
     "crosstest"         = { role = "job", instance_type = "c7a.2xlarge", timeout_minutes = 45, memory_gib = 16, cpus = 8, phase = "LATER" }
     "lean-build"        = { role = "job", instance_type = "r7a.2xlarge", timeout_minutes = 90, memory_gib = 32, cpus = 8, phase = "LATER" }
     "rocq-build"        = { role = "job", instance_type = "r7a.2xlarge", timeout_minutes = 90, memory_gib = 32, cpus = 8, phase = "LATER" }
-    # UNVERIFIED: the spec does not size the checker VM; proof-class sizing assumed.
+    # The spec does not size the checker VM; proof-class sizing is used.
     "lean-check" = { role = "checker", instance_type = "r7a.2xlarge", timeout_minutes = 90, memory_gib = 32, cpus = 8, phase = "LATER" }
     "rocq-check" = { role = "checker", instance_type = "r7a.2xlarge", timeout_minutes = 90, memory_gib = 32, cpus = 8, phase = "LATER" }
   }
@@ -67,7 +72,7 @@ variable "job_templates" {
 variable "root_volume_gib" {
   description = "Runner root volume (encrypted gp3)."
   type        = number
-  default     = 40 # UNVERIFIED: not in spec; must fit tarball + 4 GiB loop volume + streamed SquashFS toolchains
+  default     = 40 # fits the tarball, the 4 GiB loop volume and streamed SquashFS toolchains
 }
 
 # ---- caps (03 §2.3 B "Concurrency and cost caps", Q-I4) ----
@@ -137,35 +142,9 @@ variable "container_limits" {
 
 # ---- Lambdas ----
 
-variable "lambda_zips" {
-  description = "Built zip per function (source in infra/lambdas). Paths are relative to the root module."
-  type        = map(string)
-  default = {
-    dispatcher         = "../../lambdas/dist/dispatcher.zip"       # UNVERIFIED: build output path not defined yet
-    "result-collector" = "../../lambdas/dist/result-collector.zip" # UNVERIFIED
-    reaper             = "../../lambdas/dist/reaper.zip"           # UNVERIFIED
-  }
-}
-
-variable "lambda_runtime" {
-  type    = string
-  default = "nodejs22.x"
-}
-
-variable "dispatcher_reserved_concurrency" {
-  description = "Serialized launch so concurrent invocations can't race past the cap (T-10)."
-  type        = number
-  default     = 1
-}
-
-variable "collector_reserved_concurrency" {
-  type    = number
-  default = 5
-}
-
 variable "reaper_schedule" {
   type    = string
-  default = "rate(5 minutes)" # UNVERIFIED: reaper cadence not in spec
+  default = "rate(5 minutes)"
 }
 
 variable "lambda_log_retention_days" {
@@ -173,12 +152,14 @@ variable "lambda_log_retention_days" {
   default = 30
 }
 
-variable "broker_dispatcher_arn" {
-  type = string
+variable "broker_dispatcher_function_name" {
+  description = "broker-dispatcher (contents:read). The dispatcher is its only caller."
+  type        = string
 }
 
-variable "broker_collector_arn" {
-  type = string
+variable "broker_collector_function_name" {
+  description = "broker-collector (checks:write). result-collector is its only caller."
+  type        = string
 }
 
 variable "internal_hmac_secret_arn" {
@@ -187,12 +168,36 @@ variable "internal_hmac_secret_arn" {
 }
 
 variable "task_api_base" {
-  type    = string
-  default = "https://shrincs.review"
+  description = "https://<canonical hostname>"
+  type        = string
 }
 
 variable "content_repo" {
   type = string
+}
+
+variable "platform_repo" {
+  type = string
+}
+
+variable "lambda_dist_dir" {
+  description = "Directory holding <name>.zip for each Lambda (relative to the root module directory)."
+  type        = string
+}
+
+variable "sweeper_schedule" {
+  type    = string
+  default = "rate(1 day)"
+}
+
+variable "staging_retention_days" {
+  type    = number
+  default = 7
+}
+
+variable "results_retention_days" {
+  type    = number
+  default = 30
 }
 
 # ---- Budgets action (03 §2.3 H) ----

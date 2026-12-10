@@ -1,0 +1,18 @@
+#cloud-config
+# Egress proxy boot (modules/egress-proxy). Stock Ubuntu 24.04 LTS arm64. No secrets in user data.
+package_update: true
+package_upgrade: false
+packages:
+%{ for name, version in packages ~}
+  - [${jsonencode(name)}, ${jsonencode(version)}]
+%{ endfor ~}
+write_files:
+  - path: /etc/squid/squid.conf
+    owner: root:root
+    permissions: "0644"
+    defer: true
+    content: ${jsonencode(squid_conf)}
+runcmd:
+  - [squid, -k, parse, -f, /etc/squid/squid.conf]
+  - [systemctl, enable, squid]
+  - [systemctl, restart, squid]

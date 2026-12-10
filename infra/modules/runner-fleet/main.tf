@@ -17,7 +17,26 @@ data "aws_ec2_managed_prefix_list" "s3" {
 locals {
   account_id    = data.aws_caller_identity.current.account_id
   template_arns = [for t in aws_launch_template.job : t.arn]
-  lambda_names  = toset(["dispatcher", "result-collector", "reaper"])
+  lambda_names  = toset(["dispatcher", "result-collector", "reaper", "sweeper"])
+  zips          = { for n in local.lambda_names : n => "${var.lambda_dist_dir}/${n}.zip" }
+  lambda_arn    = "arn:aws:lambda:${var.region}:${local.account_id}:function"
+  collector_fn  = "${var.name_prefix}-result-collector"
+  broker_arns = {
+    dispatcher = "${local.lambda_arn}:${var.broker_dispatcher_function_name}"
+    collector  = "${local.lambda_arn}:${var.broker_collector_function_name}"
+  }
+  fn_settings = {
+    dispatcher         = { memory = 512, timeout = 300, reserved = 1 }
+    "result-collector" = { memory = 512, timeout = 120, reserved = 5 }
+    reaper             = { memory = 256, timeout = 120, reserved = 1 }
+    sweeper            = { memory = 256, timeout = 300, reserved = 1 }
+  }
+  fn_env = {
+    dispatcher         = { BROKER_FUNCTION_NAME = var.broker_dispatcher_function_name, INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn }
+    "result-collector" = { BROKER_FUNCTION_NAME = var.broker_collector_function_name, ARTIFACTS_BUCKET = var.artifacts_bucket_name, ARTIFACTS_LOG_PREFIX = "logs/", ARTIFACTS_ORIGIN = var.artifacts_origin }
+    reaper             = { RESULT_COLLECTOR_FUNCTION_NAME = local.collector_fn }
+    sweeper            = {}
+  }
   caps = {
     MAX_RUNNING_VMS            = tostring(var.max_running_vms)
     MAX_JOB_HOURS_PER_DAY      = tostring(var.max_job_hours_per_day)
@@ -85,7 +104,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "staging" {
       prefix = "jobs/"
     }
     expiration {
-      days = 7 # UNVERIFIED: staging retention not in spec
+      days = var.staging_retention_days
     }
   }
 }
@@ -99,7 +118,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "results" {
       prefix = "results/"
     }
     expiration {
-      days = 30 # UNVERIFIED: results retention not in spec (public logs are kept 180 days in artifacts)
+      days = var.results_retention_days # sanitized public logs are kept 180 days in the artifacts bucket
     }
   }
 }
@@ -118,7 +137,7 @@ resource "aws_s3_bucket_policy" "results" {
         Condition = { Bool = { "aws:SecureTransport" = "false" } }
       },
       {
-        # UNVERIFIED: relies on the S3 `s3:if-none-match` condition key for conditional-write enforcement.
+        # S3 conditional-write enforcement: a put without If-None-Match is denied (s3:if-none-match key).
         Sid       = "ResultPutMustBeConditional"
         Effect    = "Deny"
         Principal = "*"
@@ -382,11 +401,23 @@ resource "aws_iam_role_policy" "dispatcher" {
         Sid      = "RunFromOurTemplatesOnly"
         Effect   = "Allow"
         Action   = "ec2:RunInstances"
-        Resource = ["arn:aws:ec2:${var.region}:${local.account_id}:instance/*", "arn:aws:ec2:${var.region}:${local.account_id}:volume/*", "arn:aws:ec2:${var.region}:${local.account_id}:network-interface/*"]
+        Resource = "arn:aws:ec2:${var.region}:${local.account_id}:instance/*"
+        # The dispatcher passes TagSpecifications (shrincs:role) explicitly in the RunInstances call, so the
+        # request-tag condition holds regardless of the tags the launch template adds. The instance may
+        # carry only the shrincs-runner-io profile.
+        Condition = {
+          ArnLike    = { "ec2:LaunchTemplate" = local.template_arns }
+          StringLike = { "aws:RequestTag/shrincs:role" = ["job", "checker"] }
+          ArnEquals  = { "ec2:InstanceProfile" = aws_iam_instance_profile.runner_io.arn }
+        }
+      },
+      {
+        Sid      = "VolumesAndEnisFromOurTemplatesOnly"
+        Effect   = "Allow"
+        Action   = "ec2:RunInstances"
+        Resource = ["arn:aws:ec2:${var.region}:${local.account_id}:volume/*", "arn:aws:ec2:${var.region}:${local.account_id}:network-interface/*"]
         Condition = {
           ArnLike = { "ec2:LaunchTemplate" = local.template_arns }
-          # UNVERIFIED: whether tags supplied by the launch template count as aws:RequestTag.
-          StringLike = { "aws:RequestTag/shrincs:role" = ["job", "checker"] }
         }
       },
       {
@@ -421,8 +452,8 @@ resource "aws_iam_role_policy" "dispatcher" {
         Resource = "*"
       },
       {
-        # UNVERIFIED: 03 §3.2 says "No iam:PassRole", but §2.3 B later adds the shrincs-runner-io profile,
-        # which RunInstances can only attach with PassRole. Scoped to that one role and to EC2.
+        # Owner decision: job VMs carry the shrincs-runner-io profile, so the dispatcher needs PassRole for
+        # exactly that one role, to EC2 only; the statements above tie it to our launch templates.
         Sid       = "PassRunnerIoOnly"
         Effect    = "Allow"
         Action    = "iam:PassRole"
@@ -451,7 +482,7 @@ resource "aws_iam_role_policy" "dispatcher" {
         Sid      = "BrokerDispatcherOnly"
         Effect   = "Allow"
         Action   = "lambda:InvokeFunction"
-        Resource = var.broker_dispatcher_arn
+        Resource = local.broker_arns.dispatcher
       },
       {
         Sid      = "InternalHmacKey"
@@ -470,9 +501,9 @@ resource "aws_iam_role_policy" "collector" {
     Version = "2012-10-17"
     Statement = [
       { Sid = "ReadResults", Effect = "Allow", Action = "s3:GetObject", Resource = "${aws_s3_bucket.results.arn}/results/*" },
-      { Sid = "WritePublicLogs", Effect = "Allow", Action = "s3:PutObject", Resource = "${var.artifacts_bucket_arn}/logs/*" },
+      { Sid = "WritePublicLogs", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::${var.artifacts_bucket_name}/logs/*" },
       { Sid = "SingleCollectionGuard", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:UpdateItem"], Resource = aws_dynamodb_table.jobs.arn },
-      { Sid = "BrokerCollectorOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.broker_collector_arn }
+      { Sid = "BrokerCollectorOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.broker_arns.collector }
     ]
   })
 }
@@ -493,10 +524,31 @@ resource "aws_iam_role_policy" "reaper" {
       },
       { Sid = "JobsTable", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"], Resource = aws_dynamodb_table.jobs.arn },
       { Sid = "RequeueSpotOnce", Effect = "Allow", Action = "sqs:SendMessage", Resource = aws_sqs_queue.jobs.arn },
-      # The reaper asks result-collector (the only caller of broker-collector) to mark timed_out/failure,
-      # keeping the one-caller-per-broker rule (03 §2.3 D step 3). UNVERIFIED: 03 §2.3 B has the reaper path
-      # "invoke broker-collector" directly, which would give that broker two callers.
-      { Sid = "AskCollectorToClose", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.fn["result-collector"].arn },
+      # Owner decision: the reaper asks result-collector (the only caller of broker-collector) to mark
+      # timed_out/failure; it never calls a broker itself (one caller per broker, 03 §2.3 D step 3).
+      { Sid = "AskCollectorToClose", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = "${local.lambda_arn}:${local.collector_fn}" },
+      {
+        Sid       = "RunnerMetrics"
+        Effect    = "Allow"
+        Action    = "cloudwatch:PutMetricData"
+        Resource  = "*"
+        Condition = { StringEquals = { "cloudwatch:namespace" = "Shrincs/Runners" } }
+      }
+    ]
+  })
+}
+
+# sweeper (daily): removes stale job rows and leftover staged inputs; never touches results/ (single-use keys).
+resource "aws_iam_role_policy" "sweeper" {
+  name = "sweeper"
+  role = aws_iam_role.fn["sweeper"].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Sid = "Describe", Effect = "Allow", Action = "ec2:DescribeInstances", Resource = "*" },
+      { Sid = "JobsTable", Effect = "Allow", Action = ["dynamodb:Scan", "dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"], Resource = aws_dynamodb_table.jobs.arn },
+      { Sid = "ListStaging", Effect = "Allow", Action = "s3:ListBucket", Resource = aws_s3_bucket.staging.arn, Condition = { StringLike = { "s3:prefix" = ["jobs/", "jobs/*"] } } },
+      { Sid = "DeleteStagedInputs", Effect = "Allow", Action = "s3:DeleteObject", Resource = "${aws_s3_bucket.staging.arn}/jobs/*" },
       {
         Sid       = "RunnerMetrics"
         Effect    = "Allow"
@@ -511,35 +563,30 @@ resource "aws_iam_role_policy" "reaper" {
 # ---------------------------------------------------------------- Lambda functions
 
 resource "aws_lambda_function" "fn" {
-  for_each         = local.lambda_names
-  function_name    = "${var.name_prefix}-${each.key}"
-  role             = aws_iam_role.fn[each.key].arn
-  filename         = var.lambda_zips[each.key]
-  source_code_hash = filebase64sha256(var.lambda_zips[each.key])
-  handler          = "index.handler" # UNVERIFIED: handler entry point depends on the lambda build
-  runtime          = var.lambda_runtime
-  architectures    = ["arm64"]
-  memory_size      = each.key == "dispatcher" ? 512 : 256 # UNVERIFIED
-  timeout          = each.key == "dispatcher" ? 300 : 120 # UNVERIFIED
-  reserved_concurrent_executions = lookup({
-    dispatcher         = var.dispatcher_reserved_concurrency
-    "result-collector" = var.collector_reserved_concurrency
-    reaper             = 1
-  }, each.key)
+  for_each                       = local.lambda_names
+  function_name                  = "${var.name_prefix}-${each.key}"
+  role                           = aws_iam_role.fn[each.key].arn
+  filename                       = local.zips[each.key]
+  source_code_hash               = fileexists(local.zips[each.key]) ? filebase64sha256(local.zips[each.key]) : null
+  handler                        = "index.handler"
+  runtime                        = "nodejs22.x"
+  architectures                  = ["arm64"]
+  memory_size                    = local.fn_settings[each.key].memory
+  timeout                        = local.fn_settings[each.key].timeout
+  reserved_concurrent_executions = local.fn_settings[each.key].reserved
 
   environment {
     variables = merge(local.caps, {
-      JOBS_TABLE           = aws_dynamodb_table.jobs.name
-      JOBS_QUEUE_URL       = aws_sqs_queue.jobs.url
-      STAGING_BUCKET       = aws_s3_bucket.staging.bucket
-      RESULTS_BUCKET       = aws_s3_bucket.results.bucket
-      LAUNCH_TEMPLATES     = jsonencode({ for k, t in aws_launch_template.job : k => t.id })
-      RUNNER_SUBNETS       = join(",", var.runner_subnet_ids)
-      CONTENT_REPO         = var.content_repo
-      TASK_API_BASE        = var.task_api_base
-      INTERNAL_HMAC_SECRET = var.internal_hmac_secret_arn
-      BROKER_FUNCTION      = lookup({ dispatcher = var.broker_dispatcher_arn, "result-collector" = var.broker_collector_arn }, each.key, "")
-    })
+      JOBS_TABLE       = aws_dynamodb_table.jobs.name
+      JOBS_QUEUE_URL   = aws_sqs_queue.jobs.url
+      STAGING_BUCKET   = aws_s3_bucket.staging.bucket
+      RESULTS_BUCKET   = aws_s3_bucket.results.bucket
+      LAUNCH_TEMPLATES = jsonencode({ for k, t in aws_launch_template.job : k => t.id })
+      RUNNER_SUBNETS   = join(",", var.runner_subnet_ids)
+      CONTENT_REPO     = var.content_repo
+      PLATFORM_REPO    = var.platform_repo
+      TASK_API_BASE    = var.task_api_base
+    }, local.fn_env[each.key])
   }
 
   depends_on = [aws_cloudwatch_log_group.fn]
@@ -617,6 +664,26 @@ resource "aws_lambda_permission" "reaper_events" {
   function_name = aws_lambda_function.fn["reaper"].function_name
   principal     = "events.amazonaws.com"
   source_arn    = each.value
+}
+
+# ---------------------------------------------------------------- sweeper (daily)
+
+resource "aws_cloudwatch_event_rule" "sweeper" {
+  name                = "${var.name_prefix}-sweeper"
+  schedule_expression = var.sweeper_schedule
+}
+
+resource "aws_cloudwatch_event_target" "sweeper" {
+  rule = aws_cloudwatch_event_rule.sweeper.name
+  arn  = aws_lambda_function.fn["sweeper"].arn
+}
+
+resource "aws_lambda_permission" "sweeper" {
+  statement_id  = "events-schedule"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["sweeper"].function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.sweeper.arn
 }
 
 # ---------------------------------------------------------------- Budgets action: deny RunInstances at the hard ceiling

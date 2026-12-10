@@ -1,4 +1,5 @@
-# egress-proxy: the orchestrator's only path to the internet. Domain allow-list (03 §2.3 C, §3.2).
+# egress-proxy: the only internet path for private hosts (API host, orchestrator). Per-source allow-lists.
+# 03 §2.1 principle 5, §2.3 C (Network), §3.2 (egress proxy row). Owner decision: no NAT gateway. ADR 5002.
 # Threats T-19, T-20 (no URL-fetching reach), A-01.
 
 terraform {
@@ -8,30 +9,56 @@ terraform {
 }
 
 locals {
-  domains = distinct(concat(
-    [for l in split("\n", trimspace(file("${path.module}/allowlist.txt"))) : trimspace(l) if trimspace(l) != ""],
-    var.extra_allowed_domains,
-  ))
+  lines = { for k, f in { orchestrator = "allowlist-orchestrator.txt", api = "allowlist-api.txt" } :
+    k => [for l in split("\n", trimspace(file("${path.module}/${f}"))) : trimspace(l) if trimspace(l) != ""]
+  }
+
+  # Each source subnet gets its own list. Only the API host may use plain HTTP, and only to the apt archive.
+  sources = merge(
+    {
+      api = {
+        cidr            = var.api_client_cidr
+        connect_domains = distinct(concat(local.lines.api, var.api_extra_domains))
+        http_domains    = var.apt_domains
+      }
+    },
+    var.orchestrator_client_cidr == null ? {} : {
+      orchestrator = {
+        cidr            = var.orchestrator_client_cidr
+        connect_domains = local.lines.orchestrator
+        http_domains    = []
+      }
+    },
+  )
+
+  private_ip = cidrhost(var.subnet_cidr, var.host_number)
+
   squid_conf = templatefile("${path.module}/squid.conf.tftpl", {
     listen_port = var.listen_port
-    client_cidr = var.client_cidr
-    domains     = local.domains
+    sources     = local.sources
+  })
+
+  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
+    packages   = var.apt_packages
+    squid_conf = local.squid_conf
   })
 }
 
 resource "aws_security_group" "proxy" {
   name        = "${var.name_prefix}-egress-proxy"
-  description = "Egress proxy: listen port from the orchestrator SG only"
+  description = "Egress proxy: listen port from the private client subnets only"
   vpc_id      = var.vpc_id
   tags        = { "shrincs:role" = "proxy" }
 }
 
-resource "aws_vpc_security_group_ingress_rule" "from_orchestrator" {
-  security_group_id            = aws_security_group.proxy.id
-  ip_protocol                  = "tcp"
-  from_port                    = var.listen_port
-  to_port                      = var.listen_port
-  referenced_security_group_id = var.client_security_group_id
+resource "aws_vpc_security_group_ingress_rule" "clients" {
+  for_each          = { for k, s in local.sources : k => s.cidr }
+  security_group_id = aws_security_group.proxy.id
+  ip_protocol       = "tcp"
+  from_port         = var.listen_port
+  to_port           = var.listen_port
+  cidr_ipv4         = each.value
+  description       = "proxy clients: ${each.key} subnet"
 }
 
 resource "aws_vpc_security_group_egress_rule" "https" {
@@ -40,12 +67,22 @@ resource "aws_vpc_security_group_egress_rule" "https" {
   from_port         = 443
   to_port           = 443
   cidr_ipv4         = "0.0.0.0/0"
-  description       = "CONNECT to allow-listed names only; enforced by squid ACL"
+  description       = "CONNECT to allow-listed names only; enforced by squid ACLs"
 }
 
-resource "aws_vpc_security_group_egress_rule" "dns_udp" {
+resource "aws_vpc_security_group_egress_rule" "http" {
   security_group_id = aws_security_group.proxy.id
-  ip_protocol       = "udp"
+  ip_protocol       = "tcp"
+  from_port         = 80
+  to_port           = 80
+  cidr_ipv4         = "0.0.0.0/0"
+  description       = "apt archive (signed packages); enforced by squid ACLs"
+}
+
+resource "aws_vpc_security_group_egress_rule" "dns" {
+  for_each          = toset(["udp", "tcp"])
+  security_group_id = aws_security_group.proxy.id
+  ip_protocol       = each.value
   from_port         = 53
   to_port           = 53
   cidr_ipv4         = var.vpc_resolver_cidr
@@ -79,12 +116,15 @@ resource "aws_iam_instance_profile" "proxy" {
 }
 
 resource "aws_instance" "proxy" {
-  ami                    = var.ami_id
-  instance_type          = var.instance_type
-  subnet_id              = var.subnet_id
-  vpc_security_group_ids = [aws_security_group.proxy.id]
-  iam_instance_profile   = aws_iam_instance_profile.proxy.name
-  source_dest_check      = true
+  ami                         = var.ami_id
+  instance_type               = var.instance_type
+  subnet_id                   = var.subnet_id
+  private_ip                  = local.private_ip
+  associate_public_ip_address = true # public subnet; reaches the internet through the IGW
+  vpc_security_group_ids      = [aws_security_group.proxy.id]
+  iam_instance_profile        = aws_iam_instance_profile.proxy.name
+  source_dest_check           = true
+  # No key pair: SSM Session Manager only.
 
   credit_specification {
     cpu_credits = "standard"
@@ -102,22 +142,12 @@ resource "aws_instance" "proxy" {
     encrypted   = true
   }
 
-  user_data = <<-EOT
-    #!/bin/sh
-    set -eu
-    cat > /etc/squid/squid.conf <<'CONF'
-    ${indent(4, local.squid_conf)}
-    CONF
-    systemctl restart squid
-  EOT
-
-  user_data_replace_on_change = true
+  user_data                   = local.user_data
+  user_data_replace_on_change = true # the proxy is stateless; a changed allow-list rebuilds it
 
   tags = { Name = "${var.name_prefix}-egress-proxy", "shrincs:role" = "proxy" }
-}
 
-resource "aws_eip" "proxy" {
-  domain   = "vpc"
-  instance = aws_instance.proxy.id
-  tags     = { Name = "${var.name_prefix}-egress-proxy", "shrincs:role" = "proxy" }
+  lifecycle {
+    ignore_changes = [ami]
+  }
 }

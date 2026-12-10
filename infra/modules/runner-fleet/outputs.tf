@@ -45,3 +45,11 @@ output "collector_role_arn" {
 output "function_names" {
   value = { for k, f in aws_lambda_function.fn : k => f.function_name }
 }
+
+output "all_function_names" {
+  value = [for f in aws_lambda_function.fn : f.function_name]
+}
+
+output "runner_io_role_arn" {
+  value = aws_iam_role.runner_io.arn
+}

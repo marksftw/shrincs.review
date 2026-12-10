@@ -1,15 +1,35 @@
-# Rendered by modules/egress-proxy. CONNECT-only forward proxy with an exact-host allow-list (03 §2.3 C).
-# Exact names only (no leading dot): github.com, raw.githubusercontent.com and gist.github.com are NOT allowed.
+# Rendered by modules/egress-proxy (03 §2.3 C; ADR 5002). Forward proxy with per-source exact-host allow-lists.
+# Exact names only (no leading dot): github.com is allowed for the API host only, and raw.githubusercontent.com
+# and gist.github.com are allowed for nobody. `-n` stops squid from matching on reverse DNS of IP literals.
 http_port ${listen_port}
-acl orchestrator src ${client_cidr}
+
+%{ for name, src in sources ~}
+acl src_${name} src ${src.cidr}
+%{ if length(src.connect_domains) > 0 ~}
+acl tls_${name} dstdomain -n ${join(" ", src.connect_domains)}
+%{ endif ~}
+%{ if length(src.http_domains) > 0 ~}
+acl http_${name} dstdomain -n ${join(" ", src.http_domains)}
+%{ endif ~}
+%{ endfor ~}
 acl SSL_ports port 443
+acl HTTP_ports port 80
 acl CONNECT method CONNECT
-acl allowed dstdomain ${join(" ", domains)}
-http_access deny !orchestrator
-http_access deny !CONNECT
+acl read_methods method GET HEAD
+
 http_access deny CONNECT !SSL_ports
-http_access allow CONNECT allowed
+%{ for name, src in sources ~}
+%{ if length(src.connect_domains) > 0 ~}
+http_access allow CONNECT src_${name} tls_${name}
+%{ endif ~}
+%{ if length(src.http_domains) > 0 ~}
+http_access allow !CONNECT read_methods HTTP_ports src_${name} http_${name}
+%{ endif ~}
+%{ endfor ~}
 http_access deny all
+
+# Plain-HTTP apt traffic is allowed (package signatures are checked by apt); nothing is cached.
 cache deny all
 via off
 forwarded_for delete
+access_log daemon:/var/log/squid/access.log squid

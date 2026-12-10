@@ -11,22 +11,45 @@ variable "subnet_id" {
   type        = string
 }
 
+variable "subnet_cidr" {
+  description = "CIDR of subnet_id; the proxy gets the fixed address cidrhost(subnet_cidr, host_number) so clients can be configured at plan time."
+  type        = string
+}
+
+variable "host_number" {
+  type    = number
+  default = 10
+}
+
 variable "vpc_resolver_cidr" {
   type = string
 }
 
-variable "client_security_group_id" {
-  description = "Orchestrator SG allowed to reach the proxy on the listen port (03 §3.2: 3128 from the orchestrator SG)."
+variable "api_client_cidr" {
+  description = "API host subnet. Gets allowlist-api.txt over CONNECT plus plain-HTTP GET/HEAD to apt_domains."
   type        = string
 }
 
-variable "client_cidr" {
-  description = "Orchestrator subnet CIDR, used in the proxy's own source ACL."
+variable "orchestrator_client_cidr" {
+  description = "Orchestrator subnet. Gets exactly allowlist-orchestrator.txt (03 §2.3 C). null = no orchestrator source."
   type        = string
+  default     = null
+}
+
+variable "api_extra_domains" {
+  description = "Additions for the API host source (for example lambda.us-east-1.amazonaws.com while broker-webhost exists). Changes go through a CODEOWNERS-reviewed infra PR."
+  type        = list(string)
+  default     = []
+}
+
+variable "apt_domains" {
+  description = "Plain-HTTP apt archive for the API host (Ubuntu ports archive for arm64)."
+  type        = list(string)
+  default     = ["ports.ubuntu.com"]
 }
 
 variable "ami_id" {
-  description = "Ubuntu 26.04 arm64 AMI with squid installed (bake definition: infra/images/web is reused or a variant). No default."
+  description = "Stock Ubuntu 24.04 LTS arm64 AMI (Canonical, owner 099720109477), resolved in the root module."
   type        = string
 }
 
@@ -47,8 +70,10 @@ variable "listen_port" {
   default = 3128
 }
 
-variable "extra_allowed_domains" {
-  description = "Additions to allowlist.txt. Changes go through a CODEOWNERS-reviewed infra PR."
-  type        = list(string)
-  default     = []
+variable "apt_packages" {
+  description = "Pinned apt packages (name => exact version) installed by cloud-init."
+  type        = map(string)
+  default = {
+    squid = "6.13-0ubuntu0.24.04.3" # UNVERIFIED: operator confirms the current noble-updates version before plan
+  }
 }
