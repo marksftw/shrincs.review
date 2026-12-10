@@ -8,8 +8,13 @@ permissions and events against the table in 03 §2.3 D. The first deployment fol
 | File | App | Permissions | Webhook | User sign-in |
 |---|---|---|---|---|
 | `shrincs-review-login.json` | App 0, sign-in only | none | none | yes: callback `https://<host>/auth/github/callback` |
-| `shrincs-review-bot.json` | App 1, main automation | metadata R; contents, checks, pull requests, issues, discussions R&W; actions R; org members R | yes (shipped **inactive** with a placeholder URL) | **no** |
+| `shrincs-review-bot.json` | App 1, main automation | metadata R; contents, checks, pull requests, issues, discussions R&W; actions R; merge queues R; org members R | yes (shipped **inactive** with a placeholder URL) | **no** |
 | `shrincs-review-orchestrator.json` | App 2, meta-orchestrator | metadata R; contents, pull requests, issues, discussions R&W | none | no |
+
+Each webhook event needs a permission: GitHub refuses a manifest whose `default_events` include an event that no
+listed permission covers. The bot's `merge_group` event needs **Merge queues: Read** (manifest key
+`merge_queues`; ADR 5090). `scripts/test/workflows.test.ts` holds the event → permission map and fails on any
+uncovered event.
 
 No App gets Administration, Workflows, Secrets or Environments. The optional `shrincs-review-admin` App (App 3)
 has no manifest here: its key stays offline and it is created by hand only if the owner wants it.
@@ -70,6 +75,23 @@ has no manifest here: its key stays offline and it is created by hand only if th
    - **orchestrator:** webhook inactive; device flow off.
 7. Install: **bot** and **orchestrator** on `shrincsnet/shrincs.review` only (select repositories, not "All").
    The login App needs no installation.
+
+## Adding Merge queues to an already registered bot (OWNER)
+
+The first registration dropped `merge_group` because the manifest lacked the permission. Fix the live App by
+hand; a manifest is only read at creation:
+
+1. **OWNER** `https://github.com/organizations/shrincsnet/settings/apps/shrincs-review-bot/permissions` (org
+   Settings → Developer settings → GitHub Apps → `shrincs-review-bot` → **Permissions & events**).
+2. **Repository permissions → Merge queues: Read-only.** Leave every other permission as it is.
+3. **Subscribe to events:** tick **Merge group** (it is offered only after step 2). **Save changes.**
+4. **OWNER** (as an org owner, the installation owner) open the installation:
+   `https://github.com/organizations/shrincsnet/settings/installations` → `shrincs-review-bot` → **Configure**.
+   GitHub shows "shrincs-review-bot is requesting updated permissions"; **Review request** → **Accept new
+   permissions**. Until this is accepted, installation tokens keep the old permissions and no `merge_group`
+   deliveries arrive.
+5. Check: `gh api /orgs/shrincsnet/installations --jq '.installations[] | select(.app_slug=="shrincs-review-bot") | {permissions, events}'`
+   shows `"merge_queues": "read"` and `"merge_group"` in `events`.
 
 ## Artifact Attestations need GitHub Enterprise Cloud while the repo is private
 
