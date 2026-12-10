@@ -4,13 +4,13 @@
 
 type Val = string | number | boolean | null | undefined | Val[] | { [k: string]: Val };
 
-function scalar(v: string | number | boolean | null): string {
-  if (v === null) return "null";
+function scalar(v: string | number | boolean | null | undefined): string {
+  if (v === null || v === undefined) return "null";
   if (typeof v === "string") return JSON.stringify(v);
   return String(v);
 }
 
-function isScalar(v: Val): v is string | number | boolean | null {
+function isScalar(v: Val): v is string | number | boolean | null | undefined {
   return v === null || typeof v !== "object";
 }
 
