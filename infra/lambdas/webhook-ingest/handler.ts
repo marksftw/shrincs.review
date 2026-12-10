@@ -1,5 +1,5 @@
-// AWS Lambda function-URL handler for webhook-ingest. AWS clients are injected so the core stays testable and
-// this repository carries no AWS SDK dependency until deploy work starts (owner action, out of scope this session).
+// AWS Lambda function-URL handler factory for webhook-ingest with injected deps (kept for tests and reuse).
+// The deployed entrypoint is main.ts, which wires S3, SQS, Lambda and the Task API client (ADR 5024).
 import { ingest, type IngestDeps } from "./core.ts";
 
 export interface FunctionUrlEvent {
