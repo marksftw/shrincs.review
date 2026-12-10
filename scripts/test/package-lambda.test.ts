@@ -54,6 +54,13 @@ describe("package lambdas", () => {
     expect(() => parseArgs(["--bogus"])).toThrow();
   });
 
+  it("fails loudly when a lambda does not export REQUIRED_ENV", () => {
+    const dir = join(tmp, "bad-lambdas");
+    mkdirSync(join(dir, "no-env"), { recursive: true });
+    writeFileSync(join(dir, "no-env", "main.ts"), "export async function handler() { return 1; }\n");
+    expect(() => packageLambdas({ repoRoot, lambdasDir: dir, outDir: join(tmp, "bad-out"), version: "t", log: () => {} })).toThrow(/no-env: reading REQUIRED_ENV failed/);
+  });
+
   it("packages every dir with main.ts into a reproducible zip whose handler runs under node", () => {
     const dir = fakeLambdas();
     expect(findLambdas(dir)).toEqual(["fake-fn"]);

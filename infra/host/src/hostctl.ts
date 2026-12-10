@@ -29,18 +29,37 @@ async function aws(env: Env, f: Fetch): Promise<AwsCtx> {
 
 // ---- secrets -------------------------------------------------------------------------------------------
 
-export async function fetchSecrets(env: Env, f: Fetch, out: string): Promise<string[]> {
+export type Sleep = (ms: number) => Promise<void>;
+const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Backoff before attempt n+1 (n >= 1): 2 s, 4 s, 8 s, ... capped at 30 s. */
+export const secretsBackoffMs = (n: number): number => Math.min(30_000, 2_000 * 2 ** (n - 1));
+
+export async function fetchSecrets(env: Env, f: Fetch, out: string, sleep: Sleep = realSleep, log: (s: string) => void = (s) => console.error(s)): Promise<string[]> {
   const pairs = parseSecretArns(env.SECRET_ARNS);
   const names = pairs.map(([n]) => n);
   const missing = REQUIRED_SECRETS.filter((r) => !names.includes(r));
   if (missing.length) throw new Error(`SECRET_ARNS lacks ${missing.join(", ")}`);
-  const a = await aws(env, f);
-  const values: [string, string][] = [];
-  for (const [name, arn] of pairs) values.push([name, (await getSecretValue(a, arn)).trim()]);
-  const text = renderSecretsEnv(values);
   if (!out.startsWith("/run/") && !out.startsWith("/dev/shm/") && env.SHRINCS_ALLOW_DISK_SECRETS !== "1") {
     throw new Error(`refusing to write secrets outside tmpfs (/run, /dev/shm): ${out}`);
   }
+  // On first boot the egress proxy (or IMDS credentials) may not be ready yet: retry with backoff.
+  const attempts = Number(env.SECRETS_FETCH_ATTEMPTS ?? 8);
+  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 20) throw new Error("SECRETS_FETCH_ATTEMPTS must be 1..20");
+  let values: [string, string][] = [];
+  for (let n = 1; ; n++) {
+    try {
+      const a = await aws(env, f);
+      values = [];
+      for (const [name, arn] of pairs) values.push([name, (await getSecretValue(a, arn)).trim()]);
+      break;
+    } catch (e) {
+      if (n >= attempts) throw new Error(`fetch-secrets failed after ${n} attempts: ${(e as Error).message}`);
+      log(`hostctl: fetch-secrets attempt ${n}/${attempts} failed (${(e as Error).message}); retrying in ${secretsBackoffMs(n) / 1000}s`);
+      await sleep(secretsBackoffMs(n));
+    }
+  }
+  const text = renderSecretsEnv(values);
   mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
   const tmp = `${out}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });

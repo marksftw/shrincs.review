@@ -261,6 +261,10 @@ describe("policy executor (REQ-811, §8.4)", () => {
     for (const p of ["policy/orchestrator.yaml", "protocol/templates/x.md", ".github/workflows/x.yml", "infra/lambdas/orchestrator/reader.ts", "orchestrator/prompts.md", "tasks/proposals/../../policy/x", "tasks/TASK-000001.md", "baseline/R0/x.md"]) expect(pathAllowed(p)).toBe(false);
     expect(pathAllowed("leads/proposals/orchestrator-r-1.md")).toBe(true);
     expect(visible(`a${String.fromCharCode(0x202e)}b${String.fromCharCode(0x200b)}c${String.fromCharCode(7)}`)).toBe("a\\u{202e}b\\u{200b}c\\u{7}");
+    // Every Cf / BiDi / tag-block / separator character named by the security review, plus a few more.
+    const hidden = [0x00ad, 0x061c, 0x180e, 0x200c, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x2066, 0x2069, 0x2060, 0x2064, 0xfeff, 0xfff9, 0xe0000, 0xe0001, 0xe0041, 0xe007f, 0x85, 0x1b];
+    for (const cp of hidden) expect(visible(`x${String.fromCodePoint(cp)}y`)).toBe(`x\\u{${cp.toString(16)}}y`);
+    expect(visible("tab\tand plain é ü 中 😀")).toBe("tab\tand plain é ü 中 😀");
     const c = ctx();
     c.texts.set("FND-000010", { text: "ok\n```` end fence\n@maintainers ping", author_id: 42 });
     const body = prBody(c, { type: "propose", sub_pass: "intake-triage", proposal: "finding-flag", objects: ["FND-000010"], evidence: [{ object: "FND-000010", lines: [1, 3] }] }, 1);

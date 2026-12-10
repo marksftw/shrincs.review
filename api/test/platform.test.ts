@@ -63,6 +63,10 @@ describe("rate limits (§6.4)", () => {
     expect(readLimited).toBe(true);
     // other address is unaffected
     expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "198.51.100.1" } })).status).toBe(200);
+    // A spoofed first X-Forwarded-For hop doesn't escape the limit: the key is CloudFront's last hop...
+    expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "10.9.9.9, 203.0.113.7" } })).status).toBe(429);
+    // ...and CloudFront-Viewer-Address wins over any X-Forwarded-For.
+    expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "198.51.100.77", "cloudfront-viewer-address": "203.0.113.7:51234" } })).status).toBe(429);
     let signinLimited = false;
     for (let i = 0; i < 35; i++) if ((await env.req("POST", "/api/v1/auth/device/start", { key: null, headers: { "x-forwarded-for": "192.0.2.9" } })).status === 429) signinLimited = true;
     expect(signinLimited).toBe(true);
@@ -242,6 +246,8 @@ describe("ledger, reports, badge actions, admin", () => {
     expect(await (await env.req("POST", `/api/v1/admin/leases/${l2.lease.id}/reassign`, { headers: mh, body: { reason: "requeue" } })).json()).toMatchObject({ state: "requeued" });
     // orchestrator credential may reassign but not revoke
     const cred = (await (await env.internal("/internal/orchestrator/credential", { run_id: "run-1" })).json()) as any;
+    // A second credential for the same run would reset the per-run mutation cap: refused.
+    expect((await env.internal("/internal/orchestrator/credential", { run_id: "run-1" })).status).toBe(409);
     const l3 = (await (await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "TASK-000002" } })).json()) as any;
     expect(await (await env.req("POST", `/api/v1/admin/leases/${l3.lease.id}/revoke`, { token: cred.access_token, body: { reason: "nope" } })).json()).toMatchObject({ error: "not-eligible" });
     expect(await (await env.req("POST", `/api/v1/admin/leases/${l3.lease.id}/reassign`, { token: cred.access_token, body: { reason: "nope" } })).json()).toMatchObject({ error: "invalid-input" });

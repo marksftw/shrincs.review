@@ -97,6 +97,8 @@ const MIGRATIONS: string[] = [
   CREATE TABLE triage_proposals (id TEXT PRIMARY KEY, source_report TEXT NOT NULL, object TEXT NOT NULL, at TEXT NOT NULL, state TEXT NOT NULL);
   CREATE TABLE orchestrator_runs (id TEXT PRIMARY KEY, at TEXT NOT NULL, data TEXT NOT NULL);
   `,
+  // v2: one per-run orchestrator credential per run ID, so the per-run mutation cap can't be reset by asking again.
+  `CREATE TABLE orchestrator_credentials (run_id TEXT PRIMARY KEY, at TEXT NOT NULL);`,
 ];
 
 export function openDb(path = ":memory:"): Db {

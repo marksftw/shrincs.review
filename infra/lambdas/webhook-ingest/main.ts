@@ -1,28 +1,37 @@
 // Lambda entrypoint for `webhook-ingest` (function URL; 03 §2.3 D "Webhook flow", ADR 5024).
 // 1 MiB cap before any work → X-Hub-Signature-256 (constant time) → bot label-loop drop → S3 conditional put on
-// `audit/<delivery>` (dedup + raw payload for audit) → fan-out:
+// `audit/<delivery>` (write-once raw payload) → body-hash dedup with per-route completion under `dedup/` (ADR 5026) → fan-out:
 //   jobs → SQS JOB_QUEUE_URL; api → POST /internal/events (HMAC, delivery = X-GitHub-Delivery);
 //   hygiene / merge-queue / site-deployer → async Lambda invoke; orchestrator → SQS ORCHESTRATOR_QUEUE_URL.
-// When fan-out fails after the audit marker was written by THIS invocation, the marker is deleted and 502 returned,
-// so GitHub's (or the reconciler's) redelivery is processed again instead of being dropped as a duplicate.
+// When a route fails, 502 is returned and the lock released; a redelivery (byte-identical body) re-runs only the routes
+// without a completion marker. A Lambda timeout leaves a lock that expires after DEDUP_LOCK_TTL_SECONDS.
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
 import { LambdaInvoker } from "../lib/aws/lambda.ts";
 import { S3ObjectStore } from "../lib/aws/s3.ts";
 import { SqsQueue } from "../lib/aws/sqs.ts";
-import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
+import { DEFAULT_REPO, intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import type { FetchLike, FunctionInvoker, ObjectStore, Queue, SecretStore } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
 import { ingest, MAX_BODY_BYTES, toApiEvent, type NormalizedEvent, type Route } from "./core.ts";
+import { S3Dedup } from "./dedup.ts";
 import type { FunctionUrlEvent } from "./handler.ts";
 
 export const REQUIRED_ENV = [
   "WEBHOOK_SECRET_ARN", "AUDIT_BUCKET", "JOB_QUEUE_URL", "ORCHESTRATOR_QUEUE_URL", "HYGIENE_FUNCTION_NAME", "MERGE_QUEUE_FUNCTION_NAME",
   "SITE_DEPLOYER_FUNCTION_NAME", "TASK_API_BASE", "INTERNAL_HMAC_SECRET_ARN", "CONTENT_REPO", "PLATFORM_REPO", "AWS_REGION",
 ] as const;
-export const OPTIONAL_ENV = ["SITE_WORKFLOW_PATH"] as const;
+export const OPTIONAL_ENV = ["SITE_WORKFLOW_PATH", "BOT_SENDER_IDS", "DEDUP_LOCK_TTL_SECONDS"] as const;
 export const DEFAULT_SITE_WORKFLOW = ".github/workflows/site.yml";
 
-export type WebhookConfig = Record<(typeof REQUIRED_ENV)[number], string> & { SITE_WORKFLOW_PATH?: string };
+export type WebhookConfig = Record<(typeof REQUIRED_ENV)[number], string> & Partial<Record<(typeof OPTIONAL_ENV)[number], string>>;
+
+/** BOT_SENDER_IDS: comma-separated numeric bot-user IDs; undefined when unset (login fallback). */
+export function parseBotSenderIds(v: string | undefined): Set<number> | undefined {
+  if (v === undefined || v.trim() === "") return undefined;
+  const ids = v.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!ids.every((x) => /^\d{1,15}$/.test(x))) throw new Error("BOT_SENDER_IDS must be comma-separated numeric IDs");
+  return new Set(ids.map(Number));
+}
 
 export interface WebhookPorts {
   secrets: SecretStore;
@@ -51,6 +60,8 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
   const log = ports.logger ?? makeLogger({ fn: "webhook-ingest" });
   const api = new TaskApiClient({ base: cfg.TASK_API_BASE, secret: () => ports.secrets.getString(cfg.INTERNAL_HMAC_SECRET_ARN), fetch: ports.fetch, sleep: ports.sleep, now: ports.now });
   const repos = new Set([cfg.CONTENT_REPO, cfg.PLATFORM_REPO]);
+  const botSenderIds = parseBotSenderIds(cfg.BOT_SENDER_IDS);
+  const dedup = new S3Dedup(ports.store, cfg.AUDIT_BUCKET, intEnv(cfg.DEDUP_LOCK_TTL_SECONDS, 120, 31, 3600) * 1000, () => (ports.now ? ports.now().getTime() : Date.now()));
 
   async function send(route: Route, ev: NormalizedEvent): Promise<void> {
     const msg = JSON.stringify(ev);
@@ -86,17 +97,14 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
     const headers: Record<string, string | undefined> = {};
     for (const [k, v] of Object.entries(event.headers ?? {})) headers[k.toLowerCase()] = v;
 
-    let written: string | undefined;
     const webhookSecret = await ports.secrets.getString(cfg.WEBHOOK_SECRET_ARN);
     try {
       const r = await ingest({ headers, body }, {
         webhookSecret,
         sideRoutes: { siteWorkflowPath: cfg.SITE_WORKFLOW_PATH ?? DEFAULT_SITE_WORKFLOW, platformRepo: cfg.PLATFORM_REPO },
-        putIfAbsent: async (key, b) => {
-          const ok = await ports.store.putIfAbsent(cfg.AUDIT_BUCKET, key, b, { contentType: "application/json" });
-          if (ok) written = key;
-          return ok;
-        },
+        dedup,
+        botSenderIds,
+        putIfAbsent: (key, b) => ports.store.putIfAbsent(cfg.AUDIT_BUCKET, key, b, { contentType: "application/json" }),
         send: async (route, ev) => {
           if (ev.repo !== null && !repos.has(ev.repo)) {
             log.warn("webhook.foreign-repo", { delivery: ev.delivery, kind: ev.kind });
@@ -109,7 +117,6 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
       return reply(r.status, r.outcome);
     } catch (e) {
       log.error("webhook.fanout-failed", { delivery: headers["x-github-delivery"], error: e });
-      if (written) await ports.store.delete(cfg.AUDIT_BUCKET, written).catch((d) => log.error("webhook.marker-delete-failed", { error: d }));
       return reply(502, "fanout-failed");
     }
   };

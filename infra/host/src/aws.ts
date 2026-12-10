@@ -28,7 +28,7 @@ export function proxyFor(url: string, env: Record<string, string | undefined>): 
 export function realFetch(env: Record<string, string | undefined>): Fetch {
   return async (url, init) => {
     const proxy = proxyFor(url, env);
-    const res = await fetch(url, { method: init.method, headers: init.headers, body: init.body as never, ...(proxy ? { proxy } : {}) } as RequestInit);
+    const res = await fetch(url, { method: init.method, headers: init.headers, body: init.body as never, signal: AbortSignal.timeout(20_000), ...(proxy ? { proxy } : {}) } as RequestInit);
     return { status: res.status, text: () => res.text() };
   };
 }

@@ -148,7 +148,9 @@ export class TaskApiClient {
       }
       if (res.ok) return { status: res.status, data: data as T, duplicate: false };
       const err = (data ?? {}) as { error?: string; reason?: string };
-      if (res.status === 409 && err.reason === "duplicate-delivery" && i > 0) return { status: 409, data: undefined as T, duplicate: true };
+      // A caller-supplied delivery ID makes the call idempotent: a 409 duplicate-delivery means it was already applied
+      // (this attempt or an earlier invocation). With a random delivery only our own retry can explain it.
+      if (res.status === 409 && err.reason === "duplicate-delivery" && (i > 0 || o.delivery !== undefined)) return { status: 409, data: undefined as T, duplicate: true };
       lastErr = new TaskApiError(res.status, path, String(err.error ?? "http"), String(err.reason ?? ""));
       if (!(res.status >= 500 || res.status === 429)) break;
     }

@@ -10,6 +10,9 @@ After=network-online.target
 Type=simple
 User=shrincs
 Group=shrincs
+# S3 must go direct to the gateway endpoint, never through the egress proxy: use the regional S3 endpoint
+# (us-east-1 otherwise defaults to the global s3.amazonaws.com) and api.env's NO_PROXY (it lists the S3 hosts).
+Environment=AWS_S3_US_EAST_1_REGIONAL_ENDPOINT=regional
 EnvironmentFile=/etc/shrincs/api.env
 ExecStart=/opt/shrincs/current/bin/litestream replicate -config /etc/shrincs/litestream.yml
 Restart=always
