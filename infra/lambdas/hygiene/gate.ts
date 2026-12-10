@@ -1,0 +1,153 @@
+// `shrincs-gate` core for the `hygiene` handler (01 §5.9, REQ-212, 541, 563, 564, 576, 577, 581, 711, 721, 742, 754,
+// 755, 1211, 1218; 03 §2.3 D–E). Pure decision logic: GitHub and Task API access are injected by the handler.
+// The check-run output carries only structured fields generated here (REQ-577) — never free text from the PR.
+import { checkPr, type CommitInput, type PrFile, type PrForm } from "../../../checker/src/pr.ts";
+import { lintContent } from "../../../checker/src/lint-content.ts";
+import type { Issue } from "../../../checker/src/issues.ts";
+import type { Policy } from "../../../checker/src/policy.ts";
+import type { TaskKind, Tier } from "../../../checker/src/model.ts";
+
+export type ReasonCode =
+  | "ok" | "no-form" | "tier-t0" | "no-lease" | "limit-open-prs" | "lease-unverified" | "schema" | "naming" | "trailers"
+  | "paths" | "file-size" | "notification-lint" | "approval-required" | "platform-approval-required" | "superseded";
+
+export interface LeaseVerification {
+  /** `unreachable` when the Task API could not be asked (REQ-564: the PR is not closed for that). */
+  status: "active" | "grace" | "none" | "unreachable";
+  lease?: string;
+  owns_finding_id?: boolean;
+  task_kind?: TaskKind;
+}
+
+export interface Approval {
+  user_id: number;
+  tier: Tier;
+  maintainer: boolean;
+  /** Approver authored, reviewed or is otherwise involved with the PR's subject (REQ-813 "uninvolved"). */
+  involved: boolean;
+}
+
+export interface GateInput {
+  event: "pull_request" | "merge_group";
+  pr: { number: number; head_sha: string; branch: string; title: string; body: string; author_id: number; author_login: string };
+  commits: CommitInput[];
+  files: PrFile[];
+  /** Text of added/changed content files (path → text), for content lint. */
+  contents: Record<string, string>;
+  form?: PrForm;
+  author: { tier: Tier; open_prs: number; maintainer: boolean };
+  lease: LeaseVerification;
+  approvals: Approval[];
+  /** Schema/link issues from `validate` on the merged tree, restricted to changed paths. */
+  treeIssues: Issue[];
+  /** Whether the branch is under `orchestrator/**` (always approval-gated, REQ-755). */
+  orchestrator?: boolean;
+}
+
+export interface GateDecision {
+  conclusion: "success" | "failure";
+  reasons: ReasonCode[];
+  issues: { path: string; rule: string }[]; // structured only: no messages derived from PR text
+  labels: { add: string[]; remove: string[] };
+  close: ReasonCode | null;
+  /** Present for finding PRs that pass `submission-gate` (REQ-1211): the handler posts it to `/internal/events`. */
+  intake: { finding_id: string; pr: number; head_sha: string; author_id: number } | null;
+  summary: { status: string; reasons: ReasonCode[]; error_count: number; flag_count: number; head_sha: string };
+}
+
+const LEASE_FREE_KINDS = new Set(["withdrawal", "amendment", "proposal", "maintainer", "orchestrator"]);
+
+function reasonFor(rule: string): ReasonCode {
+  if (rule.startsWith("pr.trailer") || rule === "pr.commit-count") return "trailers";
+  if (rule.startsWith("pr.")) return "naming";
+  if (rule.startsWith("paths.")) return "paths";
+  if (rule.startsWith("size.")) return "file-size";
+  if (rule.startsWith("notify.")) return "notification-lint";
+  return "schema";
+}
+
+export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
+  const reasons = new Set<ReasonCode>();
+  const add = new Set<string>();
+  const remove = new Set<string>();
+  let close: ReasonCode | null = null;
+
+  // Blank PR body → no-form (REQ-721).
+  if (input.event === "pull_request" && input.pr.body.trim() === "") {
+    reasons.add("no-form");
+    close = "no-form";
+  }
+
+  const r = checkPr(
+    {
+      branch: input.pr.branch, title: input.pr.title, body: input.pr.body, commits: input.commits, files: input.files,
+      form: input.form, taskKind: input.lease.task_kind,
+      leaseFreeGraphCuration: input.author.tier === "T2" || input.author.tier === "T3",
+    },
+    policy,
+  );
+  const errors = [...r.issues, ...input.treeIssues].filter((i) => i.level === "error");
+  for (const e of errors) reasons.add(reasonFor(e.rule));
+
+  const kind = r.branch?.kind;
+  const isRecordPr = !r.platform && kind !== "maintainer";
+
+  // Tier and open-PR limits (REQ-212, §7.5).
+  if (isRecordPr && input.author.tier === "T0" && !input.author.maintainer) {
+    reasons.add("tier-t0");
+    close ??= "tier-t0";
+  }
+  const limit = policy.tiers.tiers[input.author.tier]?.open_prs ?? 0;
+  if (isRecordPr && !input.author.maintainer && input.author.tier !== "T0" && input.author.open_prs > limit) {
+    reasons.add("limit-open-prs");
+    close ??= "limit-open-prs";
+  }
+
+  // Lease (REQ-564: an unreachable API marks the PR, never closes it).
+  const needsLease = isRecordPr && kind !== undefined && !LEASE_FREE_KINDS.has(kind) && !(kind === "deliverable" && input.lease.task_kind === "graph-curation" && (input.author.tier === "T2" || input.author.tier === "T3") && input.lease.status === "none");
+  if (needsLease) {
+    if (input.lease.status === "unreachable") {
+      reasons.add("lease-unverified");
+      add.add("hygiene:lease-unverified");
+    } else if (input.lease.status === "none" || (kind === "finding" && input.lease.owns_finding_id === false)) {
+      reasons.add("no-lease");
+      close ??= "no-lease";
+    } else remove.add("hygiene:lease-unverified");
+  }
+
+  // Approval gate (REQ-755, REQ-813). Platform PRs rely on CODEOWNERS; we still report the state.
+  if (r.approvalGated || input.orchestrator) {
+    const humans = input.approvals.filter((a) => a.user_id !== input.pr.author_id && !a.involved);
+    const ok = humans.some((a) => a.maintainer) || humans.filter((a) => a.tier === "T3").length >= 2;
+    if (!ok) reasons.add("approval-required");
+  }
+  if (r.platform && !input.approvals.some((a) => a.maintainer && a.user_id !== input.pr.author_id)) reasons.add("platform-approval-required");
+
+  // Content lint flags (REQ-576): label, never reject.
+  let flags = 0;
+  for (const [path, text] of Object.entries(input.contents)) flags += lintContent(text, path, policy.contentLint).filter((i) => i.level !== "error").length;
+  if (flags > 0) add.add("hygiene:content-flag");
+  else remove.add("hygiene:content-flag");
+
+  const failing = [...reasons].filter((x) => x !== "lease-unverified");
+  const conclusion = failing.length === 0 ? "success" : "failure";
+
+  // submission-gate for findings (REQ-1211, 03 §2.3 A): T1+, valid lease owning the ID, lint clean.
+  let intake: GateDecision["intake"] = null;
+  const fid = r.branch?.finding;
+  if (input.event === "pull_request" && kind === "finding" && fid && close === null && errors.length === 0
+      && (input.lease.status === "active" || input.lease.status === "grace") && input.lease.owns_finding_id === true) {
+    intake = { finding_id: fid, pr: input.pr.number, head_sha: input.pr.head_sha, author_id: input.pr.author_id };
+  }
+
+  const reasonList = conclusion === "success" ? (["ok", ...reasons] as ReasonCode[]) : ([...reasons] as ReasonCode[]);
+  return {
+    conclusion,
+    reasons: reasonList,
+    issues: errors.map((e) => ({ path: e.path, rule: e.rule })),
+    labels: { add: [...add], remove: [...remove].filter((l) => !add.has(l)) },
+    close,
+    intake,
+    summary: { status: conclusion, reasons: reasonList, error_count: errors.length, flag_count: flags, head_sha: input.pr.head_sha },
+  };
+}
