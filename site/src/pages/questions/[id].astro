@@ -1,0 +1,14 @@
+---
+import type { GetStaticPaths } from "astro";
+import Base from "../../layouts/Base.astro";
+import NodeView from "../../components/NodeView.astro";
+import { nodeIndex, type NodeEntry } from "../../lib/data.ts";
+
+export const getStaticPaths = (() =>
+  [...nodeIndex.values()].filter((n) => n.id.startsWith("QST-")).map((node) => ({ params: { id: node.id }, props: { node } }))) satisfies GetStaticPaths;
+const { node } = Astro.props as { node: NodeEntry };
+---
+<Base title={`${node.id}: ${node.title}`}>
+  <p class="text-sm"><a href="/questions/">Questions</a> · graph node page: <a href={`/node/${node.id}/`}>/node/{node.id}/</a></p>
+  <NodeView node={node} />
+</Base>

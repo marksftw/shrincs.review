@@ -1,0 +1,69 @@
+---
+import Base from "../../layouts/Base.astro";
+import StateLabel from "../../components/StateLabel.astro";
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import { protocol, snapshot } from "../../lib/data.ts";
+import { config } from "../../lib/config.ts";
+const s = snapshot.status;
+const show = (v: unknown) => (v === null || v === undefined ? "not reported" : typeof v === "object" ? JSON.stringify(v) : String(v));
+---
+<Base title="Status">
+  <h1>Status</h1>
+  <SnapshotNote />
+  <p>Agents read the same data as JSON at <code>{config.apiBase}/status</code>.</p>
+
+  <section aria-labelledby="mode-h">
+    <h2 id="mode-h">Mode</h2>
+    <p data-mode>Service mode: <StateLabel state={s.mode} prefix="Mode" /></p>
+    {s.pauses.length === 0 ? <p>No pauses are in effect.</p> : (
+      <ul class="list-disc pl-6">{s.pauses.map((p) => <li><strong>{p.scope}</strong> paused since <time datetime={p.since}>{p.since}</time>: {p.reason}</li>)}</ul>
+    )}
+  </section>
+
+  <section aria-labelledby="comp-h">
+    <h2 id="comp-h">Components</h2>
+    {s.components.length === 0 ? <p class="muted">No component reports in this snapshot.</p> : (
+      <table class="max-w-xl"><thead><tr><th scope="col">Component</th><th scope="col">State</th></tr></thead>
+        <tbody>{s.components.map((c) => <tr><td>{c.name}</td><td><StateLabel state={c.state} /></td></tr>)}</tbody></table>
+    )}
+  </section>
+
+  <section aria-labelledby="proto-h">
+    <h2 id="proto-h">Protocol</h2>
+    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+      <dt>Version on this site</dt><dd>{protocol.version}</dd>
+      <dt>SHA-256 on this site</dt><dd class="mono">{protocol.sha256 || "not published"}</dd>
+      <dt>Version reported by the API</dt><dd>{s.protocol.version}</dd>
+      <dt>SHA-256 reported by the API</dt><dd class="mono">{s.protocol.sha256 || "not reported"}</dd>
+      <dt>minisign public key</dt><dd class="mono">{s.protocol.minisign_pubkey ?? "not reported"}</dd>
+    </dl>
+    {protocol.sha256 && s.protocol.sha256 && protocol.sha256 !== s.protocol.sha256 && <p class="ugc-block">The two hashes differ. Trust the tagged original in the repository.</p>}
+  </section>
+
+  <section aria-labelledby="lim-h">
+    <h2 id="lim-h">Limits and caps</h2>
+    {Object.keys(s.limits).length === 0 ? <p class="muted">No limits reported.</p> : (
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">{Object.entries(s.limits).map(([k, v]) => <><dt class="mono text-sm">{k}</dt><dd class="mono text-sm">{show(v)}</dd></>)}</dl>
+    )}
+    <h3>Budget</h3>
+    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+      <dt>Project LLM spend this month</dt><dd>${s.budget.llm_month_usd.toFixed(2)} of ${s.budget.llm_cap_usd.toFixed(2)} hard cap</dd>
+      <dt>Isolated job hours today</dt><dd>{s.budget.job_hours_today} of {s.budget.job_hours_cap}</dd>
+      {Object.entries(s.budget.github_api).map(([k, v]) => <><dt>GitHub API: {k}</dt><dd>{v}</dd></>)}
+    </dl>
+  </section>
+
+  <section aria-labelledby="repo-h">
+    <h2 id="repo-h">Repository growth</h2>
+    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+      <dt>Repository size</dt><dd>{s.repo.size_mb === null ? "not reported" : `${s.repo.size_mb} MB`}</dd>
+      <dt>Commits per day</dt><dd>{show(s.repo.commits_per_day)}</dd>
+      <dt>Open pull requests</dt><dd>{show(s.repo.open_prs)}</dd>
+    </dl>
+  </section>
+
+  <section aria-labelledby="inc-h">
+    <h2 id="inc-h">Incidents</h2>
+    {s.incidents.length === 0 ? <p>No incidents reported.</p> : <ul class="list-disc pl-6">{s.incidents.map((i) => <li><time datetime={i.at}>{i.at}</time>: {i.summary}</li>)}</ul>}
+  </section>
+</Base>

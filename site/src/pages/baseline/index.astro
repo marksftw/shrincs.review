@@ -1,0 +1,77 @@
+---
+import Base from "../../layouts/Base.astro";
+import Md from "../../components/Md.astro";
+import { activeBaselinePins, repo } from "../../lib/data.ts";
+
+const pins = activeBaselinePins().sort((a, b) => {
+  const fam = (f: string) => (f === "-" ? "Z" : f);
+  return fam(String(a.data.family)).localeCompare(fam(String(b.data.family))) || String(a.data.key).localeCompare(String(b.data.key));
+});
+const otherBaselines = [...new Set(repo.pins.map((p) => String(p.data.baseline)))].filter((b) => b !== repo.baselineCurrent).sort();
+const commitUrl = (repoName: string, commit: string) =>
+  /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoName) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit) ? `https://github.com/${repoName}/tree/${commit}` : null;
+// Revision map (01 §11.6, 02 §7.4): which spec commit each artifact targets, from bip_window.
+const windows = new Map<string, string[]>();
+for (const p of pins) {
+  const w = String(p.data.bip_window ?? "n/a");
+  windows.set(w, [...(windows.get(w) ?? []), String(p.data.key)]);
+}
+const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not stated");
+---
+<Base title="Baseline">
+  <h1>Baseline {repo.baselineCurrent}</h1>
+  <p class="max-w-3xl">
+    Every task and finding cites a pinned revision: a repository at a full commit hash. A baseline is an immutable, named set of such
+    pins; <code>baseline/CURRENT</code> names the active one. Upstream SHRINCS material is linked and pinned, never copied into this
+    repository. A new baseline is a reviewed pull request that adds a new directory.
+  </p>
+  <p class="text-sm" data-pin-count><strong>{pins.length}</strong> pins in {repo.baselineCurrent}. Counts: <code>PIN-{repo.baselineCurrent}-*</code> files in <code>baseline/{repo.baselineCurrent}/</code>.
+    {otherBaselines.length > 0 && <> Other baselines: {otherBaselines.join(", ")}.</>}</p>
+
+  {pins.length === 0 ? <p class="card" data-baseline-empty>No pins are recorded for {repo.baselineCurrent} yet.</p> : (
+    <div class="overflow-x-auto">
+      <table data-baseline-table>
+        <caption>Pins of baseline {repo.baselineCurrent}</caption>
+        <thead>
+          <tr><th scope="col">Pin</th><th scope="col">Role</th><th scope="col">Repository and commit</th><th scope="col">License</th><th scope="col">Family</th><th scope="col">Constant-time claim</th><th scope="col">Date pinned</th><th scope="col">Changed since previous pin</th></tr>
+        </thead>
+        <tbody>
+          {pins.map((p) => {
+            const d = p.data;
+            const url = commitUrl(String(d.repo), String(d.commit));
+            return (
+              <tr id={d.id} data-pin={d.id}>
+                <td><a href={`/node/${d.id}/`} class="mono">{d.id}</a><br /><span class="text-sm">{d.title}</span></td>
+                <td>{d.role}</td>
+                <td>{url ? <a href={url} class="mono">{d.repo}</a> : <span class="mono">{d.repo}</span>}<br /><span class="mono text-xs" title={`object format ${d.object_format}`}>{d.commit}</span> <span class="text-xs muted">({d.object_format})</span></td>
+                <td>{d.license}</td>
+                <td>{d.family}</td>
+                <td>{yesNo(d.constant_time_claim)}</td>
+                <td>{d.date_pinned}</td>
+                <td><Md text={d.changed_since_previous ?? "first pin"} /></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  )}
+
+  <section aria-labelledby="rev-h">
+    <h2 id="rev-h">Revision map</h2>
+    <p class="text-sm muted">Which specification commit (the pin's <code>bip_window</code>) each pinned artifact targets. Artifacts on an older window need window-aware cross-testing.</p>
+    {windows.size === 0 ? <p class="muted">No pins yet.</p> : (
+      <table class="max-w-3xl">
+        <thead><tr><th scope="col">Spec window</th><th scope="col">Pins targeting it</th></tr></thead>
+        <tbody>{[...windows.entries()].sort().map(([w, keys]) => <tr><td class="mono">{w}</td><td>{keys.join(", ")}</td></tr>)}</tbody>
+      </table>
+    )}
+  </section>
+
+  <section aria-labelledby="drift-h">
+    <h2 id="drift-h">Upstream drift</h2>
+    <p>The orchestrator's read-only upstream watch publishes a drift report (commits ahead, files touched, fingerprint changes) in its
+      <a href="/orchestrator/">run reports</a>. Re-pinning happens at most weekly, by reviewed pull request. The project never writes to upstream repositories.</p>
+  </section>
+  <p class="text-sm">Licences of every pinned artifact and the quotation rules: <a href="/about/licenses/">licenses</a>.</p>
+</Base>

@@ -1,0 +1,20 @@
+---
+// Pre-rendered single-facet filter pages so filtering works without JavaScript (REQ-1314).
+import type { GetStaticPaths } from "astro";
+import Base from "../../../layouts/Base.astro";
+import FindingsList from "../../../components/FindingsList.astro";
+import { FACETS, type FacetKey } from "../../../lib/facets.ts";
+import { findings } from "../../../lib/data.ts";
+
+export const getStaticPaths = (() =>
+  (Object.keys(FACETS) as FacetKey[]).flatMap((facet) => FACETS[facet].values().map((value) => ({ params: { facet, value } })))) satisfies GetStaticPaths;
+
+const facet = Astro.params.facet as FacetKey;
+const value = decodeURIComponent(String(Astro.params.value));
+const rows = findings.filter((f) => FACETS[facet].match(f, value));
+---
+<Base title={`Findings: ${FACETS[facet].label.toLowerCase()} ${value}`} scripts={["/js/filter.js"]}>
+  <h1>Findings with {FACETS[facet].label.toLowerCase()} “{value}”</h1>
+  <p><a href="/findings/">All findings</a></p>
+  <FindingsList rows={rows} active={{ facet, value }} />
+</Base>

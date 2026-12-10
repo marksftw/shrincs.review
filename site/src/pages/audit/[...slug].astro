@@ -1,0 +1,27 @@
+---
+// /audit/, /audit/page/<n>/, /audit/op/<op>/, /audit/op/<op>/page/<n>/ — paged and filterable without JavaScript.
+import type { GetStaticPaths } from "astro";
+import type { SnapshotAuditEntry } from "@shrincs/checker";
+import Base from "../../layouts/Base.astro";
+import AuditTable from "../../components/AuditTable.astro";
+import { auditEntries, auditOps, pages } from "../../lib/audit.ts";
+
+export const getStaticPaths = (() => {
+  const out: { params: { slug: string | undefined }; props: { entries: SnapshotAuditEntry[]; page: number; pageCount: number; base: string; total: number; op?: string } }[] = [];
+  const add = (list: SnapshotAuditEntry[], base: string, prefix: string, op?: string) => {
+    const ps = pages(list);
+    ps.forEach((entries, i) => {
+      const slug = [prefix, i === 0 ? "" : `page/${i + 1}`].filter(Boolean).join("/") || undefined;
+      out.push({ params: { slug }, props: { entries, page: i + 1, pageCount: ps.length, base, total: list.length, op } });
+    });
+  };
+  add(auditEntries, "/audit/", "");
+  for (const op of auditOps) add(auditEntries.filter((a) => a.op === op), `/audit/op/${op}/`, `op/${op}`, op);
+  return out;
+}) satisfies GetStaticPaths;
+const props = Astro.props;
+---
+<Base title={props.op ? `Audit log: ${props.op}` : props.page > 1 ? `Audit log, page ${props.page}` : "Audit log"}>
+  <h1>Audit log{props.op && <>: <code>{props.op}</code></>}{props.page > 1 && `, page ${props.page}`}</h1>
+  <AuditTable {...props} />
+</Base>
