@@ -127,20 +127,38 @@ describe("API host: private, no public ingress, reached only through a CloudFron
     expect(root).toMatch(/ubuntu-noble-24\.04-arm64-server-/);
     const script = read(join(INFRA, "modules/web-host/install-release.sh.tftpl"));
     expect(script).toMatch(/sha256sum -c/);
-    expect(script).toMatch(/\/opt\/shrincs\/releases\/\$VERSION/);
-    expect(script).toMatch(/install\.sh/);
+    // infra/host/README.md: extract, then run the release's own host/install.sh (it installs itself).
+    expect(script).toMatch(/tar -xzf "\$TMP\/release\.tar\.gz" -C "\$TMP"/);
+    expect(script).toMatch(/"\$TMP\/api-host-\$VERSION\/host\/install\.sh"/);
     const ci = read(join(INFRA, "modules/web-host/cloud-init.yaml.tftpl"));
     expect(ci).toMatch(/\/etc\/shrincs\/api\.env/);
     expect(ci).toMatch(/proxy:/);
   });
 
-  it("api.env holds no secret values (ARNs only)", () => {
+  it("api.env is exactly the infra/host/README.md contract, with no secret values", () => {
     const m = /api_env_map\s*=\s*\{([\s\S]*?)\n\s{2}\}/.exec(code(web));
     expect(m).not.toBeNull();
-    for (const l of (m?.[1] ?? "").split("\n").filter((x) => x.includes("="))) {
-      const key = l.split("=")[0]?.trim() ?? "";
-      if (/SECRET|KEY/.test(key)) expect(key, key).toMatch(/_ARN$/);
+    const keys = (m?.[1] ?? "").split("\n").filter((x) => x.includes("=")).map((l) => l.split("=")[0]?.trim() ?? "");
+    const REQUIRED = ["API_PORT", "SITE_ORIGIN", "CONTENT_REPO", "PLATFORM_REPO", "AWS_REGION", "HTTPS_PROXY", "NO_PROXY", "BACKUP_BUCKET", "SITE_BUCKET", "SECRET_ARNS", "DB_PATH", "GITHUB_CLIENT_ID"];
+    const OPTIONAL = ["API_BASE", "CONTENT_ROOT", "PROTOCOL_VERSION", "MINISIGN_PUBKEY", "JOB_QUOTA_PER_DAY", "SNAPSHOT_LOCK_DAYS"];
+    for (const k of REQUIRED) expect(keys, k).toContain(k);
+    for (const k of keys) expect([...REQUIRED, ...OPTIONAL], k).toContain(k);
+    // The secret names are never keys (install.sh refuses them); SECRET_ARNS names all four.
+    for (const k of ["INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY", "GITHUB_CLIENT_SECRET"]) {
+      expect(keys).not.toContain(k);
+      expect(code(web)).toMatch(new RegExp(`\\n\\s+${k}\\s+= (aws_secretsmanager_secret\\.host\\[|var\\.internal_hmac_secret_arn)`));
     }
+    expect(code(web)).toMatch(/INTERNAL_HMAC_KEY\s+= var\.internal_hmac_secret_arn/);
+    const noProxy = /\n\s+no_proxy = join\(",", \[([^\]]*)\]/.exec(code(web))?.[1] ?? "";
+    for (const n of ['"169.254.169.254"', '".s3.${var.region}.amazonaws.com"', '"s3.${var.region}.amazonaws.com"', '"localhost"', '"127.0.0.1"']) expect(noProxy).toContain(n);
+  });
+
+  it("host role: Litestream WAL, locked snapshots, and the data/api export plus its manifest", () => {
+    const p = /data "aws_iam_policy_document" "api" \{([\s\S]*?)\n\}/.exec(code(web))?.[1] ?? "";
+    expect(p).toMatch(/"s3:GetObject", "s3:PutObject", "s3:DeleteObject"\]\s*\n\s*resources\s*=\s*\["\$\{aws_s3_bucket\.backups\.arn\}\/backups\/web-wal\/\*"\]/);
+    expect(p).toMatch(/"s3:PutObject", "s3:PutObjectRetention"\]\s*\n\s*resources\s*=\s*\["\$\{aws_s3_bucket\.backups\.arn\}\/backups\/web-snapshots\/\*"\]/);
+    expect(p).toContain("${aws_s3_bucket.site.arn}/data/api-manifest.json");
+    expect(p).not.toMatch(/web-snapshots\/\*"\][^}]*DeleteObject/);
   });
 });
 
@@ -256,15 +274,28 @@ describe("Lambdas (shared contract)", () => {
   });
   it("brokers: one per caller, single-caller resource policy, the shared env names", () => {
     const b = code("modules/github-app-broker/main.tf");
-    for (const c of ["hygiene", "dispatcher", "collector", "merge", "reconciler", "webhost", "deployer", "orchestrator"]) expect(b).toMatch(new RegExp(`\\n\\s+${c}\\s+= \\{ enabled`));
+    for (const c of ["hygiene", "dispatcher", "collector", "merge", "reconciler", "sweeper", "webhost", "deployer", "orchestrator"]) expect(b).toMatch(new RegExp(`\\n\\s+${c}\\s+= \\{ enabled`));
     expect(b).not.toMatch(/\n\s+backup\s+= \{/);
     for (const e of ["BROKER_SCOPE", "BROKER_APP", "KMS_KEY_ID", "GITHUB_APP_ID", "GITHUB_INSTALLATION_ID", "CONTENT_REPO"]) expect(b).toContain(e);
     expect(b).toMatch(/dispatcher\s+= \{[^\n]*permissions = \{ contents = "read" \}/);
+    expect(b).toMatch(/reconciler\s+= \{[^\n]*mode = "reconciler"/);
+    expect(b).not.toMatch(/hook-deliveries"/);
+    expect(b).toMatch(/webhost\s+= \{ enabled = var\.enable_prelaunch_brokers/);
+    expect(b).toMatch(/deployer\s+= \{ enabled = var\.enable_prelaunch_brokers/);
+    expect(variableDefault("envs/prod/variables.tf", "enable_prelaunch_brokers")).toBe("true");
+  });
+  it("sweeper is in the base deploy (github-app-broker), hourly, with its own broker", () => {
+    const b = code("modules/github-app-broker/main.tf");
+    expect(b).toMatch(/fn_names = toset\(\[[^\]]*"sweeper"/);
+    expect(b).toMatch(/sweeper\s+= \{ enabled = true, app = "bot"[^\n]*permissions = \{ pull_requests = "write", issues = "write", discussions = "write", checks = "read", contents = "read" \}/);
+    expect(variableDefault("modules/github-app-broker/variables.tf", "sweeper_schedule")).toBe('"rate(1 hour)"');
+    expect(code("modules/runner-fleet/main.tf")).not.toMatch(/sweeper/);
   });
   it("reserved concurrency: dispatcher 1, result-collector 5, orchestrator 1, site-deployer 1", () => {
     const r = code("modules/runner-fleet/main.tf");
     expect(r).toMatch(/dispatcher\s+= \{ memory = \d+, timeout = \d+, reserved = 1 \}/);
     expect(r).toMatch(/"result-collector" = \{ memory = \d+, timeout = \d+, reserved = 5 \}/);
+    expect(code("modules/github-app-broker/main.tf")).toMatch(/sweeper\s+= \{ memory = \d+, timeout = \d+, reserved = 1 \}/);
     expect(block("modules/orchestrator/main.tf", "aws_lambda_function", "orchestrator")).toMatch(/reserved_concurrent_executions\s*=\s*1\b/);
     expect(block("modules/web-host/main.tf", "aws_lambda_function", "deployer")).toMatch(/reserved_concurrent_executions\s*=\s*1\b/);
   });

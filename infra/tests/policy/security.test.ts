@@ -85,7 +85,8 @@ describe("providers pinned exactly", () => {
 describe("repository slug is configuration (03 §2.3 D, ADR 0001)", () => {
   const SLUG = "shrincsnet/shrincs.review";
   it("appears only as variable defaults in envs/prod/variables.tf", () => {
-    for (const f of allText.filter((t) => !t.path.endsWith(".md"))) {
+    // Docs and the host api.env.sample (an illustration of the contract) may show the default slug.
+    for (const f of allText.filter((t) => !t.path.endsWith(".md") && !t.path.endsWith(".sample"))) {
       const lines = f.text.split("\n").filter((l) => l.includes(SLUG));
       if (lines.length === 0) continue;
       expect(f.path).toBe("envs/prod/variables.tf");

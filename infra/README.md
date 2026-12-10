@@ -15,7 +15,7 @@ Providers (exact pins, lock files for linux_amd64 and linux_arm64 committed): `h
 | Main VPC, private API subnet | API host `t4g.medium`, **no public IP, no public ingress**. CloudFront reaches it through a VPC origin over HTTP on port 8080. S3/DynamoDB through gateway endpoints, everything else through the proxy | `modules/web-host` |
 | Main VPC, private orchestrator subnet | Orchestrator Lambda (`enable_orchestrator`), egress only through the proxy | `modules/orchestrator` |
 | Runner VPC `10.43.0.0/16` (no IGW, NAT or peering; S3 endpoint and DNS Firewall only) | One job VM per job and one checker VM per verdict (`enable_runner_fleet`) | `modules/network`, `modules/runner-fleet` |
-| Lambdas outside the VPC | webhook-ingest, hygiene, merge-queue, reconciler, brokers (one per caller), site-deployer; with the fleet: dispatcher, result-collector, reaper, sweeper | `modules/github-app-broker`, `modules/web-host`, `modules/runner-fleet` |
+| Lambdas outside the VPC | webhook-ingest, hygiene, merge-queue, reconciler, sweeper, brokers (one per caller), site-deployer; with the fleet: dispatcher, result-collector, reaper | `modules/github-app-broker`, `modules/web-host`, `modules/runner-fleet` |
 | CloudFront + ACM + S3 | Site distribution for `site_hostnames` (+ apex and `www` at launch) and the artifacts distribution. Certificates only from ACM; CAA allows only `amazon.com` | `modules/web-host`, `modules/dns` |
 | Account-wide (phase 0) | State bucket, CloudTrail (compliance Object Lock), budget alerts, EBS/IMDS defaults, GuardDuty, IAM Access Analyzer, phase-1 admin-box policy | `bootstrap/` |
 | Account-wide | Alarms, SNS, Bedrock budget, control-plane change alerts | `modules/observability` |
@@ -46,14 +46,14 @@ See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.
    tofu apply bootstrap.plan
    ```
    Then uncomment the backend in `bootstrap/versions.tf` and run `tofu init -migrate-state`. Confirm the GuardDuty detector and the analyzer exist.
-3. **Build the Lambda zips** into repo-root `dist/lambda/<name>.zip` (`webhook-ingest`, `hygiene`, `broker`, `merge-queue`, `reconciler`, `site-deployer`; plus `dispatcher`, `result-collector`, `reaper`, `sweeper`, `orchestrator` when those switches are on). `lambda_dist_dir` overrides the path. A `check` block warns at plan time when a zip is missing.
+3. **Register the GitHub Apps first** (owner actions 5 and 6; the webhook can stay inactive until step 7) and put `bot_app_id`/`bot_installation_id` in the tfvars: a precondition stops the plan while an enabled broker has no App ID. Then **build the Lambda zips** into repo-root `dist/lambda/<name>.zip` (`webhook-ingest`, `hygiene`, `broker`, `merge-queue`, `reconciler`, `sweeper`, `site-deployer`; plus `dispatcher`, `result-collector`, `reaper`, `orchestrator` when those switches are on). Each function's environment is exactly its `REQUIRED_ENV` (`tests/policy/lambda-env.test.ts`). `lambda_dist_dir` overrides the path. A `check` block warns at plan time when a zip is missing.
 4. **Create the artifacts bucket and upload the API host release.** The bucket is created by the first apply, so run a targeted apply first:
    ```
    cd infra/envs/prod
    cp staging.tfvars.example staging.tfvars   # fill alert_email, api_release_version, api_release_sha256, ...
    tofu init
    tofu apply -var-file=staging.tfvars -target=module.web_host.aws_s3_bucket.artifacts
-   aws s3 cp api-host-<version>.tar.gz s3://shrincs-review-artifacts-<account>/releases/api-host/<version>.tar.gz
+   aws s3 cp dist/api-host/api-host-<version>.tar.gz s3://shrincs-review-artifacts-<account>/releases/api-host/<version>.tar.gz
    ```
 5. **Plan and apply**:
    ```
@@ -61,7 +61,7 @@ See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.
    ```
    Check in the plan that no `aws_route53_record` touches `shrincs.review.` or `www.shrincs.review.` (only `staging`, `artifacts` and ACM validation names). Paste the plan into the infra PR; apply it only after approval: `tofu apply prod.plan`.
 6. **VPC-origin security group.** AWS creates `CloudFront-VPCOrigins-Service-SG` in the main VPC with the VPC origin. Look it up (`aws ec2 describe-security-groups --filters Name=group-name,Values=CloudFront-VPCOrigins-Service-SG`), set `vpc_origin_service_sg_id` in `staging.tfvars`, plan and apply again.
-7. **Fill the secret containers** from the admin box (`tofu output secret_containers`), never through state: `aws secretsmanager put-secret-value --secret-id <arn> --secret-string file:///dev/shm/<file>`. At minimum `internal-hmac`, `api-host/*`, `github-webhook-secret`. Then restart the API service over SSM.
+7. **Fill the secret containers** from the admin box (`tofu output secret_containers`), never through state: `aws secretsmanager put-secret-value --secret-id <arn> --secret-string file:///dev/shm/<file>`. At minimum `internal-hmac`, `api-host/*`, `github-webhook-secret`. Then restart the API service over SSM. Set the bot App's webhook URL (`aws lambda get-function-url-config`) and activate it.
 8. **Verify** (phase 1 exit): `https://staging.shrincs.review/healthz` over CloudFront with a valid ACM certificate; SSM Session Manager works on both hosts; the API host role is denied `ec2:*`/`sqs:*`/`kms:*`; from the API host, `curl -x $HTTPS_PROXY https://github.com` works and `https://example.com` gets 403; restore of a Litestream backup and a snapshot is tested.
 
 **Upgrades.** A new API release: upload the tarball, then run `sudo /usr/local/sbin/shrincs-install-release <version> <sha256>` through SSM Run Command (and update the two variables). A change that alters `/etc/shrincs/api.env` (for example new hostnames at launch): `tofu apply -var-file=... -replace=module.web_host.aws_instance.api`; the new host restores its database from the backups.
@@ -102,4 +102,4 @@ Also done by hand: close 80/443 on `launch-wizard-1`, encrypt the admin box root
 
 ## Spec conflicts and how they are settled
 
-ADR 0009 lists the conflicts inside 03; the owner settled them in session 2: `t4g.medium`; private API host behind a CloudFront VPC origin (no ACME, ACM only); the orchestrator is a Lambda; job VMs use `shrincs-runner-io` with a PassRole scoped to that role; the reaper calls result-collector; the dispatcher broker stays `contents:read` and the dispatcher may read the internal HMAC secret; GuardDuty and Access Analyzer in `bootstrap`; CloudFront in `web-host`; `broker-backup` disabled; a dedicated `site-deployer`.
+ADR 0009 lists the conflicts inside 03; the owner settled them in session 2: `t4g.medium`; private API host behind a CloudFront VPC origin (certificates only from ACM); the orchestrator is a Lambda; job VMs use `shrincs-runner-io` with a PassRole scoped to that role; the reaper calls result-collector; the dispatcher broker stays `contents:read` and the dispatcher may read the internal HMAC secret; GuardDuty and Access Analyzer in `bootstrap`; CloudFront in `web-host`; `broker-backup` disabled; a dedicated `site-deployer`.
