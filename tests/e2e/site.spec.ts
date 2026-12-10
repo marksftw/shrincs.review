@@ -150,7 +150,7 @@ test("data manifest entries resolve and hashes match", async ({ request }) => {
 
 test("pages load no external resources and have no inline scripts or styles", async ({ page }) => {
   const external: string[] = [];
-  page.on("request", (r) => { if (!r.url().startsWith("http://127.0.0.1:4329/")) external.push(r.url()); });
+  page.on("request", (r) => { if (!r.url().startsWith(`http://127.0.0.1:${process.env.E2E_PORT ?? 4329}/`)) external.push(r.url()); });
   for (const route of ["/", "/findings/FND-000001/", "/board/", "/baseline/", "/join/"]) {
     await page.goto(route);
     const html = await page.content();
