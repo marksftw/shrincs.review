@@ -1,0 +1,201 @@
+// sweeper (01 REQ-741, REQ-732, §7.4, §7.5; ADR 5036). Daily; idempotent; resumable from an S3 checkpoint;
+// bounded per invocation by a GitHub call budget and the Lambda deadline.
+//   Phase 1 (Discussions of findings): `state:` and `sev:` labels from the derived outcome of the records at main
+//            (checker `deriveAll`), the mirror after merge (§7.4).
+//   Phase 2 (open PRs): the `kind:` label from the branch; §7.5 MVP staleness (failing `shrincs-gate`, no push
+//            for 3 days → `hygiene:stale-warning`, 7 days → close `stale`) and merge conflicts (`hygiene:conflict`,
+//            close `conflict-unresolved` after 3 days).
+// Never adds or removes `triage:*` or `gate:*` labels (§7.4: orchestrator / maintainers own them).
+import { defaultContext, deriveAll, type FindingOutcome } from "../../../checker/src/derive.ts";
+import { parseBranch, type BranchKind } from "../../../checker/src/pr.ts";
+import type { SweepDiscussion, SweepPull, SweeperDeps, SweeperState } from "./ports.ts";
+
+const DAY_MS = 86_400_000;
+const SAFETY_MS = 20_000;
+export const STALE = "hygiene:stale-warning";
+export const CONFLICT = "hygiene:conflict";
+
+const KIND_LABEL: Partial<Record<BranchKind, string>> = {
+  finding: "kind:finding", withdrawal: "kind:finding", amendment: "kind:finding", review: "kind:review",
+  proposal: "kind:proposal", orchestrator: "kind:orchestrator", maintainer: "kind:platform",
+};
+
+/** Labels the sweeper may never write. */
+export function protectedLabel(l: string): boolean {
+  return l.startsWith("triage:") || l.startsWith("gate:");
+}
+
+export interface LabelDiff {
+  add: string[];
+  remove: string[];
+}
+
+/** Bring the labels in `namespaces` to `desired`; labels outside them (and protected ones) are left alone. */
+export function diffLabels(current: string[], desired: string[], owned: (l: string) => boolean): LabelDiff {
+  const want = new Set(desired.filter((l) => !protectedLabel(l)));
+  const have = new Set(current);
+  return {
+    add: [...want].filter((l) => !have.has(l)),
+    remove: current.filter((l) => owned(l) && !want.has(l) && !protectedLabel(l)),
+  };
+}
+
+/** Desired Discussion labels for a finding outcome. */
+export function findingLabels(o: FindingOutcome): string[] {
+  const l = [`state:${o.state}`, `sev:claimed-${o.claimed_severity}`];
+  if (o.verified_severity) l.push(`sev:verified-${o.verified_severity}`);
+  return l;
+}
+
+const FND_TITLE = /^(FND-\d{6,})\b/;
+
+export interface SweepResult {
+  phase: SweeperState["phase"];
+  done: boolean;
+  relabelled: number;
+  warned: number[];
+  closed: { pr: number; reason: string }[];
+  calls: number;
+}
+
+class OutOfBudget extends Error {}
+
+export class Sweeper {
+  private calls = 0;
+  constructor(private readonly d: SweeperDeps) {}
+
+  private async gh<T>(f: () => Promise<T>): Promise<T> {
+    if (this.calls >= this.d.config.maxApiCalls || this.d.timeLeftMs() < SAFETY_MS) throw new OutOfBudget();
+    this.calls++;
+    return f();
+  }
+
+  private loadState(raw: string | undefined, day: string): SweeperState {
+    let s: SweeperState | undefined;
+    try {
+      s = raw ? (JSON.parse(raw) as SweeperState) : undefined;
+    } catch {
+      s = undefined;
+    }
+    const conflict_since = s?.version === 1 && s.conflict_since ? s.conflict_since : {};
+    if (!s || s.version !== 1 || s.day !== day) return { version: 1, day, phase: "discussions", conflict_since };
+    return s;
+  }
+
+  async run(): Promise<SweepResult> {
+    const now = this.d.now();
+    const day = now.toISOString().slice(0, 10);
+    const st = this.loadState(await this.d.state.getObject(), day);
+    const res: SweepResult = { phase: st.phase, done: st.phase === "done", relabelled: 0, warned: [], closed: [], calls: 0 };
+    if (st.phase === "done") return res;
+    const save = () => this.d.state.putObject(JSON.stringify(st));
+    try {
+      if (st.phase === "discussions") {
+        const main = await this.d.loadMain();
+        st.main_sha = main.sha;
+        const derived = deriveAll(main.repo, defaultContext(main.policy, main.repo, now));
+        const byId = new Map(derived.findings.map((f) => [f.id, f]));
+        for (;;) {
+          const page = await this.gh(() => this.d.github.listDiscussions({ category: this.d.config.findingsCategory, first: this.d.config.pageSize, ...(st.cursor ? { after: st.cursor } : {}) }));
+          for (const disc of page.nodes) res.relabelled += await this.discussion(disc, byId);
+          if (!page.hasNextPage || !page.endCursor) break;
+          st.cursor = page.endCursor;
+          await save();
+        }
+        st.phase = "prs";
+        st.cursor = "1";
+        await save();
+      }
+      if (st.phase === "prs") {
+        for (;;) {
+          const pageNo = Number(st.cursor ?? "1");
+          const pulls = await this.gh(() => this.d.github.listPulls({ state: "open", per_page: this.d.config.pageSize, page: pageNo }));
+          for (const p of pulls) await this.pull(p, st, res);
+          // Closing PRs shifts later ones onto earlier pages; re-read the same page in that case.
+          const closedHere = pulls.filter((p) => res.closed.some((c) => c.pr === p.number)).length;
+          if (pulls.length < this.d.config.pageSize) break;
+          st.cursor = String(closedHere > 0 ? pageNo : pageNo + 1);
+          await save();
+        }
+        st.phase = "done";
+        st.cursor = undefined;
+      }
+    } catch (e) {
+      if (!(e instanceof OutOfBudget)) {
+        await save();
+        throw e;
+      }
+    }
+    await save();
+    res.phase = st.phase;
+    res.done = st.phase === "done";
+    res.calls = this.calls;
+    return res;
+  }
+
+  private async discussion(disc: SweepDiscussion, byId: Map<string, FindingOutcome>): Promise<number> {
+    const id = FND_TITLE.exec(disc.title)?.[1];
+    const o = id ? byId.get(id) : undefined;
+    if (!o) return 0;
+    const diff = diffLabels(disc.labels, findingLabels(o), (l) => l.startsWith("state:") || l.startsWith("sev:"));
+    if (diff.add.length) await this.gh(() => this.d.github.addLabelsToLabelable(disc.id, diff.add));
+    if (diff.remove.length) await this.gh(() => this.d.github.removeLabelsFromLabelable(disc.id, diff.remove));
+    return diff.add.length || diff.remove.length ? 1 : 0;
+  }
+
+  private async pull(p: SweepPull, st: SweeperState, res: SweepResult): Promise<void> {
+    const c = this.d.config;
+    const now = this.d.now().getTime();
+    const current = p.labels.map((l) => l.name);
+    const desired: string[] = [];
+    const owned = new Set<string>([STALE, CONFLICT]);
+    const kind = KIND_LABEL[parseBranch(p.head.ref)?.kind ?? "deliverable"];
+    if (kind) desired.push(kind);
+
+    // Staleness (§7.5): failing binding check and no push since the first gate run on this head.
+    const runs = (await this.gh(() => this.d.github.listCheckRunsForRef(p.head.sha, { check_name: c.gateCheckName })))
+      .filter((r) => r.head_sha === p.head.sha && r.app?.slug === c.gateAppSlug);
+    const newest = [...runs].sort((a, b) => b.id - a.id)[0];
+    const failing = newest?.status === "completed" && newest.conclusion === "failure";
+    const since = Math.min(...runs.map((r) => Date.parse(r.started_at)).filter(Number.isFinite));
+    const age = failing && Number.isFinite(since) ? now - since : 0;
+    let close: string | undefined;
+    if (failing && age >= c.staleCloseDays * DAY_MS) close = "stale";
+    else if (failing && age >= c.staleWarnDays * DAY_MS) desired.push(STALE);
+
+    // Merge conflicts (§7.5): attention, then close after N days.
+    const m = await this.gh(() => this.d.github.getPull(p.number));
+    const key = String(p.number);
+    if (m.mergeable === false || m.mergeable_state === "dirty") {
+      st.conflict_since[key] ??= new Date(now).toISOString();
+      desired.push(CONFLICT);
+      if (!close && now - Date.parse(st.conflict_since[key]!) >= c.conflictCloseDays * DAY_MS) close = "conflict-unresolved";
+    } else if (m.mergeable === true) delete st.conflict_since[key];
+    else if (current.includes(CONFLICT)) desired.push(CONFLICT); // unknown: keep what is there
+
+    const isOwned = (l: string) => owned.has(l) || (kind !== undefined && l.startsWith("kind:"));
+    const diff = diffLabels(current, desired, isOwned);
+    if (diff.add.length) await this.gh(() => this.d.github.addLabels(p.number, diff.add));
+    for (const l of diff.remove) await this.gh(() => this.d.github.removeLabel(p.number, l));
+    if (diff.add.length || diff.remove.length) res.relabelled++;
+    if (diff.add.includes(STALE)) res.warned.push(p.number);
+
+    if (close) {
+      await this.gh(() => this.d.github.closePull(p.number, close!));
+      delete st.conflict_since[key];
+      res.closed.push({ pr: p.number, reason: close });
+      const lease = parseBranch(p.head.ref)?.lease ?? null;
+      // The Task API records the close reason; for `stale` the lease is released as `time-exhausted` (§7.5).
+      await this.d.postEvent({ type: "pr.closed", pr: p.number, reason: close, lease, ...(close === "stale" ? { lease_release: "time-exhausted" } : {}) })
+        .catch(() => this.d.log("sweeper: pr.closed event failed", { pr: p.number }));
+    }
+  }
+}
+
+export function makeHandler(deps: SweeperDeps) {
+  return async () => {
+    const r = await new Sweeper(deps).run();
+    deps.log("sweeper: done", { ...r });
+    return r;
+  };
+}
