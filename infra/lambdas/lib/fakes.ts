@@ -3,7 +3,7 @@
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   FunctionError, type Cdn, type Compute, type Condition, type FetchLike, type FunctionInvoker, type InstanceInfo, type Item,
-  type Queue, type QueueMessage, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type HeadableObjectStore, type VersionedObjectStore,
+  type MailSender, type Queue, type QueueMessage, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type HeadableObjectStore, type VersionedObjectStore,
 } from "./ports.ts";
 
 export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore {
@@ -245,4 +245,18 @@ export function fakeFetch(...routes: FakeRoute[]): FetchLike & { requests: FakeR
 
 export function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+}
+
+// ---------------------------------------------------------------- mail
+
+/** Records every sendRaw; `reject` makes the next sends fail with an error of that `name` (an SES error code). */
+export class FakeMailSender implements MailSender {
+  readonly sent: { source: string; destinations: string[]; raw: Buffer }[] = [];
+  reject: string[] = [];
+  async sendRaw(m: { source: string; destinations: string[]; raw: Buffer }) {
+    const code = this.reject.shift();
+    if (code) throw Object.assign(new Error(`fake SES: ${code}`), { name: code });
+    this.sent.push({ ...m, raw: Buffer.from(m.raw) });
+    return `ses-${this.sent.length}`;
+  }
 }
