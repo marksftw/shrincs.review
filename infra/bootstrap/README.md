@@ -14,4 +14,6 @@ Implements 03 §3.3 and §4.1, §5 phase 0 and §2.3 G (Audit logs). Threats: T-
 
 Provider: `hashicorp/aws` `= 6.75.0`, OpenTofu `>= 1.13.0, < 1.14.0`; `.terraform.lock.hcl` covers linux_amd64 and linux_arm64. Bucket names default to `shrincs-review-tofu-state-<account_id>` and `shrincs-review-cloudtrail-<account_id>`.
 
-Not done here: the org trail and SCPs (management account, owner action 13), and the hard-ceiling Budgets action (`modules/runner-fleet`).
+Not done here: the hard-ceiling Budgets action (`modules/runner-fleet`). The org trail and SCPs (owner action 13) are skipped by owner decision: the management account is off-limits (ADR 0012).
+
+State migration after the first apply uses the gitignored `backend_override.tf` (copy `backend_override.tf.example`); always `tofu init -lockfile=readonly`.

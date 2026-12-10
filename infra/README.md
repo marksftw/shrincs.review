@@ -76,7 +76,7 @@ Secrets are created as **empty containers**; their values never enter state. The
 
 1. Approve installing OpenTofu on the admin box, and approve each `apply`.
 2. Set the monthly budget amount and the hard ceiling; confirm the SNS and Budgets email subscriptions.
-3. Provision a dedicated member account in `o-tgrpltm4zn` (preferred), or apply the org CloudTrail and SCPs from `884773773973`. Delete the unused personal reference forks.
+3. ~~Dedicated member account or org CloudTrail/SCPs from the management account.~~ **Skipped by owner decision (ADR 0012):** the management account is off-limits and everything stays in `097610387654`. Delete the unused personal reference forks.
 4. Create the GitHub org `shrincsnet` in AnchorWatch's GitHub Enterprise. Require 2FA, set the base permission to Read, and create the `maintainers` team.
 5. Register `shrincs-review-login` (no permissions, device flow on, callback `https://<canonical>/auth/github/callback`) and `shrincs-review-bot` (user authorization off; webhook URL from `aws lambda get-function-url-config`; webhook secret generated on the admin box). Put the IDs in the tfvars; generate the bot key and install the bot.
 6. Register `shrincs-review-orchestrator` (no webhook, no `workflows` permission), generate its key, and install it.
@@ -85,8 +85,8 @@ Secrets are created as **empty containers**; their values never enter state. The
 9. Transfer the repository to `shrincsnet/shrincs.review`.
 10. At Squarespace: turn on registrar lock and hardware 2FA, confirm auto-renew, keep the registration, and cancel the website plan after cutover.
 11. Enable the Bedrock model access for Claude Opus 5.5 (inference profile `us.anthropic.claude-opus-5-5`) and confirm the routed foundation-model ARNs; keep the $1,000/month combined LLM cap.
-12. Choose the email address for alarms and CAA `iodef`.
-13. Create the organization trail and the SCP guardrails from the management account.
+12. Alarm and CAA `iodef` addresses: `ops+alerts@shrincs.review` and `ops+caa@shrincs.review` (SES inbound).
+13. ~~Organization trail and SCP guardrails from the management account.~~ **Skipped by owner decision (ADR 0012).**
 14. Set up an Identity Center user with MFA for apply sessions, then attach `shrincs-review-ec2-phase1` and detach `shrincs-review-ec2-admin-use1`.
 15. Remove the personal `gh` token from the admin box.
 16. Create the offline minisign protocol signing key.

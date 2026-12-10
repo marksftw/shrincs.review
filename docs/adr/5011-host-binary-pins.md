@@ -19,6 +19,6 @@ environment; GitHub release assets are not.
 ## Consequences
 - 2026-12-10: the Litestream sha256 is set (operator-checked official release asset, 8,828,938 bytes). v0.3.13
   publishes no checksums file and GitHub records no asset digest, so the pin is trust-on-first-use (TOFU). Moving
-  to 0.5.x, which publishes checksums, is an open decision. Still open: confirm the 0.3 config keys in
+  to 0.5.x, which publishes checksums, is PROPOSED in ADR 0013 (owner: stay on 0.3.13 for now). Still open: confirm the 0.3 config keys in
   `litestream.yml.tmpl`, or move the pin and template to a newer major.
 - Upgrading Bun means updating all three Bun values together.

@@ -25,7 +25,7 @@ Time: about 2–3 hours, plus waiting for ACM validation and CloudFront propagat
 |---|---|---|
 | 0.1 | OWNER | Approve installing OpenTofu on the admin machine and approve each apply (03 §5.1 action 1) |
 | 0.2 | OWNER | Set up an IAM Identity Center user with MFA for apply sessions (action 14) |
-| 0.3 | OWNER | Choose the alert and CAA `iodef` email address (action 12) |
+| 0.3 | OWNER | Alert and CAA `iodef` addresses (action 12): `ops+alerts@shrincs.review` and `ops+caa@shrincs.review` (inbound mail is Amazon SES, `infra/docs/runbooks/mail.md`). Never use a personal address in the repo or in a committed file |
 | 0.4 | OWNER | The org `shrincsnet` exists (inside AnchorWatch's GitHub **Enterprise Cloud**), 2FA required, base permission Read, and `$REPO` exists with `main`. Artifact Attestations on a private repo need Enterprise Cloud. Without it `site-publish` fails until the public flip, and step 6's manual fallback is the expected path |
 | 0.5 | operator | Check that the API subnet's AZ supports CloudFront VPC origins: `aws ec2 describe-availability-zones --query "AvailabilityZones[?ZoneName=='us-east-1a'].ZoneId"`. If AWS's VPC-origin documentation excludes that zone ID, set `api_subnet_az` in the tfvars to a supported zone (changing it later replaces the subnet and the API host) |
 
@@ -48,8 +48,8 @@ bun run check                  # optional but recommended: the full suite (about
 
 ```sh
 cd infra/bootstrap
-tofu init
-tofu plan -var alert_email=<owner address> -out bootstrap.plan
+tofu init -lockfile=readonly
+tofu plan -var alert_email=ops+alerts@shrincs.review -out bootstrap.plan
 ```
 
 Review the plan. It should contain the state bucket and its KMS key, the account-level S3 public access block, the
@@ -61,19 +61,25 @@ tofu apply bootstrap.plan
 tofu output                                  # note state_bucket
 ```
 
-Move the bootstrap state into the bucket. Uncomment the `backend "s3"` block in `infra/bootstrap/versions.tf`, check
-that its `bucket` equals `tofu output -raw state_bucket` (and equals `infra/envs/prod/backend.tf`; both are marked
-UNVERIFIED for the account ID), then:
+Always pass `-lockfile=readonly` to `tofu init`. Without it, init adds hashes for the admin box's platform to the
+committed `.terraform.lock.hcl`, and the tree is no longer clean (step 3.4 needs a clean tree). The committed locks
+already cover `linux_amd64` and `linux_arm64`; if init says a hash is missing, stop and fix the lock by PR.
+
+Move the bootstrap state into the bucket without editing a tracked file. OpenTofu merges `*_override.tf` files over
+the configuration, and `infra/.gitignore` ignores them:
 
 ```sh
-tofu init -migrate-state
+cp backend_override.tf.example backend_override.tf   # operator-local, gitignored; keep it on the admin box
+grep bucket backend_override.tf ../envs/prod/backend.tf; tofu output -raw state_bucket   # all three must match
+tofu init -migrate-state -lockfile=readonly
+git status --porcelain                               # must be empty
 cd ../..
 ```
 
 | # | Who | Action |
 |---|---|---|
 | 1.1 | OWNER | Confirm the Budgets email subscription. The SNS alarm topic comes later, with step 5.1 |
-| 1.2 | OWNER | From the management account: org CloudTrail and the SCP guardrails of 03 §3.3 (action 13) |
+| 1.2 | — | **Skipped by owner decision (2026-12-10).** The AWS management account is off-limits; all work stays inside `097610387654`. No org CloudTrail or SCPs (03 §3.3 action 13). The account trail from step 1 (compliance Object Lock) and the CloudTrail change alarms (step 5) are the compensating controls; see `infra/THREAT-MODEL.md` T-28 |
 | 1.3 | OWNER | Attach `shrincs-review-ec2-phase1` to the admin box role and detach `shrincs-review-ec2-admin-use1` (only after 0.2 works) |
 
 ## 2. GitHub Apps (OWNER, before the first prod plan)
@@ -109,7 +115,9 @@ Three values must be settled by PR **before** packaging. The release must be bui
 
 The packager refuses to build the host release unless the asset matches the Litestream checksum in
 `infra/host/pins.json` (ADR 5011). The pin was set on 2026-12-10; v0.3.13 publishes no checksums, so it is a
-trust-on-first-use (TOFU) pin. Re-download and compare to confirm:
+trust-on-first-use (TOFU) pin. There is no checksums file to fetch: the release has none, and the comparison
+below is the whole check. Moving to 0.5.x, which publishes checksums, is PROPOSED in ADR 0013. Re-download and
+compare to confirm:
 
 ```sh
 cd /dev/shm
@@ -178,16 +186,33 @@ Leave `vpc_origin_service_sg_id = ""` for now. Check that `site_hostnames = ["st
 `launch = false`. Then:
 
 ```sh
-tofu init
+tofu init -lockfile=readonly
 tofu apply -var-file=staging.tfvars \
   -target=module.web_host.aws_s3_bucket.artifacts \
   -target=module.web_host.aws_secretsmanager_secret.host \
   -target=module.github_app_broker.aws_secretsmanager_secret.internal_hmac \
   -target=module.github_app_broker.aws_secretsmanager_secret.webhook
-ART=$(tofu output -raw artifacts_bucket)
-aws s3 cp ../../../dist/api-host/api-host-$VERSION.tar.gz "s3://$ART/releases/api-host/$VERSION.tar.gz"
-tofu output -json secret_containers | jq .
 ```
+
+A targeted apply does not write root outputs to the state, so `tofu output` has nothing yet at this point. The names
+are fixed by the modules (`name_prefix = "shrincs-review"`), so use them directly; `put-secret-value` accepts a name
+as `--secret-id`. Check that every container exists:
+
+```sh
+ART=shrincs-review-artifacts-$ACCOUNT
+aws s3api head-bucket --bucket "$ART"
+aws s3 cp ../../../dist/api-host/api-host-$VERSION.tar.gz "s3://$ART/releases/api-host/$VERSION.tar.gz"
+declare -A SECRET=(
+  [internal-hmac]=shrincs-review/internal-hmac
+  [github-webhook-secret]=shrincs-review/github-webhook-secret
+  [github-client-secret]=shrincs-review/api-host/github-client-secret
+  [address-hash-key]=shrincs-review/api-host/address-hash-key
+  [bot-request-key]=shrincs-review/api-host/bot-request-key
+)
+for k in "${!SECRET[@]}"; do aws secretsmanager describe-secret --secret-id "${SECRET[$k]}" --query Name --output text; done
+```
+
+(After the full apply in step 5.1, `tofu output -json secret_containers` lists the same containers by ARN.)
 
 Fill each container from tmpfs. Never pass a value on the command line:
 
@@ -196,10 +221,8 @@ umask 077
 openssl rand -hex 32 | tr -d '\n' > /dev/shm/internal-hmac
 openssl rand -hex 32 | tr -d '\n' > /dev/shm/address-hash-key
 openssl rand -hex 32 | tr -d '\n' > /dev/shm/bot-request-key
-S=$(tofu output -json secret_containers)
 for k in internal-hmac address-hash-key bot-request-key github-client-secret github-webhook-secret; do
-  aws secretsmanager put-secret-value --secret-id "$(echo "$S" | jq -r --arg k "$k" '.[$k]')" \
-    --secret-string "file:///dev/shm/$k"
+  aws secretsmanager put-secret-value --secret-id "${SECRET[$k]}" --secret-string "file:///dev/shm/$k"
 done
 shred -u /dev/shm/internal-hmac /dev/shm/address-hash-key /dev/shm/bot-request-key /dev/shm/github-client-secret
 # keep /dev/shm/github-webhook-secret and /dev/shm/bot.pem until step 5.4
@@ -284,9 +307,11 @@ sudo /usr/local/sbin/shrincs-install-release <VERSION> <SHA>
    ```
 3. Read the webhook URL. It is deliberately not a tofu output, and it never goes into the repo or a public PR:
    `aws lambda get-function-url-config --function-name shrincs-review-webhook-ingest --query FunctionUrl --output text`.
-4. **OWNER** In the bot App settings: set that URL, set the webhook secret (`/dev/shm/github-webhook-secret`) and
-   activate the webhook. Then `shred -u /dev/shm/github-webhook-secret`. Check "Recent deliveries" for a `200` on the
-   ping.
+4. **OWNER** In the bot App settings (General → Webhook): paste that URL into **Webhook URL** and tick **Active**.
+   Nothing else: GitHub generated the webhook secret when the App was created from the manifest, and that value is
+   already in Secrets Manager (step 4). Don't type a new secret, or the signatures stop matching. The "Active"
+   checkbox can't be set through the API, so this step stays manual. Then `shred -u /dev/shm/github-webhook-secret`.
+   Check "Recent deliveries" for a `200` on the ping (redeliver it if the ping was sent while inactive).
 
 ## 6. Site: build, attest, deploy
 

@@ -9,3 +9,6 @@ crash.log
 # Real variable files hold operator values; only *.tfvars.example is committed.
 *.tfvars
 !*.tfvars.example
+# Operator-local override files (e.g. infra/bootstrap/backend_override.tf); only *.example is committed.
+*_override.tf
+*_override.tf.json

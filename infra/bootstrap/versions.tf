@@ -9,16 +9,10 @@ terraform {
     }
   }
 
-  # Bootstrap starts with local state (the bucket doesn't exist yet). After the first apply, uncomment
-  # and run `tofu init -migrate-state` so the bootstrap state also lives in the versioned bucket.
-  #
-  # backend "s3" {
-  #   bucket       = "shrincs-review-tofu-state-097610387654"
-  #   key          = "bootstrap/terraform.tfstate"
-  #   region       = "us-east-1"
-  #   encrypt      = true
-  #   use_lockfile = true
-  # }
+  # Bootstrap starts with local state (the bucket doesn't exist yet). After the first apply, copy
+  # `backend_override.tf.example` to `backend_override.tf` (gitignored, operator-local; OpenTofu merges
+  # `*_override.tf` files over this block) and run `tofu init -migrate-state -lockfile=readonly`, so the
+  # bootstrap state also lives in the versioned bucket without editing a tracked file.
 }
 
 provider "aws" {
