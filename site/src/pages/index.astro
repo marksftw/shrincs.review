@@ -23,7 +23,7 @@ const counters = [
   { n: inReview.length, label: "findings under review", def: "Merged findings in in-review, contested, escalated-review, maintainer-decision or reopened.", live: false },
   { n: freeSlots, label: "free task slots", def: "Unleased, unfulfilled slots on tasks in the open state.", live: true },
   { n: activeLeases, label: "active leases", def: "Task leases currently held and kept alive by heartbeats.", live: true },
-  { n: allPeopleIds().length, label: "contributors", def: "Distinct GitHub accounts credited on a record or holding a lease.", live: false },
+  { n: allPeopleIds().length, label: "contributors", def: "Distinct GitHub accounts credited on a record, holding a lease, or listed by the task API.", live: false },
 ];
 ---
 <Base title="shrincs.review" scripts={["/js/copy.js"]} description="An open, adversarial, agent-assisted security review of SHRINCS, the hash-based signature proposal for Bitcoin.">
