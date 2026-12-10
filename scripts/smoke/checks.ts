@@ -149,14 +149,14 @@ export interface ManualItem {
 export const PHASE_MANUAL: Record<1 | 2, ManualItem[]> = {
   1: [
     { criterion: "Staging certificate is from ACM", evidence: "openssl s_client -connect staging.shrincs.review:443 -servername staging.shrincs.review </dev/null | openssl x509 -noout -issuer -dates   # issuer must be Amazon" },
-    { criterion: "CAA allows only amazon.com", evidence: "dig +short CAA shrincs.review" },
+    { criterion: "CAA allows only amazon.com on the staging name (the apex stays unmanaged until launch)", evidence: "dig +short CAA staging.shrincs.review   # expect only: 0 issue \"amazon.com\" (plus iodef if set)" },
     { criterion: "API host has no public IP and no port 22; reached only via the CloudFront VPC origin", evidence: "aws ec2 describe-instances --filters Name=tag:shrincs:role,Values=web --query 'Reservations[].Instances[].[InstanceId,PublicIpAddress,SecurityGroups]'  &&  aws ec2 describe-security-group-rules --filters Name=group-id,Values=<web sg>" },
     { criterion: "SSM works", evidence: "aws ssm start-session --target <api host instance id>   # then: systemctl status shrincs-api litestream shrincs-snapshot.timer shrincs-export.timer" },
     { criterion: "Host role denied ec2:*, sqs:*, kms:*", evidence: "aws iam simulate-principal-policy --policy-source-arn <web role arn> --action-names ec2:RunInstances ec2:DescribeInstances sqs:SendMessage kms:Decrypt kms:CreateGrant --query 'EvaluationResults[].[EvalActionName,EvalDecision]'   # all implicitDeny/explicitDeny" },
     { criterion: "Litestream restore tested", evidence: "(on host via SSM) sudo -u shrincs /opt/shrincs/current/bin/litestream restore -config /etc/shrincs/litestream.yml -o /tmp/restore.sqlite /var/lib/shrincs/api.sqlite && sqlite3 /tmp/restore.sqlite 'PRAGMA integrity_check; SELECT COUNT(*) FROM audit;'" },
     { criterion: "15-min VACUUM INTO snapshot restore tested (and Object Lock present)", evidence: "aws s3 ls s3://<backup bucket>/backups/web-snapshots/ --recursive | tail -3; aws s3api get-object-retention --bucket <backup bucket> --key <key>; aws s3 cp s3://<backup bucket>/<key> - | zstd -d > /tmp/snap.sqlite && sqlite3 /tmp/snap.sqlite 'PRAGMA integrity_check'" },
-    { criterion: "Proxy blocks github.com and non-allow-listed hosts", evidence: "(on host) curl -sS -o /dev/null -w '%{http_code}\\n' -x \"$HTTPS_PROXY\" https://github.com/ ; curl ... https://example.com/   # both must fail (403/connect error)" },
-    { criterion: "Proxy allows api.github.com and LLM/AWS endpoints", evidence: "(on host) curl -sS -o /dev/null -w '%{http_code}\\n' -x \"$HTTPS_PROXY\" https://api.github.com/ ; curl ... https://bedrock-runtime.us-east-1.amazonaws.com/ ; curl ... https://secretsmanager.us-east-1.amazonaws.com/" },
+    { criterion: "API-host proxy denies non-allow-listed hosts", evidence: "(on host) curl -sS -o /dev/null -w '%{http_code}\\n' -x \"$HTTPS_PROXY\" https://example.com/   # must fail (403 or CONNECT refused)" },
+    { criterion: "API-host proxy allows github.com (OAuth), api.github.com and Secrets Manager", evidence: "(on host) for h in github.com api.github.com secretsmanager.us-east-1.amazonaws.com; do curl -sS -o /dev/null -w \"$h %{http_code}\\n\" -x \"$HTTPS_PROXY\" https://$h/; done   # each must connect (any HTTP status)" },
     { criterion: "Data export lands every 15 minutes", evidence: "curl -s https://staging.shrincs.review/data/api-manifest.json | jq '.generated_at, .chain_ok'" },
   ],
   2: [

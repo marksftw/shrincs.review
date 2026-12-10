@@ -135,6 +135,14 @@ describe("smoke runner", () => {
     expect(renderHuman(p1)).toMatch(/simulate-principal-policy/);
     expect(renderHuman(p1)).toMatch(/aws ssm start-session/);
     expect(renderHuman(p1)).toMatch(/litestream restore/);
+    const p1text = renderHuman(p1);
+    expect(p1text).toMatch(/dig \+short CAA staging\.shrincs\.review/);
+    expect(p1text).toMatch(/allows github\.com \(OAuth\)/);
+    expect(p1text).toMatch(/denies non-allow-listed hosts[\s\S]*example\.com/);
+    expect(p1text).not.toMatch(/bedrock/);
+    const note = await runSmoke(parseArgs(["phase-exit", "--phase", "1", "--base", base, "--allow-http", "--artifacts", artifactsBase]));
+    expect(note.notes).toEqual([expect.stringMatching(/without --log-path/)]);
+    expect(renderHuman(note)).toMatch(/NOTE .*artifacts host was NOT checked/);
     const strict = await runSmoke(parseArgs(["phase-exit", "--phase", "1", "--base", base]));
     expect(strict.results.find((c) => c.name === "base is https")?.ok).toBe(false);
     const p2 = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--base", base, "--allow-http"]));

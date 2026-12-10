@@ -56,6 +56,9 @@ for k in BACKUP_BUCKET SITE_BUCKET; do
 done
 [[ "${CFG[SITE_ORIGIN]}" =~ ^https://[a-z0-9.-]+$ ]] || die "SITE_ORIGIN must be an https origin without a path"
 [[ "${CFG[HTTPS_PROXY]}" =~ ^https?://[A-Za-z0-9.-]+:[0-9]+/?$ ]] || die "HTTPS_PROXY must be http(s)://host:port"
+if [ -n "${CFG[AWS_S3_US_EAST_1_REGIONAL_ENDPOINT]:-}" ]; then
+  [ "${CFG[AWS_S3_US_EAST_1_REGIONAL_ENDPOINT]}" = regional ] || die "AWS_S3_US_EAST_1_REGIONAL_ENDPOINT must be 'regional' (S3 via the gateway endpoint)"
+fi
 [[ ",${CFG[NO_PROXY]}," == *",169.254.169.254,"* ]] || die "NO_PROXY must contain 169.254.169.254 (IMDS)"
 [[ "${CFG[NO_PROXY]}" == *"s3.${CFG[AWS_REGION]}.amazonaws.com"* ]] || die "NO_PROXY must contain .s3.${CFG[AWS_REGION]}.amazonaws.com (gateway endpoint)"
 
@@ -99,7 +102,9 @@ mv -f "$LS_CONF.tmp" "$LS_CONF"
 # UNVERIFIED: flag names follow Litestream 0.3 (`restore -if-db-not-exists -if-replica-exists`).
 if [ ! -e "${CFG[DB_PATH]}" ] && [ "${SHRINCS_SKIP_RESTORE:-0}" != 1 ]; then
   log "no database at ${CFG[DB_PATH]}; restoring from s3://${CFG[BACKUP_BUCKET]}/backups/web-wal if a replica exists"
-  env AWS_REGION="${CFG[AWS_REGION]}" NO_PROXY="${CFG[NO_PROXY]}" no_proxy="${CFG[NO_PROXY]}" \
+  # S3 direct via the gateway endpoint: no proxy variables, regional endpoint, NO_PROXY from api.env.
+  env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
+    AWS_REGION="${CFG[AWS_REGION]}" AWS_S3_US_EAST_1_REGIONAL_ENDPOINT=regional NO_PROXY="${CFG[NO_PROXY]}" no_proxy="${CFG[NO_PROXY]}" \
     "$DEST/bin/litestream" restore -config "$LS_CONF" -if-db-not-exists -if-replica-exists "${CFG[DB_PATH]}" \
     || die "litestream restore failed; refusing to start with an empty database (set SHRINCS_SKIP_RESTORE=1 only for a deliberate fresh start)"
   if [ -e "${CFG[DB_PATH]}" ]; then
@@ -128,14 +133,19 @@ if [ "${SHRINCS_SKIP_SYSTEMCTL:-0}" != 1 ]; then
   if [ "$START" = 1 ]; then
     systemctl restart litestream.service shrincs-api.service
     systemctl start shrincs-snapshot.timer shrincs-export.timer
-    for _ in $(seq 1 30); do
-      if curl -fsS --noproxy '*' "http://127.0.0.1:${CFG[API_PORT]}/healthz" >/dev/null 2>&1; then
+    # First boot can be slow (proxy still starting, secrets fetch backing off): wait up to SHRINCS_HEALTHZ_TIMEOUT s.
+    HEALTHZ_TIMEOUT="${SHRINCS_HEALTHZ_TIMEOUT:-180}"
+    [[ "$HEALTHZ_TIMEOUT" =~ ^[0-9]{1,4}$ ]] || die "SHRINCS_HEALTHZ_TIMEOUT must be a number of seconds"
+    healthy=0
+    for _ in $(seq 1 "$HEALTHZ_TIMEOUT"); do
+      if curl -fsS --max-time 2 --noproxy '*' "http://127.0.0.1:${CFG[API_PORT]}/healthz" >/dev/null 2>&1; then
+        healthy=1
         log "healthz OK"
         break
       fi
       sleep 1
     done
-    curl -fsS --noproxy '*' "http://127.0.0.1:${CFG[API_PORT]}/healthz" >/dev/null || die "API did not become healthy; see journalctl -u shrincs-api"
+    [ "$healthy" = 1 ] || die "API did not become healthy within ${HEALTHZ_TIMEOUT}s; see journalctl -u shrincs-api"
   fi
 fi
 

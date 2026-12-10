@@ -9,7 +9,7 @@ import { writeFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { bypassProxy, getCredentials, proxyFor, s3ObjectUrl, s3Put, type Fetch } from "../../infra/host/src/aws.ts";
 import { parseEnvFile, parseSecretArns, renderSecretsEnv } from "../../infra/host/src/envfile.ts";
-import { exportAndUpload, fetchSecrets, planUploads, retainUntil, snapshot, snapshotKey } from "../../infra/host/src/hostctl.ts";
+import { exportAndUpload, fetchSecrets, planUploads, retainUntil, secretsBackoffMs, snapshot, snapshotKey } from "../../infra/host/src/hostctl.ts";
 import { sign, signingKey } from "../../infra/host/src/sigv4.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
@@ -109,6 +109,25 @@ describe("hostctl", () => {
     expect(text).toContain("INTERNAL_HMAC_KEY=internal_hmac_key-value\n");
     expect(calls.filter((c) => c.url.startsWith("https://secretsmanager.")).every((c) => c.headers["x-amz-target"] === "secretsmanager.GetSecretValue" && c.headers.authorization?.includes("/secretsmanager/aws4_request"))).toBe(true);
     await expect(fetchSecrets({ ...env, SECRET_ARNS: `INTERNAL_HMAC_KEY=${arn("INTERNAL_HMAC_KEY")}` }, f, out)).rejects.toThrow(/lacks/);
+  });
+
+  it("retries fetch-secrets with backoff while the proxy is not up, then gives up loudly", async () => {
+    const names = ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"];
+    const { f } = fakeAws(Object.fromEntries(names.map((n) => [arn(n), "v"])));
+    let down = 2;
+    const flaky: Fetch = async (url, init) => {
+      if (url.startsWith("https://secretsmanager.") && down-- > 0) throw new Error("connect ECONNREFUSED proxy");
+      return f(url, init);
+    };
+    const waits: number[] = [];
+    const env = { AWS_REGION: "us-east-1", SECRET_ARNS: names.map((n) => `${n}=${arn(n)}`).join(","), SHRINCS_ALLOW_DISK_SECRETS: "1" };
+    await fetchSecrets(env, flaky, join(tmp, "retry", "s.env"), async (ms) => { waits.push(ms); }, () => {});
+    expect(waits).toEqual([2000, 4000]);
+    expect(secretsBackoffMs(10)).toBe(30_000);
+    const dead: Fetch = async () => { throw new Error("proxy down"); };
+    waits.length = 0;
+    await expect(fetchSecrets({ ...env, SECRETS_FETCH_ATTEMPTS: "3" }, dead, join(tmp, "retry", "s2.env"), async (ms) => { waits.push(ms); }, () => {})).rejects.toThrow(/after 3 attempts: proxy down/);
+    expect(waits).toHaveLength(2);
   });
 
   it("S3 puts carry Content-MD5, the signed payload hash and Object Lock headers", async () => {
