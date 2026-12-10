@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AnonymousTokenSource, StaticTokenSource } from "../lib/broker-client.ts";
 import { fakeFetch, jsonResponse, type FakeRoute } from "../lib/fakes.ts";
-import { API_VERSION, BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, hookDeliveryId, parseHookDeliveries, parseLink } from "../lib/github.ts";
+import { API_VERSION, BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, hookDeliveryId, isJsonBody, parseHookDeliveries, parseLink } from "../lib/github.ts";
 
 const API = "https://api.github.test";
 const REPO = "shrincsnet/shrincs.review";
@@ -118,6 +118,35 @@ describe("GitHubClient", () => {
     expect(f.requests[0]!.url.searchParams.get("ref")).toBe("abc");
     expect(f.requests[0]!.headers.accept).toBe("application/vnd.github.raw+json");
     expect(await gh.getFileContent("abc", "missing.md")).toBeUndefined();
+  });
+
+  it("returns raw YAML/JSON file bodies served as application/vnd.github.raw+json unparsed (real GitHub type)", async () => {
+    const RAW = "application/vnd.github.raw+json; charset=utf-8"; // observed 2026-12-10, GET contents ?ref=main
+    const yaml = "# Paths each kind may touch\nplatform:\n  - \"api/**\"\n";
+    const json = '{"roots":[]}\n';
+    const { gh } = client([(r) => {
+      const p = r.url.pathname;
+      if (p === `/repos/${REPO}/contents/policy/paths.yaml`) return new Response(yaml, { headers: { "content-type": RAW } });
+      if (p === `/repos/${REPO}/contents/policy/content-lint.yaml`) return new Response("# REQ-576 lint\nrules: []\n", { headers: { "content-type": RAW } });
+      if (p === `/repos/${REPO}/contents/x/roots.json`) return new Response(json, { headers: { "content-type": RAW } });
+      if (p === `/repos/${REPO}/contents/policy`) return jsonResponse([{ name: "paths.yaml", path: "policy/paths.yaml", type: "file", size: 10 }]);
+      return undefined;
+    }]);
+    expect(await gh.getFileContent("main", "policy/paths.yaml")).toBe(yaml);
+    expect(await gh.getFileContent("main", "policy/content-lint.yaml")).toMatch(/^# REQ-576/);
+    expect(await gh.getFileContent("main", "x/roots.json")).toBe(json); // a .json file stays text
+    expect(await gh.getFileContent("main", "policy")).toBeUndefined(); // directory listing (application/json)
+  });
+
+  it("classifies JSON bodies by media type, not by the substring json", () => {
+    expect(isJsonBody("application/json; charset=utf-8")).toBe(true);
+    expect(isJsonBody("application/vnd.github+json")).toBe(true);
+    expect(isJsonBody("application/problem+json")).toBe(true);
+    expect(isJsonBody("application/vnd.github.raw+json; charset=utf-8")).toBe(false);
+    expect(isJsonBody("application/vnd.github.v3.raw")).toBe(false);
+    expect(isJsonBody("application/vnd.github.html+json")).toBe(false);
+    expect(isJsonBody("text/plain")).toBe(false);
+    expect(isJsonBody("")).toBe(false);
   });
 
   it("creates check runs, sets/removes labels (404 on remove is fine) and closes PRs", async () => {

@@ -102,7 +102,7 @@ function github() {
     const dir = /^\/contents\/(policy|governance)$/.exec(p);
     if (dir && r.url.searchParams.get("ref") === MAIN) return jsonResponse(dirFiles(dir[1]!));
     const file = /^\/contents\/((?:policy|governance)\/[a-z0-9-]+\.yaml)$/.exec(p);
-    if (file) return new Response(readFileSync(join(ROOT, file[1]!), "utf8"), { headers: { "content-type": "text/plain" } });
+    if (file) return new Response(readFileSync(join(ROOT, file[1]!), "utf8"), { headers: { "content-type": "application/vnd.github.raw+json; charset=utf-8" } });
     if (p === "/pulls/5" && r.method === "GET") {
       return jsonResponse({ number: 5, node_id: "PR_5", state: "open", title: "FND-000005 docs: explainer wording about tree height", body: FORM, user: { id: 42, login: "alice" }, head: { sha: HEAD, ref: "t/TASK-000001/7/FND-000005", repo: { full_name: "alice/shrincs.review" } }, base: { sha: MAIN, ref: "main" }, labels: [{ name: "triage:needs-info" }, { name: "hygiene:lease-unverified" }] });
     }

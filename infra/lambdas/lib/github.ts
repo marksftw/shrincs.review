@@ -83,6 +83,20 @@ export interface RequestOptions {
   url?: string;
   /** Do not follow redirects (downloads follow them without credentials, see `download`). */
   manualRedirect?: boolean;
+  /** Return the body as text, never parsed (raw media types such as `application/vnd.github.raw+json`). */
+  text?: boolean;
+}
+
+/**
+ * True when a response body is a JSON document. GitHub labels raw file bodies
+ * `application/vnd.github.raw+json` (and `.html+json`, `.diff`, ...): the `+json` suffix there names the
+ * request family, not the body, so only `application/json` and `+json` types other than GitHub's
+ * raw/html/diff/patch/text renderings count.
+ */
+export function isJsonBody(contentType: string): boolean {
+  const media = contentType.split(";")[0]!.trim().toLowerCase();
+  if (/^application\/vnd\.github(\.v3)?\.(raw|html|text|diff|patch|sha)(\+json)?$/.test(media)) return false;
+  return media === "application/json" || /^application\/[a-z0-9.+-]+\+json$/.test(media);
 }
 
 export interface Download {
@@ -272,7 +286,7 @@ export class GitHubClient {
         if (o.raw) return { status: res.status, headers: res.headers, data: res as unknown as T };
         const text = res.status === 204 ? "" : await res.text();
         const ctype = res.headers.get("content-type") ?? "";
-        const data = (text && ctype.includes("json") ? JSON.parse(text) : text) as T;
+        const data = (text && !o.text && isJsonBody(ctype) ? JSON.parse(text) : text) as T;
         return { status: res.status, headers: res.headers, data };
       }
       const text = await res.text().catch(() => "");
@@ -350,9 +364,11 @@ export class GitHubClient {
   /** File text at a ref; undefined when the path does not exist (or is a directory). */
   async getFileContent(ref: string, path: string): Promise<string | undefined> {
     const enc = path.split("/").map(encodeURIComponent).join("/");
-    const r = await this.request<string>("GET", this.r(`/contents/${enc}`), { query: { ref }, accept: "application/vnd.github.raw+json", allow: [404] });
+    const r = await this.request<string>("GET", this.r(`/contents/${enc}`), { query: { ref }, accept: "application/vnd.github.raw+json", allow: [404], text: true });
     if (r.status === 404) return undefined;
-    if (typeof r.data !== "string") return undefined; // a directory listing came back as JSON
+    // A directory (or submodule) answers with a JSON listing even when raw is asked for; a file answers with
+    // `application/vnd.github.raw+json` (observed on GitHub 2026-12-10) or, in older fakes, text/plain.
+    if (isJsonBody(r.headers.get("content-type") ?? "")) return undefined;
     return r.data;
   }
   /** Directory listing at a ref (names and types only). */

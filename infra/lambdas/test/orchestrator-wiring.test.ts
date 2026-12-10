@@ -205,7 +205,7 @@ describe("GithubAdapter.graphNodes ID checks", () => {
       (r) => (r.url.pathname === R ? jsonResponse(Object.keys(files).map((n) => ({ name: n, path: `graph/concepts/${n}`, type: "file", size: 1 }))) : undefined),
       (r) => {
         const name = r.url.pathname.startsWith(`${R}/`) ? decodeURIComponent(r.url.pathname.slice(R.length + 1)) : "";
-        return files[name] ? new Response(files[name], { status: 200, headers: { "content-type": "text/plain" } }) : undefined;
+        return files[name] ? new Response(files[name], { status: 200, headers: { "content-type": "application/vnd.github.raw+json; charset=utf-8" } }) : undefined;
       },
     );
     const { gh } = clients(f);
