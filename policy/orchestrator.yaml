@@ -1,0 +1,44 @@
+# Meta-orchestrator caps and budgets (01 §8, REQ-801, REQ-803, REQ-812, REQ-816, §17 row 12; 03 §2.3 C).
+# The orchestrator Lambda embeds the same values (infra/lambdas/orchestrator/policy.ts); a unit test keeps them equal.
+# Prices are UNVERIFIED placeholders: replace them with the provider's published price list before launch.
+version: orchestrator-1
+budget:
+  monthly_cap_usd: 1000          # REQ-803, C16
+  per_run_divisor: 2300          # per-run ceiling = monthly cap / 2,300 (§17 rows 12 and 21)
+  daily_allowance_usd: 33        # REQ-803, UTC day (ADR 5041)
+cadence:
+  event_debounce_minutes: 30     # REQ-801
+  max_event_passes_per_day: 24   # REQ-801
+  max_total_passes_per_day: 48   # 03 §2.3 C, §17 row 12
+caps:                            # REQ-812 as reconciled in §17 row 12
+  prs_per_run: 5
+  label_changes_per_run: 50
+  reassignments_per_run: 20
+  mutating_calls_per_run: 100    # §6.4
+  open_pr_pause_threshold: 10    # REQ-812: no new PRs while this many orchestrator PRs are open
+approval_monitor:                # REQ-816
+  floor: 0.5
+  min_decided: 20
+  window_days: 14
+labels:
+  prefix: "triage:"
+  # `over-limit` is set only by deterministic hygiene code (REQ-812), so it is not on the orchestrator's list.
+  allowed: [needs-info, duplicate-candidate, needs-expert, off-topic]
+  area_prefix: "area-"           # `triage:area-<slug>` where SPC-<slug> is a known spec node
+sub_passes:                      # partition of the run caps (REQ-812); spend_share is a share of the per-run ceiling
+  lease-steward:   { reassignments: 20, labels: 0,  discussion_labels: 0,  prs: 0, spend_share: 0 }
+  intake-triage:   { reassignments: 0,  labels: 50, discussion_labels: 25, prs: 2, spend_share: 0.4 }
+  queue-balance:   { reassignments: 0,  labels: 0,  discussion_labels: 0,  prs: 1, spend_share: 0.15 }
+  task-refiner:    { reassignments: 0,  labels: 0,  discussion_labels: 0,  prs: 1, spend_share: 0.15 }
+  graph-gardener:  { reassignments: 0,  labels: 0,  discussion_labels: 0,  prs: 1, spend_share: 0.3 }
+  health-reporter: { reassignments: 0,  labels: 0,  discussion_labels: 0,  prs: 0, spend_share: 0 }
+model_calls:
+  reader_max_tokens: 1024
+  planner_max_tokens: 1024
+  prompt_overhead_tokens: 512    # added to the UTF-8 byte count of the prompt for the worst-case input bound
+  max_items_per_reader_call: 20
+  max_lines_per_item: 400
+  max_line_ranges_per_item: 3
+  max_quote_lines: 8
+prices_usd_per_mtok:             # UNVERIFIED placeholder prices: check the Bedrock price list for the inference profile
+  "bedrock:us.anthropic.claude-opus-5-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 }
