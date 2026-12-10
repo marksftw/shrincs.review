@@ -20,9 +20,9 @@ locals {
   # 03 §2.3 A: content security policy for the site.
   site_csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
-  lambda_arn  = "arn:aws:lambda:${var.region}:${local.account_id}:function"
-  deployer_fn = "${var.name_prefix}-site-deployer"
-  deployer_zip = "${var.lambda_dist_dir}/site-deployer.zip"
+  lambda_arn          = "arn:aws:lambda:${var.region}:${local.account_id}:function"
+  deployer_fn         = "${var.name_prefix}-site-deployer"
+  deployer_zip        = "${var.lambda_dist_dir}/site-deployer.zip"
   broker_webhost_arn  = var.prelaunch ? "${local.lambda_arn}:${var.broker_webhost_function_name}" : null
   broker_deployer_arn = var.prelaunch ? "${local.lambda_arn}:${var.broker_deployer_function_name}" : null
 
@@ -410,7 +410,8 @@ resource "aws_cloudfront_distribution" "site" {
     origin_access_control_id = aws_cloudfront_origin_access_control.s3.id
   }
 
-  # /data/* is a separate prefix so site deploys never clobber the 15-minute API exports.
+  # Routing contract: the default S3 origin serves site/ (including site/data/content*). The API host's
+  # 15-minute exports live at the bucket key prefix data/api/ (no origin path), so site deploys never clobber them.
   origin {
     origin_id                = "data"
     domain_name              = aws_s3_bucket.site.bucket_regional_domain_name
@@ -456,7 +457,7 @@ resource "aws_cloudfront_distribution" "site" {
   }
 
   ordered_cache_behavior {
-    path_pattern               = "/data/*"
+    path_pattern               = "/data/api/*"
     target_origin_id           = "data"
     viewer_protocol_policy     = "redirect-to-https"
     allowed_methods            = ["GET", "HEAD"]
@@ -570,7 +571,7 @@ resource "aws_s3_bucket_policy" "site" {
         Effect    = "Allow"
         Principal = { Service = "cloudfront.amazonaws.com" }
         Action    = "s3:GetObject"
-        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/*"]
+        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/api/*"]
         Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.site.arn } }
       }
     ]
@@ -893,8 +894,8 @@ resource "aws_cloudwatch_log_group" "deployer" {
 
 data "aws_iam_policy_document" "deployer" {
   statement {
-    sid       = "WriteSitePrefixOnly"
-    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    sid       = "SitePrefixOnly"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.site.arn}/site/*"]
   }
   statement {

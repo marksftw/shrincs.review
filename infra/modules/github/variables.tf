@@ -22,7 +22,7 @@ variable "orchestrator_app_id" {
 variable "github_actions_app_id" {
   description = "App ID of GitHub Actions, used as the source pin for ci-merge-group and as the T1 publish bypass."
   type        = number
-  default     = 15368 # UNVERIFIED: GitHub Actions integration ID is general knowledge, not from the spec
+  default     = 15368 # UNVERIFIED: operator confirms the GitHub Actions integration ID (gh api /apps/github-actions)
 }
 
 variable "required_check" {
@@ -43,7 +43,7 @@ variable "merge_queue" {
     max_entries_to_build              = 50
     max_entries_to_merge              = 50
     min_entries_to_merge_wait_minutes = 15
-    check_response_timeout_minutes    = 60 # UNVERIFIED
+    check_response_timeout_minutes    = 60
   }
 }
 

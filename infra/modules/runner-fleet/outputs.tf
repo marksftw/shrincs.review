@@ -46,6 +46,10 @@ output "function_names" {
   value = { for k, f in aws_lambda_function.fn : k => f.function_name }
 }
 
+output "queue_names" {
+  value = [aws_sqs_queue.jobs.name, aws_sqs_queue.jobs_dlq.name]
+}
+
 output "all_function_names" {
   value = [for f in aws_lambda_function.fn : f.function_name]
 }

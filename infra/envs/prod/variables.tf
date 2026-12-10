@@ -2,7 +2,7 @@
 
 variable "account_id" {
   type    = string
-  default = "097610387654" # UNVERIFIED: changes if a dedicated member account is used (Q-I1)
+  default = "097610387654" # UNVERIFIED: operator confirms; changes if a dedicated member account is used (Q-I1)
 }
 
 variable "region" {
@@ -15,77 +15,189 @@ variable "name_prefix" {
   default = "shrincs-review"
 }
 
+# ---------------------------------------------------------------- repositories (ADR 0001: configuration)
+
 variable "content_repo" {
   description = "CONTENT_REPO (03 §2.3 D). The only place the repository slug is written."
   type        = string
-  default     = "shrincs-review/shrincs.review"
+  default     = "shrincsnet/shrincs.review"
 }
 
 variable "platform_repo" {
   description = "PLATFORM_REPO (03 §2.3 D)."
   type        = string
-  default     = "shrincs-review/shrincs.review"
+  default     = "shrincsnet/shrincs.review"
 }
 
-variable "zone_id" {
-  description = "Existing shrincs.review hosted zone (03 §1.5)."
+variable "github_owner" {
+  description = "GitHub organization (owner decision: shrincsnet)."
   type        = string
-  default     = "Z05318173R0IA1CU2LA1P"
+  default     = "shrincsnet"
 }
 
-variable "alert_email" {
-  description = "Owner-chosen alert and CAA iodef address (03 §5.1 action 12). No default."
+# ---------------------------------------------------------------- hostnames (owner decision; ADR 5003)
+
+variable "zone_name" {
+  description = "Existing Route 53 public zone, read with a data source and never managed here."
   type        = string
+  default     = "shrincs.review"
 }
 
-variable "web_ami_id" {
-  type = string
+variable "site_hostnames" {
+  description = "Names the site distribution serves; the first is canonical (SITE_ORIGIN, TASK_API_BASE). With launch = false it must not contain the apex or www."
+  type        = list(string)
+  default     = ["staging.shrincs.review"]
+  validation {
+    condition     = length(var.site_hostnames) > 0
+    error_message = "site_hostnames needs at least one name."
+  }
 }
 
-variable "proxy_ami_id" {
-  type = string
+variable "artifacts_hostname" {
+  description = "Cookie-less host for untrusted job logs."
+  type        = string
+  default     = "artifacts.shrincs.review"
 }
 
-variable "runner_ami_id" {
-  type = string
-}
-
-variable "budget_hard_ceiling_usd" {
-  type    = number
-  default = 1000 # UNVERIFIED: owner sets the hard ceiling (03 §2.3 H)
+variable "launch" {
+  description = "false: no record at the apex or www is created or changed. true: apex + www (www -> apex redirect), apex CAA, DMARC and null MX."
+  type        = bool
+  default     = false
 }
 
 variable "prelaunch" {
-  description = "true until the phase 5b public flip (C32)."
+  description = "true until the phase 5b public flip (C32): broker-webhost and broker-deployer exist (contents:read on the private repo)."
   type        = bool
   default     = true
 }
 
-variable "cutover_enabled" {
-  description = "Phase 3 DNS cutover."
-  type        = bool
-  default     = false
+# ---------------------------------------------------------------- feature switches (a first deploy omits these)
+
+variable "enable_runner_fleet" {
+  type    = bool
+  default = false
 }
 
-variable "orchestrator_enabled" {
-  description = "Orchestrator kill switch (03 §2.3 C)."
-  type        = bool
-  default     = true
+variable "enable_orchestrator" {
+  type    = bool
+  default = false
 }
 
 variable "enable_github" {
-  description = "Apply modules/github (rulesets, labels) by hand with the admin App."
+  description = "Apply modules/github (rulesets, labels) by hand with the offline admin App."
   type        = bool
   default     = false
+}
+
+variable "github_admin_app_id" {
+  description = "Offline-key shrincs-review-admin App ID (enable_github sessions only)."
+  type        = string
+  default     = ""
+}
+
+variable "github_admin_installation_id" {
+  type    = string
+  default = ""
+}
+
+variable "github_admin_app_pem_file" {
+  description = "Path (tmpfs) of the admin App private key for an enable_github session. A path, not the key."
+  type        = string
+  default     = ""
+}
+
+# ---------------------------------------------------------------- operator values
+
+variable "alert_email" {
+  description = "Owner-chosen alert address (03 §5.1 action 12). No default."
+  type        = string
+}
+
+variable "caa_iodef_email" {
+  description = "CAA iodef address. null = alert_email."
+  type        = string
+  default     = null
+}
+
+variable "ubuntu_ami_id" {
+  description = "Override for the stock Ubuntu 24.04 LTS arm64 AMI used by the API host and the egress proxy. Empty = newest Canonical (owner 099720109477) image."
+  type        = string
+  default     = ""
+}
+
+variable "runner_ami_id" {
+  description = "Baked runner AMI (infra/images/runner). Required when enable_runner_fleet = true."
+  type        = string
+  default     = ""
+}
+
+variable "api_release_version" {
+  description = "API host release version: s3://<artifacts bucket>/releases/api-host/<version>.tar.gz."
+  type        = string
+}
+
+variable "api_release_sha256" {
+  description = "sha256 of that tarball (lower-case hex)."
+  type        = string
+}
+
+variable "api_port" {
+  type    = number
+  default = 8080
+}
+
+variable "vpc_origin_service_sg_id" {
+  description = "CloudFront-VPCOrigins-Service-SG ID, known after the first apply (see infra/README.md)."
+  type        = string
+  default     = ""
+}
+
+variable "github_login_client_id" {
+  description = "OAuth client ID of shrincs-review-login (not secret)."
+  type        = string
+  default     = ""
 }
 
 variable "bot_app_id" {
   description = "shrincs-review-bot App ID (not secret; known after registration)."
-  type        = number
-  default     = 0
+  type        = string
+  default     = ""
+}
+
+variable "bot_installation_id" {
+  type    = string
+  default = ""
 }
 
 variable "orchestrator_app_id" {
+  type    = string
+  default = ""
+}
+
+variable "orchestrator_installation_id" {
+  type    = string
+  default = ""
+}
+
+variable "orchestrator_providers" {
+  description = "Model providers for the orchestrator (owner decision: Bedrock only today)."
+  type        = list(string)
+  default     = ["bedrock"]
+}
+
+variable "budget_hard_ceiling_usd" {
   type    = number
-  default = 0
+  default = 1000 # UNVERIFIED: amount is an owner decision (03 §2.3 H)
+}
+
+variable "lambda_dist_dir" {
+  description = "Directory with <function>.zip for every Lambda, relative to infra/envs/prod (repo-root dist/lambda)."
+  type        = string
+  default     = "../../../dist/lambda"
+}
+
+variable "site_attestation_workflow" {
+  description = "Workflow file (in platform_repo) whose artifact attestation the site deployer requires."
+  type        = string
+  default     = ".github/workflows/site.yml"
 }

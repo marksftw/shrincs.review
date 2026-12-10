@@ -1,4 +1,5 @@
-# orchestrator: component C. Hourly plus debounced event passes; internet only through the egress proxy.
+# orchestrator: component C. A Lambda in the private orchestrator subnet; internet only through the egress
+# proxy. Hourly EventBridge Scheduler pass plus debounced passes from an SQS event queue.
 # 03 §2.3 C, §3.2 (orchestrator row). 01 REQ-801, REQ-812, REQ-816, REQ-817. Threats T-20, T-21, A-01, A-10.
 
 terraform {
@@ -7,8 +8,23 @@ terraform {
   }
 }
 
+data "aws_caller_identity" "current" {}
+
 locals {
-  fn_names = toset(["orchestrator", "orchestrator-trigger"])
+  account_id = data.aws_caller_identity.current.account_id
+  fn_name    = "${var.name_prefix}-orchestrator"
+  zip        = "${var.lambda_dist_dir}/orchestrator.zip"
+  broker_arn = "arn:aws:lambda:${var.region}:${local.account_id}:function:${var.broker_function_name}"
+
+  # Provider API-key secrets exist only for the enabled non-Bedrock providers (Bedrock uses IAM).
+  key_providers = toset([for p in var.providers_enabled : p if p != "bedrock"])
+  use_bedrock   = contains(var.providers_enabled, "bedrock")
+
+  bedrock_resources = concat(
+    ["arn:aws:bedrock:${var.region}:${local.account_id}:inference-profile/${var.bedrock_inference_profile_id}"],
+    var.bedrock_foundation_model_arns,
+  )
+
   # Non-LLM policy executor: only triage: labels, never comments (01 §7.4, REQ-817).
   executor_policy = {
     allowed_label_prefixes = ["triage:"]
@@ -17,31 +33,56 @@ locals {
     allowed_branch_prefix  = "orchestrator/"
     caps                   = var.executor_caps
   }
+
+  no_proxy = join(",", ["169.254.169.254", "localhost", "127.0.0.1", "dynamodb.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", ".s3.${var.region}.amazonaws.com"])
 }
 
-# ---------------------------------------------------------------- network: egress only to the proxy
+# ---------------------------------------------------------------- network: egress only to the proxy (+ gateway endpoints)
+
+data "aws_ec2_managed_prefix_list" "dynamodb" {
+  name = "com.amazonaws.${var.region}.dynamodb"
+}
 
 resource "aws_security_group" "orchestrator" {
   name        = "${var.name_prefix}-orchestrator"
-  description = "Orchestrator: no inbound; egress only to the egress proxy"
+  description = "Orchestrator: no inbound; egress only to the egress proxy and the DynamoDB gateway endpoint"
   vpc_id      = var.vpc_id
   tags        = { "shrincs:role" = "orchestrator" }
 }
 
 resource "aws_vpc_security_group_egress_rule" "to_proxy" {
-  security_group_id            = aws_security_group.orchestrator.id
-  ip_protocol                  = "tcp"
-  from_port                    = var.proxy_port
-  to_port                      = var.proxy_port
-  referenced_security_group_id = var.proxy_security_group_id
+  security_group_id = aws_security_group.orchestrator.id
+  ip_protocol       = "tcp"
+  from_port         = var.proxy_port
+  to_port           = var.proxy_port
+  cidr_ipv4         = var.proxy_cidr
+  description       = "egress proxy (03 §2.3 C allow-list)"
+}
+
+resource "aws_vpc_security_group_egress_rule" "to_dynamodb" {
+  security_group_id = aws_security_group.orchestrator.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.dynamodb.id
+  description       = "DynamoDB gateway endpoint (budget ledger)"
+}
+
+resource "aws_vpc_security_group_egress_rule" "dns" {
+  for_each          = toset(["udp", "tcp"])
+  security_group_id = aws_security_group.orchestrator.id
+  ip_protocol       = each.value
+  from_port         = 53
+  to_port           = 53
+  cidr_ipv4         = var.vpc_resolver_cidr
 }
 
 # ---------------------------------------------------------------- secrets (empty containers) + executor policy
 
-resource "aws_secretsmanager_secret" "llm" {
-  for_each                = toset(["openai", "anthropic"])
+resource "aws_secretsmanager_secret" "provider_key" {
+  for_each                = local.key_providers
   name                    = "${var.name_prefix}/orchestrator/${each.key}-api-key"
-  description             = "Dedicated ${each.key} project API key with provider hard cap. Readable by the orchestrator role only. Value set from the admin box."
+  description             = "Dedicated ${each.key} project API key with a provider hard cap. Readable by the orchestrator role only. Value set from the admin box."
   recovery_window_in_days = 7
   tags                    = { "shrincs:role" = "orchestrator" }
 }
@@ -53,29 +94,39 @@ resource "aws_ssm_parameter" "executor_policy" {
   value       = jsonencode(local.executor_policy)
 }
 
-# ---------------------------------------------------------------- event queue + debounce state
+# ---------------------------------------------------------------- event queue + budget ledger
 
 resource "aws_sqs_queue" "events" {
   name                       = "${var.name_prefix}-orchestrator-events"
-  visibility_timeout_seconds = 120
+  visibility_timeout_seconds = 5400 # 6x the 15-minute function timeout
   message_retention_seconds  = 86400
   sqs_managed_sse_enabled    = true
 }
 
-resource "aws_dynamodb_table" "state" {
-  name         = "${var.name_prefix}-orchestrator-state"
+# Budget ledger and debounce state (pk/sk strings, on-demand).
+resource "aws_dynamodb_table" "budget" {
+  name         = "${var.name_prefix}-orchestrator-budget"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "pk"
+  range_key    = "sk"
   attribute {
     name = "pk"
     type = "S"
   }
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+  point_in_time_recovery {
+    enabled = true
+  }
   server_side_encryption {
     enabled = true
   }
+  tags = { "shrincs:role" = "orchestrator" }
 }
 
-# ---------------------------------------------------------------- roles
+# ---------------------------------------------------------------- role
 
 data "aws_iam_policy_document" "lambda_assume" {
   statement {
@@ -87,34 +138,27 @@ data "aws_iam_policy_document" "lambda_assume" {
   }
 }
 
-resource "aws_iam_role" "fn" {
-  for_each           = local.fn_names
-  name               = "${var.name_prefix}-${each.key}"
+resource "aws_iam_role" "orchestrator" {
+  name               = local.fn_name
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
   tags               = { "shrincs:role" = "orchestrator" }
 }
 
-resource "aws_cloudwatch_log_group" "fn" {
-  for_each          = local.fn_names
-  name              = "/aws/lambda/${var.name_prefix}-${each.key}"
+resource "aws_cloudwatch_log_group" "orchestrator" {
+  name              = "/aws/lambda/${local.fn_name}"
   retention_in_days = var.lambda_log_retention_days
 }
 
 resource "aws_iam_role_policy_attachment" "vpc_access" {
-  role       = aws_iam_role.fn["orchestrator"].name
+  role       = aws_iam_role.orchestrator.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
 }
 
 data "aws_iam_policy_document" "orchestrator" {
   statement {
-    sid       = "LlmKeys"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [for s in aws_secretsmanager_secret.llm : s.arn]
-  }
-  statement {
     sid       = "BrokerOrchestratorOnly"
     actions   = ["lambda:InvokeFunction"]
-    resources = [var.broker_orchestrator_arn]
+    resources = [local.broker_arn]
   }
   statement {
     sid       = "ExecutorPolicy"
@@ -122,75 +166,78 @@ data "aws_iam_policy_document" "orchestrator" {
     resources = [aws_ssm_parameter.executor_policy.arn]
   }
   statement {
+    sid       = "BudgetLedger"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"]
+    resources = [aws_dynamodb_table.budget.arn]
+  }
+  statement {
+    sid       = "EventQueue"
+    actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+    resources = [aws_sqs_queue.events.arn]
+  }
+  statement {
     sid       = "Logs"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.fn["orchestrator"].arn}:*"]
+    resources = ["${aws_cloudwatch_log_group.orchestrator.arn}:*"]
   }
   dynamic "statement" {
-    for_each = length(var.bedrock_model_arns) > 0 ? [1] : []
+    for_each = length(local.key_providers) > 0 ? [1] : []
     content {
-      sid       = "ApprovedBedrockModels"
-      actions   = ["bedrock:InvokeModel"]
-      resources = var.bedrock_model_arns
+      sid       = "ProviderKeys"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [for s in aws_secretsmanager_secret.provider_key : s.arn]
+    }
+  }
+  dynamic "statement" {
+    for_each = local.use_bedrock ? [1] : []
+    content {
+      sid       = "BedrockOpusInferenceProfileOnly"
+      actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock:Converse", "bedrock:ConverseStream"]
+      resources = local.bedrock_resources
     }
   }
 }
 
 resource "aws_iam_role_policy" "orchestrator" {
   name   = "orchestrator"
-  role   = aws_iam_role.fn["orchestrator"].id
+  role   = aws_iam_role.orchestrator.id
   policy = data.aws_iam_policy_document.orchestrator.json
 }
 
-resource "aws_iam_role_policy" "trigger" {
-  name = "orchestrator-trigger"
-  role = aws_iam_role.fn["orchestrator-trigger"].id
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      { Sid = "Events", Effect = "Allow", Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"], Resource = aws_sqs_queue.events.arn },
-      { Sid = "Debounce", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"], Resource = aws_dynamodb_table.state.arn },
-      { Sid = "StartPass", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.fn["orchestrator"].arn },
-      { Sid = "KillSwitch", Effect = "Allow", Action = "ssm:GetParameter", Resource = aws_ssm_parameter.executor_policy.arn },
-      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.fn["orchestrator-trigger"].arn}:*" }
-    ]
-  })
-}
+# ---------------------------------------------------------------- function
 
-# ---------------------------------------------------------------- functions
-
-resource "aws_lambda_function" "fn" {
-  for_each                       = local.fn_names
-  function_name                  = "${var.name_prefix}-${each.key}"
-  role                           = aws_iam_role.fn[each.key].arn
-  filename                       = var.lambda_zips[each.key]
-  source_code_hash               = filebase64sha256(var.lambda_zips[each.key])
-  handler                        = "index.handler" # UNVERIFIED
-  runtime                        = var.lambda_runtime
+resource "aws_lambda_function" "orchestrator" {
+  function_name                  = local.fn_name
+  role                           = aws_iam_role.orchestrator.arn
+  filename                       = local.zip
+  source_code_hash               = fileexists(local.zip) ? filebase64sha256(local.zip) : null
+  handler                        = "index.handler"
+  runtime                        = "nodejs22.x"
   architectures                  = ["arm64"]
-  memory_size                    = each.key == "orchestrator" ? 1024 : 128 # UNVERIFIED
-  timeout                        = each.key == "orchestrator" ? 900 : 30   # 15-minute pass (03 §2.3 C)
+  memory_size                    = 1024
+  timeout                        = 900 # 15-minute pass (03 §2.3 C)
   reserved_concurrent_executions = 1
 
-  dynamic "vpc_config" {
-    for_each = each.key == "orchestrator" ? [1] : []
-    content {
-      subnet_ids         = [var.subnet_id]
-      security_group_ids = [aws_security_group.orchestrator.id]
-    }
+  vpc_config {
+    subnet_ids         = [var.subnet_id]
+    security_group_ids = [aws_security_group.orchestrator.id]
   }
 
   environment {
     variables = {
-      HTTPS_PROXY              = each.key == "orchestrator" ? var.proxy_url : ""
       CONTENT_REPO             = var.content_repo
       PLATFORM_REPO            = var.platform_repo
       TASK_API_BASE            = var.task_api_base
+      BROKER_FUNCTION_NAME     = var.broker_function_name
+      HTTPS_PROXY              = var.proxy_url
+      HTTP_PROXY               = var.proxy_url
+      NO_PROXY                 = local.no_proxy
+      MODEL_PROVIDERS          = join(",", var.providers_enabled)
+      BEDROCK_MODEL_ID         = var.bedrock_inference_profile_id
+      PROVIDER_KEY_SECRET_ARNS = jsonencode({ for k, s in aws_secretsmanager_secret.provider_key : k => s.arn })
+      BUDGET_TABLE             = aws_dynamodb_table.budget.name
+      EVENTS_QUEUE_URL         = aws_sqs_queue.events.url
       EXECUTOR_POLICY_PARAM    = aws_ssm_parameter.executor_policy.name
-      BROKER_FUNCTION          = var.broker_orchestrator_arn
-      LLM_SECRET_ARNS          = jsonencode({ for k, s in aws_secretsmanager_secret.llm : k => s.arn })
-      STATE_TABLE              = aws_dynamodb_table.state.name
-      ORCHESTRATOR_FUNCTION    = "${var.name_prefix}-orchestrator"
       EVENT_DEBOUNCE_MINUTES   = tostring(var.event_debounce_minutes)
       MAX_EVENT_PASSES_PER_DAY = tostring(var.max_event_passes_per_day)
       MAX_TOTAL_PASSES_PER_DAY = tostring(var.max_total_passes_per_day)
@@ -198,15 +245,20 @@ resource "aws_lambda_function" "fn" {
     }
   }
 
-  depends_on = [aws_cloudwatch_log_group.fn]
+  depends_on = [aws_cloudwatch_log_group.orchestrator, aws_iam_role_policy_attachment.vpc_access]
   tags       = { "shrincs:role" = "orchestrator" }
 }
 
+# Event passes: the function debounces in code against the budget table (<= 1 pass / 30 min, <= 24 a day).
 resource "aws_lambda_event_source_mapping" "events" {
-  event_source_arn = aws_sqs_queue.events.arn
-  function_name    = aws_lambda_function.fn["orchestrator-trigger"].arn
-  batch_size       = 10
-  enabled          = var.schedule_enabled
+  event_source_arn                   = aws_sqs_queue.events.arn
+  function_name                      = aws_lambda_function.orchestrator.arn
+  batch_size                         = 10
+  maximum_batching_window_in_seconds = 300
+  enabled                            = var.schedule_enabled
+  scaling_config {
+    maximum_concurrency = 2 # SQS minimum; reserved concurrency 1 serializes the passes
+  }
 }
 
 # ---------------------------------------------------------------- EventBridge Scheduler: hourly pass
@@ -231,7 +283,7 @@ resource "aws_iam_role_policy" "scheduler" {
   role = aws_iam_role.scheduler.id
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.fn["orchestrator"].arn }]
+    Statement = [{ Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function.orchestrator.arn }]
   })
 }
 
@@ -243,81 +295,8 @@ resource "aws_scheduler_schedule" "hourly" {
     mode = "OFF"
   }
   target {
-    arn      = aws_lambda_function.fn["orchestrator"].arn
+    arn      = aws_lambda_function.orchestrator.arn
     role_arn = aws_iam_role.scheduler.arn
     input    = jsonencode({ pass = "scheduled" })
-  }
-}
-
-# ---------------------------------------------------------------- optional batch VM (>15-minute sweeps)
-
-data "aws_iam_policy_document" "ec2_assume" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["ec2.amazonaws.com"]
-    }
-  }
-}
-
-resource "aws_iam_role" "batch_vm" {
-  count              = var.enable_batch_vm ? 1 : 0
-  name               = "${var.name_prefix}-orchestrator-vm"
-  assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
-}
-
-resource "aws_iam_role_policy" "batch_vm" {
-  count  = var.enable_batch_vm ? 1 : 0
-  name   = "orchestrator"
-  role   = aws_iam_role.batch_vm[0].id
-  policy = data.aws_iam_policy_document.orchestrator.json
-}
-
-resource "aws_iam_instance_profile" "batch_vm" {
-  count = var.enable_batch_vm ? 1 : 0
-  name  = "${var.name_prefix}-orchestrator-vm"
-  role  = aws_iam_role.batch_vm[0].name
-}
-
-resource "aws_launch_template" "batch_vm" {
-  count                                = var.enable_batch_vm ? 1 : 0
-  name                                 = "${var.name_prefix}-orchestrator-vm"
-  image_id                             = var.batch_vm_ami_id
-  instance_type                        = var.batch_vm_instance_type
-  instance_initiated_shutdown_behavior = "terminate"
-
-  credit_specification {
-    cpu_credits = "standard"
-  }
-
-  iam_instance_profile {
-    arn = aws_iam_instance_profile.batch_vm[0].arn
-  }
-
-  metadata_options {
-    http_endpoint               = "enabled"
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 1
-  }
-
-  network_interfaces {
-    subnet_id                   = var.subnet_id
-    security_groups             = [aws_security_group.orchestrator.id]
-    associate_public_ip_address = false
-  }
-
-  block_device_mappings {
-    device_name = "/dev/sda1"
-    ebs {
-      volume_type = "gp3"
-      volume_size = 16 # UNVERIFIED
-      encrypted   = true
-    }
-  }
-
-  tag_specifications {
-    resource_type = "instance"
-    tags          = { "shrincs:role" = "orchestrator" }
   }
 }
