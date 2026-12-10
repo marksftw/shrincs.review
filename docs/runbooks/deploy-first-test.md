@@ -417,9 +417,9 @@ Any plan that **replaces** `module.egress_proxy.aws_instance.proxy` (its allow-l
   AppStream or command-not-found indexes; 5 retries, 30 s timeout per request), which should shorten the apt
   part; the gain is not yet measured. The pins are unchanged.
 - **What stops:** the API host has no egress (GitHub, Secrets Manager, SES); the API keeps serving from its local
-  database and Litestream keeps replicating (S3 gateway endpoint, not the proxy). **Both the API host and the
-  proxy are unreachable through SSM** until squid is up, because their SSM agents connect through the proxy
-  (the proxy's own agent waits for the boot to finish).
+  database and Litestream keeps replicating (S3 gateway endpoint, not the proxy). **The private hosts (both
+  dropped off on 2026-12-10) are unreachable through SSM** until squid is up, because their SSM agents connect
+  through the proxy.
 - **How to watch it:** `aws ec2 get-console-output --instance-id <new proxy> --latest --output text | tail -40`
   (look for `egress-proxy: squid started with the shrincs allow-list`), then `aws ssm describe-instance-information`
   until both hosts show `Online`.
