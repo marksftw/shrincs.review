@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bundle, emptyRepo, findingData, policy } from "../../../checker/test/fixtures.ts";
 import { Sweeper, diffLabels, makeHandler, protectedLabel } from "../sweeper/handler.ts";
-import { REQUIRED_ENV, configFromEnv, handler as mainHandler } from "../sweeper/main.ts";
+import { REQUIRED_ENV, configFromEnv } from "../sweeper/main.ts";
 import type { SweepCheckRun, SweepDiscussion, SweepPull, SweeperDeps } from "../sweeper/ports.ts";
 import { Clock } from "./dispatcher-fakes.ts";
 
@@ -146,8 +146,7 @@ describe("sweeper", () => {
     expect(r).toMatchObject({ done: false, calls: 0 });
   });
 
-  it("main parses configuration and is not wired yet", async () => {
+  it("main parses configuration", async () => {
     expect(configFromEnv(Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"])))).toMatchObject({ staleWarnDays: 3, staleCloseDays: 7, checkpointKey: "sweeper/state.json" });
-    await expect(mainHandler({})).rejects.toThrow(/not wired/);
   });
 });

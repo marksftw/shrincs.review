@@ -1,7 +1,15 @@
-// Lambda entrypoint for `result-collector` (Node 22, ESM; reserved concurrency 5). Placeholder until the shared
-// adapters in infra/lambdas/lib land. Requires a Node 22 runtime with node:zlib zstd (≥ 22.15, ADR 5032).
-import type { CollectorEvent } from "./handler.ts";
-import type { CollectorConfig } from "./ports.ts";
+// Lambda entrypoint for `result-collector` (Node 22, ESM; reserved concurrency 5). Check runs go through
+// `broker-collector` (checks:write). Requires a Node 22 runtime with node:zlib zstd (≥ 22.15, ADR 5032).
+import { DynamoTable } from "../lib/aws/dynamodb.ts";
+import { LambdaInvoker } from "../lib/aws/lambda.ts";
+import { S3ObjectStore } from "../lib/aws/s3.ts";
+import { BrokerTokenSource } from "../lib/broker-client.ts";
+import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
+import { GitHubClient } from "../lib/github.ts";
+import type { FetchLike, FunctionInvoker, ObjectStore, ScannableTable, TokenSource } from "../lib/ports.ts";
+import { DynamoJobsTable } from "../dispatcher/jobs-table.ts";
+import { makeHandler, type CollectorEvent } from "./handler.ts";
+import type { CollectorConfig, CollectorDeps } from "./ports.ts";
 
 export const REQUIRED_ENV = [
   "AWS_REGION",
@@ -30,6 +38,54 @@ export function configFromEnv(env: Record<string, string | undefined>): Collecto
   };
 }
 
-export async function handler(_event: CollectorEvent): Promise<never> {
-  throw new Error("result-collector: not wired (adapters in infra/lambdas/lib pending)");
+export interface CollectorPorts {
+  invoker: FunctionInvoker;
+  table: ScannableTable;
+  store: ObjectStore;
+  tokens?: TokenSource;
+  fetch?: FetchLike;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => Date;
+  logger?: Logger;
+}
+
+export function makeCollectorHandler(env: Record<string, string | undefined>, ports: CollectorPorts) {
+  const e = readEnv(REQUIRED_ENV, ["GITHUB_API_BASE"] as const, { ...env, CONTENT_REPO: env.CONTENT_REPO ?? DEFAULT_REPO });
+  const config = configFromEnv({ ...env, CONTENT_REPO: e.CONTENT_REPO });
+  const log = ports.logger ?? makeLogger({ fn: "result-collector" });
+  const now = ports.now ?? (() => new Date());
+  const tokens = ports.tokens ?? new BrokerTokenSource(ports.invoker, e.BROKER_FUNCTION_NAME);
+  const jobs = new DynamoJobsTable(ports.table, e.JOBS_TABLE, now);
+  return async (event: CollectorEvent) => {
+    const gh = new GitHubClient({ tokens, repo: e.CONTENT_REPO, baseUrl: e.GITHUB_API_BASE, fetch: ports.fetch, sleep: ports.sleep, budget: 10 });
+    const deps: CollectorDeps = {
+      config,
+      jobs,
+      s3: {
+        getObject: async (r) => {
+          const b = await ports.store.get(r.Bucket, r.Key);
+          if (!b) throw new Error("result-collector: result object missing");
+          return b;
+        },
+        // Content-Disposition is not exposed by ObjectStore.put; S3/CloudFront serve inline by default.
+        putObject: (r) => ports.store.put(r.Bucket, r.Key, r.Body, { contentType: r.ContentType, cacheControl: r.CacheControl }),
+      },
+      checks: {
+        createCheckRun: (p) => gh.createCheckRun(p),
+        updateCheckRun: (id, p) => gh.updateCheckRun(id, p),
+      },
+      now,
+      log: (msg, data) => log.info(msg, data),
+    };
+    const r = await makeHandler(deps)(event);
+    log.info("result-collector.github", { github_calls: gh.used });
+    return r;
+  };
+}
+
+let cached: ReturnType<typeof makeCollectorHandler> | undefined;
+
+export async function handler(event: CollectorEvent) {
+  cached ??= makeCollectorHandler(process.env, { invoker: new LambdaInvoker(), table: new DynamoTable(), store: new S3ObjectStore() });
+  return cached(event);
 }

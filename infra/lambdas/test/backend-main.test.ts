@@ -1,0 +1,204 @@
+// Wiring tests: each backend main.ts factory runs end to end against the lib fakes (fakeFetch for GitHub and the
+// Task API, MemoryTable / MemoryObjectStore / MemoryQueue / FakeCompute / FakeInvoker for AWS).
+import { gzipSync, zstdCompressSync } from "node:zlib";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
+import { StaticTokenSource } from "../lib/broker-client.ts";
+import { silentLogger } from "../lib/env.ts";
+import { FakeCompute, FakeInvoker, MemoryObjectStore, MemoryQueue, MemoryTable, StaticSecrets, fakeFetch, jsonResponse, type FakeRequest } from "../lib/fakes.ts";
+import { makeDispatcherHandler } from "../dispatcher/main.ts";
+import { makeCollectorHandler } from "../result-collector/main.ts";
+import { makeReaperHandler } from "../reaper/main.ts";
+import { makeMergeQueueHandler } from "../merge-queue/main.ts";
+import { makeReconcilerHandler } from "../reconciler/main.ts";
+import { makeSweeperHandler } from "../sweeper/main.ts";
+import { writeTar } from "../result-collector/result.ts";
+import { instanceKey, jobId, type JobRecord } from "../dispatcher/jobs.ts";
+import { sideRoutesFor } from "../webhook-ingest/core.ts";
+
+const REPO = "shrincsnet/shrincs.review";
+const GH = "https://api.github.test";
+const API = "https://staging.shrincs.test";
+const HMAC = "hmac-test";
+const SHA = "a".repeat(40);
+const NOW = new Date("2026-12-10T12:00:00Z");
+const now = () => NOW;
+const base = { AWS_REGION: "us-east-1", CONTENT_REPO: REPO, TASK_API_BASE: API, INTERNAL_HMAC_SECRET_ARN: "arn:hmac", GITHUB_API_BASE: GH };
+const brokerToken = () => ({ token: "ghs_test", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: {} });
+const gh = (method: string, path: string | RegExp, reply: (r: FakeRequest) => Response) => (r: FakeRequest) =>
+  r.url.origin === GH && r.method === method && (typeof path === "string" ? r.url.pathname === path : path.test(r.url.pathname)) ? reply(r) : undefined;
+const api = (method: string, path: string, reply: (r: FakeRequest) => Response) => (r: FakeRequest) =>
+  r.url.origin === API && r.method === method && r.url.pathname === path ? reply(r) : undefined;
+const signed = (r: FakeRequest) => verifyInternal(HMAC, { timestamp: r.headers["x-shrincs-timestamp"], delivery: r.headers["x-shrincs-delivery"], signature: r.headers["x-shrincs-signature-256"] }, r.body, NOW).ok;
+
+describe("dispatcher main", () => {
+  it("debounces via SQS, then launches a Spot VM through EC2, streams the tarball to S3 and asks the collector", async () => {
+    const table = new MemoryTable({ jobs: ["job_id"] });
+    const compute = new FakeCompute();
+    const store = new MemoryObjectStore();
+    const queue = new MemoryQueue();
+    const invoker = new FakeInvoker({ "broker-dispatcher": brokerToken });
+    const quota: boolean[] = [];
+    const f = fakeFetch(
+      gh("GET", `/repos/${REPO}/compare/main...${SHA}`, () => jsonResponse({ status: "ahead", ahead_by: 1, behind_by: 0, commits: [], files: [{ filename: "findings/FND-000010/evidence/poc.py", status: "added" }] })),
+      gh("GET", `/repos/${REPO}/tarball/${SHA}`, () => new Response(new Uint8Array(4096), { status: 200, headers: { "content-length": "4096" } })),
+      api("POST", "/internal/quotas/consume", (r) => {
+        quota.push(signed(r));
+        return jsonResponse({ job_id: JSON.parse(r.body).job_id, allowed: true, reason: "ok", remaining: 4 });
+      }),
+    );
+    const h = makeDispatcherHandler({
+      ...base, BROKER_FUNCTION_NAME: "broker-dispatcher", COLLECTOR_FUNCTION_NAME: "result-collector", JOBS_TABLE: "jobs", JOB_QUEUE_URL: "https://sqs/jobs",
+      STAGING_BUCKET: "staging", LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-1", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40",
+      PUSH_DEBOUNCE_SECONDS: "120", TARBALL_MAX_MIB: "200",
+    }, { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker, table, compute, store, queue, fetch: f, sleep: async () => {}, now, logger: silentLogger });
+    const ev = { kind: "pull_request.synchronize", delivery: "d-1", repo: REPO, sender: { id: 42, login: "alice" }, pr: { number: 7, head_sha: SHA, base_ref: "main", head_ref: "t/TASK-000001/3/FND-000010", head_repo: "alice/x", title: "x", author_id: 42, author_login: "alice", state: "open", merged: false, merge_commit_sha: null } };
+    expect(await h({ Records: [{ messageId: "m1", body: JSON.stringify(ev) }] })).toEqual({ batchItemFailures: [] });
+    const [delayed] = await queue.receive("https://sqs/jobs");
+    expect(JSON.parse(delayed!.body)).toMatchObject({ type: "debounced" });
+    expect(await h({ Records: [{ messageId: "m2", body: delayed!.body }] })).toEqual({ batchItemFailures: [] });
+    const [inst] = [...compute.instances.values()];
+    expect(inst!.input).toMatchObject({ launchTemplate: { id: "lt-1" }, market: "spot", tags: { "shrincs:role": "job", "shrincs:pr": "7" } });
+    expect((await store.get("staging", `jobs/${inst!.id}/input.tar.gz`))?.length).toBe(4096);
+    expect(invoker.calls.filter((c) => c.async)).toEqual([{ name: "result-collector", payload: { type: "job-started", instance_id: inst!.id }, async: true }]);
+    expect(await table.get("jobs", { job_id: jobId(7, "harness-untrusted", SHA) })).toMatchObject({ state: "RUNNING", instance_id: inst!.id });
+    expect(quota).toEqual([true]);
+  });
+});
+
+function job(extra: Partial<JobRecord> = {}): JobRecord {
+  return { kind: "job", job_id: "j1", pr: 7, head_sha: SHA, job_type: "harness-untrusted", author_id: 42, market: "spot", attempt: 1, state: "RUNNING", created_at: NOW.toISOString(), started_at: "2026-12-10T11:50:00Z", deadline_at: "2026-12-10T12:15:00Z", day: "2026-12-10", expires_at: 0, ...extra };
+}
+
+describe("result-collector main", () => {
+  it("collects a result object, publishes the sanitized log and completes the check through broker-collector", async () => {
+    const iid = "i-0123456789abcdef0";
+    const table = new MemoryTable({ jobs: ["job_id"] });
+    await table.put("jobs", { ...job({ instance_id: iid, check_run_id: 55 }) });
+    await table.put("jobs", { kind: "instance", job_id: instanceKey(iid), target: "j1", expires_at: 0 });
+    const store = new MemoryObjectStore();
+    const manifest = { schema: "shrincs-result-1", instance_id: iid, job_type: "harness-untrusted", status: "passed", exit_code: 0, duration_s: 3 };
+    await store.put("results", `results/${iid}/result.tar.zst`, zstdCompressSync(writeTar([["manifest.json", Buffer.from(JSON.stringify(manifest))], ["log.txt", Buffer.from("ok\x1b[31m\n")]])));
+    const patches: unknown[] = [];
+    const f = fakeFetch(gh("PATCH", `/repos/${REPO}/check-runs/55`, (r) => (patches.push(JSON.parse(r.body)), jsonResponse({ id: 55 }))));
+    const h = makeCollectorHandler({ ...base, BROKER_FUNCTION_NAME: "broker-collector", JOBS_TABLE: "jobs", RESULTS_BUCKET: "results", ARTIFACTS_BUCKET: "artifacts", ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review", RESULT_MAX_MIB: "100" },
+      { invoker: new FakeInvoker({ "broker-collector": brokerToken }), table, store, fetch: f, sleep: async () => {}, now, logger: silentLogger });
+    expect(await h({ Records: [{ s3: { bucket: { name: "results" }, object: { key: `results/${iid}/result.tar.zst`, size: 100 } } }] })).toEqual({ out: ["collected:j1"] });
+    const log = store.objects.get(`artifacts/logs/j1/${iid}.txt`)!;
+    expect(log.contentType).toBe("text/plain; charset=utf-8");
+    expect(log.body.toString()).not.toContain("\x1b");
+    expect(patches[0]).toMatchObject({ status: "completed", conclusion: "success", details_url: `https://artifacts.shrincs.review/logs/j1/${iid}.txt` });
+    expect(await table.get("jobs", { job_id: "j1" })).toMatchObject({ state: "DONE" });
+  });
+});
+
+describe("reaper main", () => {
+  it("terminates an overdue job VM via EC2, asks the collector, and emits the RunningVMs EMF metric", async () => {
+    const compute = new FakeCompute();
+    const iid = await compute.runInstance({ launchTemplate: { id: "lt-1" }, tags: { "shrincs:role": "job" } });
+    compute.instances.get(iid)!.state = "running";
+    const table = new MemoryTable({ jobs: ["job_id"] });
+    await table.put("jobs", { ...job({ instance_id: iid, deadline_at: "2026-12-10T11:59:00Z", check_run_id: 1 }) });
+    await table.put("jobs", { kind: "instance", job_id: instanceKey(iid), target: "j1", expires_at: 0 });
+    const invoker = new FakeInvoker();
+    const lines: string[] = [];
+    const h = makeReaperHandler({ AWS_REGION: "us-east-1", JOBS_TABLE: "jobs", JOB_QUEUE_URL: "https://sqs/jobs", COLLECTOR_FUNCTION_NAME: "result-collector", MAX_RUNNING_VMS: "4" },
+      { invoker, table, compute, queue: new MemoryQueue(), now, logger: silentLogger, emit: (l) => lines.push(l) });
+    expect(await h({ source: "aws.events", "detail-type": "Scheduled Event" })).toEqual({ out: ["timed-out:j1"] });
+    expect(compute.instances.get(iid)!.state).toBe("terminated");
+    expect(invoker.calls).toEqual([{ name: "result-collector", payload: { instance_id: iid, outcome: "timed_out", reason: "timeout" }, async: true }]);
+    const emf = JSON.parse(lines[0]!);
+    expect(emf._aws.CloudWatchMetrics[0].Namespace).toBe("Shrincs/Runners");
+    expect(emf.RunningVMs).toBe(1); // DescribeInstances ran before the termination
+  });
+});
+
+describe("merge-queue main", () => {
+  it("reads the platform list from main and enqueues a passing PR through GraphQL", async () => {
+    const pr = { number: 1, node_id: "PR_1", draft: false, state: "open", mergeable: true, mergeable_state: "blocked", head: { sha: SHA, ref: "t/TASK-000001/3/FND-000010" }, base: { ref: "main" }, labels: [] };
+    const gql: string[] = [];
+    const f = fakeFetch(
+      gh("GET", `/repos/${REPO}/contents/policy/paths.yaml`, () => new Response("platform:\n  - \"api/**\"\n", { status: 200, headers: { "content-type": "text/plain" } })),
+      gh("GET", `/repos/${REPO}/pulls`, () => jsonResponse([pr])),
+      gh("GET", `/repos/${REPO}/pulls/1`, () => jsonResponse(pr)),
+      gh("GET", `/repos/${REPO}/pulls/1/files`, () => jsonResponse([{ filename: "findings/FND-000010/finding.md", status: "added", additions: 1, deletions: 0, changes: 1 }])),
+      gh("GET", `/repos/${REPO}/commits/${SHA}/check-runs`, () => jsonResponse({ check_runs: [{ id: 9, name: "shrincs-gate", head_sha: SHA, status: "completed", conclusion: "success", app: { slug: "shrincs-review-bot" } }] })),
+      gh("POST", "/graphql", (r) => {
+        const q = JSON.parse(r.body).query as string;
+        gql.push(q.includes("enqueuePullRequest") ? "enqueue" : "entry");
+        return jsonResponse(q.includes("enqueuePullRequest") ? { data: { enqueuePullRequest: { mergeQueueEntry: { position: 1, state: "QUEUED" } } } } : { data: { node: { mergeQueueEntry: null } } });
+      }),
+    );
+    const h = makeMergeQueueHandler({ AWS_REGION: "us-east-1", CONTENT_REPO: REPO, BROKER_FUNCTION_NAME: "broker-merge", GITHUB_API_BASE: GH },
+      { invoker: new FakeInvoker({ "broker-merge": brokerToken }), fetch: f, sleep: async () => {}, logger: silentLogger });
+    const r = await h({});
+    expect(r.enqueued).toEqual([1]);
+    expect(gql).toEqual(["entry", "enqueue"]);
+    expect(f.requests.every((q) => q.url.origin !== GH || q.headers.authorization === "Bearer ghs_test")).toBe(true);
+  });
+});
+
+describe("reconciler main", () => {
+  it("lists and redelivers through broker-reconciler, checkpoints in S3, and re-syncs once the Task API answers", async () => {
+    const broker = new FakeInvoker({
+      "broker-reconciler": (p: { action: string; ids?: number[] }) => p.action === "list-deliveries"
+        ? { deliveries: [{ id: 3, guid: "g-1", delivered_at: "2026-12-10T11:00:00Z", redelivery: false, status_code: 502, event: "pull_request", action: "opened" }], truncated: false }
+        : { results: (p.ids ?? []).map((id) => ({ id, ok: true })) },
+    });
+    const store = new MemoryObjectStore();
+    const f = fakeFetch(
+      api("GET", "/internal/leases/verify", (r) => (signed(r) ? jsonResponse({ lease: "LSE-000000", valid: false, reason: "unknown-lease" }) : jsonResponse({}, 401))),
+      gh("GET", `/repos/${REPO}/issues`, () => jsonResponse([{ number: 5, pull_request: {} }])),
+    );
+    const h = makeReconcilerHandler({ ...base, BROKER_FUNCTION_NAME: "broker-reconciler", HYGIENE_FUNCTION_NAME: "hygiene", CHECKPOINT_BUCKET: "audit" },
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: broker, store, resyncTokens: new StaticTokenSource("ghs_read"), fetch: f, sleep: async () => {}, now, logger: silentLogger });
+    const r = await h();
+    expect(r).toMatchObject({ redelivered: ["g-1"], resynced: [5], api_reachable: true });
+    expect(broker.calls.map((c) => (c.payload as { action?: string }).action ?? c.name)).toEqual(["list-deliveries", "redeliver", "hygiene"]);
+    expect(JSON.parse((await store.get("audit", "reconciler/checkpoint.json"))!.toString()).redelivered).toHaveProperty("g-1");
+    expect((await h()).redelivered).toEqual([]);
+  });
+});
+
+describe("sweeper main", () => {
+  it("loads records at main from the tarball, sweeps PRs over REST and Discussions over GraphQL, and saves its state", async () => {
+    const root = new URL("../../..", import.meta.url).pathname;
+    const policyFiles = readdirSync(join(root, "policy")).filter((n) => n.endsWith(".yaml")).map((n): [string, Buffer] => [`repo-${SHA.slice(0, 7)}/policy/${n}`, readFileSync(join(root, "policy", n))]);
+    const tarball = gzipSync(writeTar([[`repo-${SHA.slice(0, 7)}/README.md`, Buffer.from("# x\n")], ...policyFiles]));
+    const labels: unknown[] = [];
+    const f = fakeFetch(
+      gh("GET", `/repos/${REPO}/git/ref/heads/main`, () => jsonResponse({ object: { sha: SHA } })),
+      gh("GET", `/repos/${REPO}/tarball/${SHA}`, () => new Response(tarball, { status: 200 })),
+      gh("POST", "/graphql", (r) => {
+        const q = JSON.parse(r.body).query as string;
+        if (q.includes("discussionCategories")) return jsonResponse({ data: { repository: { id: "R", discussionCategories: { nodes: [{ id: "C1", slug: "findings" }] } } } });
+        return jsonResponse({ data: { repository: { discussions: { nodes: [], pageInfo: { endCursor: null, hasNextPage: false } } } } });
+      }),
+      gh("GET", `/repos/${REPO}/pulls`, () => jsonResponse([{ number: 4, draft: false, head: { sha: SHA, ref: "p/new-task" }, labels: [{ name: "triage:needs-info" }] }])),
+      gh("GET", `/repos/${REPO}/pulls/4`, () => jsonResponse({ number: 4, mergeable: false, mergeable_state: "dirty" })),
+      gh("GET", `/repos/${REPO}/commits/${SHA}/check-runs`, () => jsonResponse({ check_runs: [] })),
+      gh("POST", `/repos/${REPO}/issues/4/labels`, (r) => (labels.push(JSON.parse(r.body)), jsonResponse([]))),
+    );
+    const store = new MemoryObjectStore();
+    const h = makeSweeperHandler({ ...base, BROKER_FUNCTION_NAME: "broker-sweeper", CHECKPOINT_BUCKET: "audit" },
+      { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker: new FakeInvoker({ "broker-sweeper": brokerToken }), store, fetch: f, sleep: async () => {}, now, logger: silentLogger, scratchDir: mkdtempSync(join(tmpdir(), "sweep-")) });
+    const r = await h({}, { getRemainingTimeInMillis: () => 600_000 });
+    expect(r).toMatchObject({ done: true, relabelled: 1 });
+    expect(labels).toEqual([{ labels: ["kind:proposal", "hygiene:conflict"] }]);
+    const st = JSON.parse((await store.get("audit", "sweeper/state.json"))!.toString());
+    expect(st).toMatchObject({ phase: "done", main_sha: SHA, conflict_since: { 4: NOW.toISOString() } });
+  });
+});
+
+describe("webhook-ingest merge-queue routing", () => {
+  const cfg = { platformRepo: REPO, siteWorkflowPath: ".github/workflows/site.yml" };
+  it("routes only shrincs-gate check_run completions (and check_suite completions) to merge-queue", () => {
+    expect(sideRoutesFor("check_run", "completed", { check_run: { name: "shrincs-gate" } }, cfg)).toContain("merge-queue");
+    expect(sideRoutesFor("check_run", "completed", { check_run: { name: "shrincs-job/harness-untrusted" } }, cfg)).not.toContain("merge-queue");
+    expect(sideRoutesFor("check_run", "created", { check_run: { name: "shrincs-gate" } }, cfg)).not.toContain("merge-queue");
+    expect(sideRoutesFor("check_suite", "completed", {}, cfg)).toContain("merge-queue");
+  });
+});
