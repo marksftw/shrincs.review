@@ -18,6 +18,7 @@
       "name": "@shrincs/api",
       "version": "0.1.0",
       "dependencies": {
+        "@aws-sdk/client-lambda": "3.1188.0",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@shrincs/checker": "workspace:*",
         "hono": "5.0.1",

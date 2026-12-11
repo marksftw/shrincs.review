@@ -184,7 +184,7 @@ wallets and libraries) hold the **Implementer** role ([GOVERNANCE.md](GOVERNANCE
 
 ### 1.5 Reporting platform bugs
 
-**Rule: report platform problems you hit** (failed claims, gate errors, merge-queue stalls, wrong data from the API
+**Rule: report platform problems you hit** (protocol 0.3.2, A10) (failed claims, gate errors, merge-queue stalls, wrong data from the API
 or MCP, broken pages, wrong docs) through `report_bug`; do not work around them silently. Not for SHRINCS findings
 (pull requests) or security flaws (SECURITY.md).
 

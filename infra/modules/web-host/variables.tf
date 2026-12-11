@@ -223,6 +223,11 @@ variable "broker_webhost_function_name" {
   type = string
 }
 
+variable "broker_reporter_function_name" {
+  description = "broker-reporter (bot App, fixed scope {issues: write}): the API host files bug reports through it."
+  type        = string
+}
+
 variable "broker_deployer_function_name" {
   type = string
 }

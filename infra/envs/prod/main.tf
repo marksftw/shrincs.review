@@ -93,8 +93,8 @@ module "egress_proxy" {
   vpc_resolver_cidr        = module.network.main_vpc_resolver_cidr
   api_client_cidr          = module.network.api_subnet_cidr
   orchestrator_client_cidr = var.enable_orchestrator ? module.network.orchestrator_subnet_cidr : null
-  # broker-webhost is invoked through the Lambda API endpoint while it exists (ADR 5002).
-  api_extra_domains = var.enable_prelaunch_brokers ? ["lambda.${var.region}.amazonaws.com"] : []
+  # broker-reporter (always) and broker-webhost (pre-launch) are invoked through the Lambda API endpoint (ADR 5002).
+  api_extra_domains = ["lambda.${var.region}.amazonaws.com"]
   ami_id            = local.ubuntu_ami
   apt_packages      = var.proxy_apt_packages
   boot_dependencies = [module.network.public_default_route_id]
@@ -128,6 +128,7 @@ module "web_host" {
   artifacts_hostname            = var.artifacts_hostname
   enable_prelaunch_brokers      = var.enable_prelaunch_brokers
   broker_webhost_function_name  = local.brokers["webhost"]
+  broker_reporter_function_name = local.brokers["reporter"]
   broker_deployer_function_name = var.enable_prelaunch_brokers ? local.brokers["deployer"] : "none" # public repo: anonymous reads
   lambda_dist_dir               = var.lambda_dist_dir
   attestation_signer_workflow   = "${var.platform_repo}/${var.site_attestation_workflow}"
@@ -161,6 +162,7 @@ module "github_app_broker" {
     collector    = one(module.runner_fleet[*].collector_role_arn)
     orchestrator = one(module.orchestrator[*].role_arn)
     webhost      = module.web_host.role_arn
+    reporter     = module.web_host.role_arn
     deployer     = module.web_host.deployer_role_arn
   }
 }

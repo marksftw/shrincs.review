@@ -65,7 +65,7 @@ describe("first-party exemption (ADR 0023)", () => {
     const named = new Set([...sec.matchAll(/shrincsnet\/[A-Za-z0-9_.-]+[A-Za-z0-9_-]/g)].map((m) => m[0]));
     expect([...named].sort()).toEqual(["shrincsnet/bitcoin-dev", ...SISTERS].sort());
     expect(sec).toContain("shrincsnet/rust-miniscript-dev, shrincsnet/bdk-dev and shrincsnet/mempool are NOT covered");
-    const a8 = flat(p.slice(p.indexOf("A8. "), p.indexOf("2.2  Forbidden")));
+    const a8 = flat(p.slice(p.indexOf("A8. "), p.indexOf("A10. ")));
     expect([...new Set([...a8.matchAll(/shrincsnet\/[A-Za-z0-9_.-]+[A-Za-z0-9_-]/g)].map((m) => m[0]))]).toEqual(["shrincsnet/bitcoin-dev"]);
     expect(a8).toContain("rust-miniscript-dev, bdk-dev and mempool stay read-only");
     expect(a8).toContain("Humans merge it");

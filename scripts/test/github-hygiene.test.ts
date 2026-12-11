@@ -39,8 +39,8 @@ describe("CODEOWNERS (REQ-701)", () => {
 });
 
 describe("issue and discussion forms (REQ-721, §7.3)", () => {
-  const labels = parse(readFileSync(join(ROOT, "policy", "labels.yaml"), "utf8")) as { namespaces: Record<string, { labels: string[] }> };
-  const known = new Set(Object.entries(labels.namespaces).flatMap(([ns, v]) => v.labels.map((l) => `${ns}:${l}`)));
+  const labels = parse(readFileSync(join(ROOT, "policy", "labels.yaml"), "utf8")) as { namespaces: Record<string, { labels: string[] }>; plain?: Record<string, unknown> };
+  const known = new Set([...Object.entries(labels.namespaces).flatMap(([ns, v]) => v.labels.map((l) => `${ns}:${l}`)), ...Object.keys(labels.plain ?? {})]);
   it("disables blank issues", () => {
     expect(parse(readFileSync(join(GH, "ISSUE_TEMPLATE", "config.yml"), "utf8")).blank_issues_enabled).toBe(false);
   });

@@ -25,6 +25,7 @@ locals {
   deployer_zip        = "${var.lambda_dist_dir}/site-deployer.zip"
   broker_webhost_arn  = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_webhost_function_name}" : null
   broker_deployer_arn = var.enable_prelaunch_brokers ? "${local.lambda_arn}:${var.broker_deployer_function_name}" : null
+  broker_reporter_arn = "${local.lambda_arn}:${var.broker_reporter_function_name}"
 
   # NO_PROXY must contain IMDS and the S3 gateway endpoint names (infra/host/install.sh checks it).
   # The global S3 names too: Litestream 0.3 (SDK Go v1) may address s3.amazonaws.com; with
@@ -48,21 +49,23 @@ locals {
   # Exactly the /etc/shrincs/api.env contract of infra/host/README.md: non-secret KEY=VALUE lines only.
   # The secret names themselves never appear as keys (install.sh refuses them); SECRET_ARNS carries ARNs.
   api_env_map = {
-    API_PORT           = tostring(var.api_port)
-    SITE_ORIGIN        = "https://${local.canonical}"
-    API_BASE           = "https://${local.canonical}/api/v1"
-    CONTENT_REPO       = var.content_repo
-    PLATFORM_REPO      = var.platform_repo
-    AWS_REGION         = var.region
-    HTTPS_PROXY        = var.proxy_url
-    NO_PROXY           = local.no_proxy
-    BACKUP_BUCKET      = aws_s3_bucket.backups.bucket
-    SITE_BUCKET        = aws_s3_bucket.site.bucket
-    SECRET_ARNS        = join(",", [for k in ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] : "${k}=${local.secret_arns[k]}"])
-    DB_PATH            = "/var/lib/shrincs/api.sqlite"
-    GITHUB_CLIENT_ID   = var.github_login_client_id
-    JOB_QUOTA_PER_DAY  = tostring(var.job_quota_per_day)
-    SNAPSHOT_LOCK_DAYS = tostring(var.snapshot_lock_days)
+    API_PORT          = tostring(var.api_port)
+    SITE_ORIGIN       = "https://${local.canonical}"
+    API_BASE          = "https://${local.canonical}/api/v1"
+    CONTENT_REPO      = var.content_repo
+    PLATFORM_REPO     = var.platform_repo
+    AWS_REGION        = var.region
+    HTTPS_PROXY       = var.proxy_url
+    NO_PROXY          = local.no_proxy
+    BACKUP_BUCKET     = aws_s3_bucket.backups.bucket
+    SITE_BUCKET       = aws_s3_bucket.site.bucket
+    SECRET_ARNS       = join(",", [for k in ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] : "${k}=${local.secret_arns[k]}"])
+    DB_PATH           = "/var/lib/shrincs/api.sqlite"
+    GITHUB_CLIENT_ID  = var.github_login_client_id
+    JOB_QUOTA_PER_DAY = tostring(var.job_quota_per_day)
+    # Bug reports file through broker-reporter (issues: write); ISSUE_FILER set to 0 turns it off.
+    BROKER_REPORTER_FUNCTION_NAME = var.broker_reporter_function_name
+    SNAPSHOT_LOCK_DAYS            = tostring(var.snapshot_lock_days)
     # Read by the AWS SDK for Go v1 (Litestream 0.3): use s3.us-east-1.amazonaws.com, not the global endpoint.
     AWS_S3_US_EAST_1_REGIONAL_ENDPOINT = "regional"
   }
@@ -851,6 +854,12 @@ data "aws_iam_policy_document" "api" {
       actions   = ["lambda:InvokeFunction"]
       resources = [local.broker_webhost_arn]
     }
+  }
+  # Bug reports (POST /api/v1/reports/bug, MCP report_bug): broker-reporter only, fixed scope {issues: write}.
+  statement {
+    sid       = "BrokerReporter"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [local.broker_reporter_arn]
   }
 }
 

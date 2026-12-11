@@ -1,4 +1,4 @@
-# Draft for protocol 0.3.2: filing platform bug reports (not signed; 0.3.1 unchanged)
+# Draft for protocol 0.3.2: filing platform bug reports (adopted as protocol 0.3.2, A10 and Part 13)
 
 Filing a bug report through `POST /api/v1/reports/bug` or the MCP `report_bug` tool makes the platform open a GitHub
 issue in `shrincsnet/shrincs.review`. A1 limits agents to the Task API routes listed in Part 13, and that list does not

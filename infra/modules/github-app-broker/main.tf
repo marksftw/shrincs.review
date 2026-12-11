@@ -18,14 +18,16 @@ locals {
   # Fixed scope per broker; the broker never trusts a scope requested in the caller's event.
   # `enabled` uses only plan-time-known values; caller ARNs may be unknown until apply.
   broker_defs = {
-    hygiene      = { enabled = true, app = "bot", caller = aws_iam_role.fn["hygiene"].arn, mode = "installation-token", permissions = { contents = "read", checks = "write", issues = "write", pull_requests = "write", discussions = "write" } }
-    merge        = { enabled = true, app = "bot", caller = aws_iam_role.fn["merge-queue"].arn, mode = "installation-token", permissions = { contents = "write", pull_requests = "write" } }
-    reconciler   = { enabled = true, app = "bot", caller = aws_iam_role.fn["reconciler"].arn, mode = "reconciler", permissions = {} }
-    sweeper      = { enabled = true, app = "bot", caller = aws_iam_role.fn["sweeper"].arn, mode = "installation-token", permissions = { pull_requests = "write", issues = "write", discussions = "write", checks = "read", contents = "read" } }
-    dispatcher   = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.dispatcher, mode = "installation-token", permissions = { contents = "read" } }
-    collector    = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.collector, mode = "installation-token", permissions = { checks = "write" } }
-    webhost      = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.webhost, mode = "installation-token", permissions = { contents = "read" } }
-    deployer     = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.deployer, mode = "installation-token", permissions = { contents = "read" } }
+    hygiene    = { enabled = true, app = "bot", caller = aws_iam_role.fn["hygiene"].arn, mode = "installation-token", permissions = { contents = "read", checks = "write", issues = "write", pull_requests = "write", discussions = "write" } }
+    merge      = { enabled = true, app = "bot", caller = aws_iam_role.fn["merge-queue"].arn, mode = "installation-token", permissions = { contents = "write", pull_requests = "write" } }
+    reconciler = { enabled = true, app = "bot", caller = aws_iam_role.fn["reconciler"].arn, mode = "reconciler", permissions = {} }
+    sweeper    = { enabled = true, app = "bot", caller = aws_iam_role.fn["sweeper"].arn, mode = "installation-token", permissions = { pull_requests = "write", issues = "write", discussions = "write", checks = "read", contents = "read" } }
+    dispatcher = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.dispatcher, mode = "installation-token", permissions = { contents = "read" } }
+    collector  = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.collector, mode = "installation-token", permissions = { checks = "write" } }
+    webhost    = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.webhost, mode = "installation-token", permissions = { contents = "read" } }
+    deployer   = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.deployer, mode = "installation-token", permissions = { contents = "read" } }
+    # API host bug reports (POST /api/v1/reports/bug, MCP report_bug): issues only, never pre-launch-gated.
+    reporter     = { enabled = true, app = "bot", caller = var.callers.reporter, mode = "installation-token", permissions = { issues = "write" } }
     orchestrator = { enabled = var.enable_orchestrator, app = "orchestrator", caller = var.callers.orchestrator, mode = "installation-token", permissions = { contents = "write", pull_requests = "write", issues = "write", discussions = "write" } }
     # broker-backup is disabled (owner decision): no caller exists.
   }

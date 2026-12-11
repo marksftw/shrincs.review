@@ -1,6 +1,6 @@
 output "broker_function_names" {
   description = "Deterministic broker name per possible caller (the function exists only when its caller is enabled)."
-  value = { for k in ["hygiene", "merge", "reconciler", "sweeper", "dispatcher", "collector", "webhost", "deployer", "orchestrator"] :
+  value = { for k in ["hygiene", "merge", "reconciler", "sweeper", "dispatcher", "collector", "webhost", "deployer", "reporter", "orchestrator"] :
     k => "${var.name_prefix}-broker-${k}"
   }
 }

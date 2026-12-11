@@ -32,7 +32,7 @@ export const BUG_FIELDS: Record<string, Field> = {
   agent_client: { type: "string", max: 100, description: "Agent client and version, e.g. 'claude-code 2.3'." },
   agent_model: { type: "string", max: 100, description: "Model ID, e.g. 'claude-opus-5-5'." },
   environment: { type: "string", max: 1000, description: "OS, browser, network notes; nothing secret." },
-  protocol_version_seen: { type: "string", max: 20, description: "Protocol version you were working under, e.g. '0.3.1'." },
+  protocol_version_seen: { type: "string", max: 20, description: "Protocol version you were working under, e.g. '0.3.2'." },
   frequency: { type: "string", max: 10, enum: BUG_FREQUENCIES, description: "always, sometimes, once or unknown." },
   workaround: { type: "string", max: 2000, description: "Any workaround you found (or 'none')." },
 };
@@ -205,10 +205,20 @@ export async function fileBug(ctx: Ctx, person: number, body: Record<string, unk
     run(ctx.db, "INSERT INTO bug_reports (id, reporter, day, component, severity, title, outcome, issue_url, at) VALUES (?,?,?,?,?,?,?,?,?)", id, person, d, component, clean.severity as string, title, outcome, issue, now);
     appendAudit(ctx.db, { at: now, actor: `u${person}`, op: `report.bug.${outcome}`, object: id, new_state: outcome, request_id: requestId, data: { component, severity: clean.severity, issue, redacted: removed.length } });
   });
-  if (!filer || !(await filer.hasIssuesWrite())) {
+  const manual = (reason: string, operator_step: string) => {
     record("manual", null);
-    return { report: id, filed: false, reason: "github-app-lacks-issues-write", operator_step: `grant the shrincs.review GitHub App 'issues: write' on ${ctx.config.contentRepo}`, title, body: md, redacted: removed, ...manualFiling(ctx, title, md, component) };
+    return { report: id, filed: false, reason, operator_step, title, body: md, redacted: removed, ...manualFiling(ctx, title, md, component) };
+  };
+  const lacks = () => manual("github-app-lacks-issues-write", `grant the shrincs.review GitHub App 'issues: write' on ${ctx.config.contentRepo}`);
+  if (!filer) return lacks();
+  try {
+    if (!(await filer.hasIssuesWrite())) return lacks();
+    return await fileThrough(filer);
+  } catch {
+    // Broker unreachable or refused, or GitHub said no: nothing was filed through this path, so the reporter files by hand.
+    return manual("issue-filer-unavailable", "the reporter broker or GitHub did not answer; file this report by hand");
   }
+  async function fileThrough(filer: IssueFiler): Promise<Record<string, unknown>> {
   const open = await filer.searchOpenBugs();
   const match = open.find((i) => i.labels.includes("bug") && i.labels.includes(`component:${component}`) && similar(i.title, title));
   if (match) {
@@ -227,4 +237,5 @@ export async function fileBug(ctx: Ctx, person: number, body: Record<string, unk
   const issue = await filer.create(title, md, ["bug", "reported-via-api", `component:${component}`]);
   record("filed", issue.url);
   return { report: id, filed: true, issue_url: issue.url, issue_number: issue.number, title, redacted: removed };
+  }
 }

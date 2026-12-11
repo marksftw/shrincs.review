@@ -1289,3 +1289,26 @@ matches `main-latest.sha256`; `refs/remotes/origin/main` = `b88e7c1`. `build/war
   status/route log, and rejected requests leave no row.
 - Dedupe is token-overlap ≥ 0.8 on titles within the same component label; it lists open bug issues one page only (in the adapter).
 - Protocol A1/Part 13 do not list the route; the draft is in `docs/drafts/`, and 0.3.1 is unchanged.
+
+## Session 18 (2026-12-11, report_bug files real issues; protocol 0.3.2)
+
+Next checkpoint tag: `ckpt-31`. Kickoff: session 18 ($8 / 30 min). Inputs: `main-latest.bundle` sha256 `b4ea1492…64e1`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `508031b`. Other `build/*` branches untouched.
+
+### Commits
+- `425ec72` Merge main `508031b` (clean).
+- `4714418` `broker-reporter` ({issues: write}, API host role only), `BrokerIssueFiler` on `ctx.issueFiler`
+  (`ISSUE_FILER=0` off; needs `BROKER_REPORTER_FUNCTION_NAME`), manual fallback on broker/GitHub failure, labels in
+  `policy/labels.yaml` (`labels-2`: `component` namespace, `plain:` for `bug`, `reported-via-api`), tests.
+- `71897b4` Protocol 0.3.2, unsigned, sha256 `775abb89…73f0` (A10, Part 13); 0.3.0/0.3.1 byte-identical.
+- Checkpoint `ckpt-30`.
+
+### Known gaps / judgement calls
+- `api.env` on the running API host does not pick up `BROKER_REPORTER_FUNCTION_NAME` from user data (ignored); operator
+  step 4 adds it by hand. Without it the API keeps the manual fallback.
+- The Lambda endpoint is now always in the API host's egress list: no change while `enable_prelaunch_brokers = true`,
+  a proxy rebuild once it is false.
+- New `plain:` section in labels policy: only the issue-form label test reads it; no label setter enforces it yet.
+- Duplicate search still reads one page (100 open `bug` issues).
+- AGENTS.md 1.5 names A10; section 7's "since 0.3.1, A2 …" wording left as is (still true).
+- The protocol bump was done by a forked sub-agent and checked here (hashes, old files, full check).

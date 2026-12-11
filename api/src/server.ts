@@ -1,4 +1,5 @@
 // Production entry point: `bun api/src/server.ts`. Configuration via environment (see api/README.md).
+import { BrokerIssueFiler, issueFilerEnabled, lambdaInvoker } from "./issuefiler.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseKeyring } from "@shrincs/checker";
@@ -47,6 +48,10 @@ const { app, sweep, ctx } = createApp({
   config,
   secrets: { internalHmacKey: need("INTERNAL_HMAC_KEY"), addressHashKey: need("ADDRESS_HASH_KEY"), botRequestKey: need("BOT_REQUEST_KEY") },
 });
+
+// Bug reports file through broker-reporter ({issues: write}) unless ISSUE_FILER=0 (ADR 0029 amendment).
+const reporterBroker = issueFilerEnabled(process.env);
+if (reporterBroker) ctx.issueFiler = new BrokerIssueFiler(await lambdaInvoker(), reporterBroker, config.contentRepo);
 
 const sweepTimer = setInterval(() => sweep(), 30_000);
 let contentTimer: ReturnType<typeof setInterval> | null = null;

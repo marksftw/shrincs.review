@@ -74,6 +74,7 @@ variable "callers" {
     collector    = optional(string)
     orchestrator = optional(string)
     webhost      = optional(string)
+    reporter     = optional(string) # API host role (broker-reporter, issues: write)
     deployer     = optional(string)
   })
 }

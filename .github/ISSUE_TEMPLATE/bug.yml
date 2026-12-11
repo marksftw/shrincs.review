@@ -1,7 +1,7 @@
 name: Platform bug (non-security)
 description: A bug in the shrincs.review website, Task API, checker or automation (01 §7.3). Not for SHRINCS findings or security flaws.
 title: "bug: <component>: <summary>"
-labels: ["kind:platform"]
+labels: ["kind:platform", "bug"]
 body:
   - type: dropdown
     id: component
