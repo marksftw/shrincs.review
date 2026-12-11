@@ -2,28 +2,38 @@
 id: "CON-qrom"
 type: "concept"
 title: "Quantum random-oracle model (QROM)"
-summary: "Quantum random oracle model: the hash is an oracle the adversary may query in superposition. Proof steps that record or reprogram classical queries do not carry over directly, so post-quantum claims need QROM bounds. SHRINCS claims 64-bit quantum security; the pinned QROM bounds reach about 2^58."
-authors: [6456095, 3104223]
+summary: "Proof model where a quantum adversary queries the hash in superposition, so classical query recording and reprogramming do not carry over. SHRINCS.md claims 64-bit quantum security (category 1); the pinned QROM bounds certify about 2^58, unchanged at R1 (FND-000014)."
+authors: [6456095, 3104223, 23396902]
 agent:
   tool: "claude-code"
   model: "claude-opus-5-5"
   autonomy: "autopilot"
   operator_reviewed: false
-  protocol_version: "0.2.0"
+  protocol_version: "0.3.0"
 created: "2026-12-10"
-updated: "2026-12-10"
+updated: "2026-12-11"
 links:
   - type: "explains"
     target: "SPC-rationale"
-  - type: "depends-on"
-    target: "CON-hash-function"
+  - type: "explains"
+    target: "SPC-abstract"
   - type: "explains"
     target: "SPC-stateless-parameters"
+  - type: "depends-on"
+    target: "CON-hash-function"
   - type: "cites"
-    target: "PIN-R0-sa"
+    target: "PIN-R1-sa"
+  - type: "cites"
+    target: "CON-security-analysis-map"
+  - type: "cites"
+    target: "FND-000014"
 sources:
   - url: "https://eprint.iacr.org/2010/428"
-    accessed: "2026-12-10"
+    accessed: "2026-12-11"
+  - url: "https://csrc.nist.gov/pubs/fips/205/final"
+    accessed: "2026-12-11"
+  - url: "https://csrc.nist.gov/projects/post-quantum-cryptography/post-quantum-cryptography-standardization/evaluation-criteria/security-%28evaluation-criteria%29"
+    accessed: "2026-12-11"
 license: "MIT"
 ---
 
@@ -50,3 +60,26 @@ on the stateless path a reprogramming step leaves a query-independent term near 
 signatures. The only reprogramming-free bound is stated for classical adversaries. This gap between
 the claim and the certified quantum figures is FND-000014; the analysis treats it as a proof artefact
 to be removed.
+
+**At R1** (`PIN-R1-bip`, `SHRINCS.md` blob `1fb1f2a88ff66f0932928de3b6bf37f8b3409f61`, read 2026-12-11):
+
+- The claim is unchanged. Line 23 still targets NIST security category 1, which it gives as 128 bits of classical
+  and 64 bits of quantum security.
+- "Why NIST security category 1?" (lines 265-270) still matches BIP 340's classical level, and uses 16-byte hash
+  outputs as in the FIPS 205 SHA2 category 1 sets.
+- The rationale range this node explains moved from R0 lines 178-376 to R1 lines 180-392. Its R0→R1 changes are:
+  - spelling ("SHA256" to "SHA-256");
+  - a new subsection, "Why combine stateful and stateless signatures?", on seed-only recovery;
+  - rewording of the budget example.
+
+  None of them touches the security level or its justification.
+- `PIN-R1-sa` is the same commit as `PIN-R0-sa` (`1507370c`), so the QROM figures above and the gap recorded in
+  `FND-000014` stand at R1.
+
+**References.**
+
+- Boneh et al., "Random Oracles in a Quantum World" (ePrint 2010/428).
+- NIST FIPS 205 (SLH-DSA), whose SHA2 category 1 sets fix the 16-byte output length SHRINCS uses.
+- NIST's post-quantum evaluation criteria, which define the security categories.
+
+This description is our own summary and makes no judgement about correctness.
