@@ -135,8 +135,18 @@ export interface SynthSpec {
 }
 
 export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
-  const existing = get<{ id: string; slots: number; badge_slots: number; base_state: string }>(ctx.db, "SELECT id, slots, badge_slots, base_state FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
+  const existing = get<{ id: string; slots: number; badge_slots: number; base_state: string; subject_authors: string }>(ctx.db, "SELECT id, slots, badge_slots, base_state, subject_authors FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
   if (existing) {
+    // A subject can gain authors after its task was made: a graph-curation PR adds its curator to the node's authors.
+    // Keep the stored list current so the own-work check (eligibleFor, protocol 7.1) sees them. Never drop an author:
+    // whoever was an author once stays excluded from reviewing it.
+    const stored = parseJson<number[]>(existing.subject_authors, []);
+    const added = spec.authors.filter((a) => !stored.includes(a));
+    if (added.length > 0) {
+      const authors = [...stored, ...added];
+      run(ctx.db, "UPDATE tasks SET subject_authors = ? WHERE id = ?", JSON.stringify(authors), existing.id);
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.authors", object: existing.id, request_id: requestId, reason: "subject authors changed", data: { added, subject_authors: authors } });
+    }
     // Policy changes (ADR 0032) reach open tasks: more slots (never fewer) and badge reservations dropped.
     if (existing.base_state === "open" && (existing.slots < spec.slots || existing.badge_slots > spec.badgeSlots)) {
       run(ctx.db, "UPDATE tasks SET slots = ?, badge_slots = ? WHERE id = ?", Math.max(existing.slots, spec.slots), Math.min(existing.badge_slots, spec.badgeSlots), existing.id);
