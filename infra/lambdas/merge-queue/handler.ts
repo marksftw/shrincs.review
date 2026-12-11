@@ -11,7 +11,7 @@ export const HOLD_LABELS = new Set(["hygiene:lease-unverified", "hygiene:conflic
 
 export type Skip =
   | "draft" | "base" | "held" | "gate-missing" | "gate-pending" | "gate-failed" | "queued" | "mergeable-unknown" | "not-mergeable"
-  | "head-moved" | "platform" | "closed";
+  | "head-moved" | "platform" | "files-incomplete" | "closed";
 
 export interface MergeQueueResult {
   enqueued: number[];
@@ -101,7 +101,11 @@ export class MergeQueue {
     if (detail.mergeable === null) return skip("mergeable-unknown");
     if (!detail.mergeable || detail.mergeable_state === "dirty") return skip("not-mergeable");
     const files = await this.call(() => gh.listPullFiles(p.number));
-    if (touchesPlatform(files.map((f) => f.filename), this.d.isPlatformPath)) return skip("platform");
+    // A partial listing (GitHub stops at 3000 files) could hide a platform path: leave the PR to a human.
+    if (detail.changed_files === undefined || files.length < detail.changed_files) return skip("files-incomplete");
+    // A rename's old path counts too: moving a file out of a platform path changes that path.
+    const paths = files.flatMap((f) => (f.previous_filename ? [f.filename, f.previous_filename] : [f.filename]));
+    if (touchesPlatform(paths, this.d.isPlatformPath)) return skip("platform");
     await this.call(() => gh.enqueuePullRequest({ pullRequestId: p.node_id, expectedHeadOid: sha }));
     res.enqueued.push(p.number);
   }

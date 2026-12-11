@@ -70,6 +70,8 @@ export class TrustedConfigLoader {
 
 export class HeadTrees {
   private readonly roots = new Map<string, Promise<string>>();
+  /** Per head SHA: paths the tarball held as symlinks, hard links or other non-regular entries (never extracted). */
+  private readonly specials = new Map<string, Set<string>>();
   constructor(
     private readonly gh: GitHubClient,
     private readonly scratch = tmpdir(),
@@ -83,7 +85,8 @@ export class HeadTrees {
         const dir = join(this.scratch, `tree-${sha}-${randomUUID()}`);
         mkdirSync(dir, { recursive: true });
         const a = await this.gh.downloadArchive(sha);
-        await extractTarGz(a.body, dir, this.limits);
+        const r = await extractTarGz(a.body, dir, this.limits);
+        this.specials.set(sha, new Set(r.special));
         return dir;
       })();
       this.roots.set(sha, p);
@@ -99,9 +102,16 @@ export class HeadTrees {
     return st.isFile() ? { abs, size: st.size } : undefined;
   }
 
+  /** Whether the head tree holds a symlink or other non-regular entry at `path`. */
+  async isSpecial(sha: string, path: string): Promise<boolean> {
+    await this.root(sha);
+    return this.specials.get(sha)?.has(path) ?? false;
+  }
+
   cleanup(): void {
     for (const p of this.roots.values()) void p.then((d) => rmSync(d, { recursive: true, force: true })).catch(() => {});
     this.roots.clear();
+    this.specials.clear();
   }
 }
 
@@ -144,7 +154,7 @@ export function makeGithubPort(gh: GitHubClient, trees: HeadTrees, trusted: Trus
   return {
     async getPr(n): Promise<PrDetails> {
       const p = await pull(n);
-      return { number: p.number, head_sha: p.head.sha, head_ref: p.head.ref, title: p.title, body: p.body, author_id: p.user?.id ?? 0, author_login: p.user?.login ?? "", state: p.state };
+      return { number: p.number, head_sha: p.head.sha, head_ref: p.head.ref, title: p.title, body: p.body, author_id: p.user?.id ?? 0, author_login: p.user?.login ?? "", state: p.state, changed_files: p.changed_files };
     },
     async listCommits(n): Promise<CommitInput[]> {
       return (await gh.listPrCommits(n)).map((c) => ({ sha: c.sha, message: c.commit.message }));
@@ -156,12 +166,13 @@ export function makeGithubPort(gh: GitHubClient, trees: HeadTrees, trusted: Trus
       for (const f of files) {
         const status = STATUS[f.status] ?? "modified";
         const entry: PrFile = { path: f.filename, status };
+        if (status === "renamed" && f.previous_filename) entry.previous = f.previous_filename;
         if (status !== "removed") {
           const local = await trees.file(p.head.sha, f.filename);
           if (local) {
             entry.bytes = local.size;
             entry.binary = isBinary(local.abs);
-          }
+          } else entry.tree = (await trees.isSpecial(p.head.sha, f.filename)) ? "special" : "missing";
         }
         out.push(entry);
       }

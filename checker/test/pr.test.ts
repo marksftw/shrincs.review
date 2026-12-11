@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, statSync } from "node:fs";
 import { matchGlob } from "../src/glob.ts";
-import { ORG_ONLY_TICK, checkCommits, checkFileSizes, checkOrgOnlyTick, checkPaths, checkPr, checkPrNaming, classifyPaths, isPlatformPath, parseBranch, parseTrailers } from "../src/pr.ts";
+import { ORG_ONLY_TICK, checkCommits, checkFileSizes, checkOrgOnlyTick, checkPaths, checkPr, checkPrNaming, checkTreeEntries, classifyPaths, isPlatformPath, parseBranch, parseTrailers, withRenameSources } from "../src/pr.ts";
 import { policy } from "./fixtures.ts";
 
 const msg = (task = "TASK-000001", extra = "") =>
@@ -80,6 +80,40 @@ describe("path rules (REQ-563) and platform paths (REQ-701/753)", () => {
     expect(isPlatformPath("graph/concepts/CON-a.md", policy)).toBe(false);
     const c = classifyPaths([{ path: "tasks/TASK-000001.md" }, { path: "baseline/R0/PIN-R0-bip.md" }, { path: "graph/x.md" }], policy);
     expect(c).toEqual({ platform: ["baseline/R0/PIN-R0-bip.md"], approvalGated: ["tasks/TASK-000001.md", "baseline/R0/PIN-R0-bip.md"], content: ["graph/x.md"] });
+  });
+});
+
+describe("renames, tree entries and cut-short file lists", () => {
+  const base = { branch: "t/TASK-000001/12/FND-000003", title: "FND-000003 sec: a claim", commits: [{ message: msg() }], taskKind: "area-review" as const };
+
+  it("adds a removal for each rename's old path", () => {
+    expect(withRenameSources([{ path: "a/new.md", status: "renamed", previous: "b/old.md" }, { path: "c.md" }])).toEqual([
+      { path: "a/new.md", status: "renamed", previous: "b/old.md" },
+      { path: "b/old.md", status: "removed" },
+      { path: "c.md" },
+    ]);
+  });
+
+  it("treats a rename out of a platform path as touching that path", () => {
+    const r = checkPr({ ...base, files: [{ path: "findings/FND-000003/evidence/x.md", status: "renamed", previous: "checker/src/cli.ts", bytes: 10 }] }, policy);
+    expect(r.platform).toBe(true);
+    expect(rules(r.issues)).toEqual(["paths.not-allowed"]);
+  });
+
+  it("refuses renaming a record file away", () => {
+    const r = checkPr({ ...base, files: [{ path: "findings/FND-000003/evidence/x.md", status: "renamed", previous: "findings/FND-000003/finding.md", bytes: 10 }] }, policy);
+    expect(r.platform).toBe(false);
+    expect(rules(r.issues)).toEqual(["paths.deletion"]);
+  });
+
+  it("refuses symlinks and paths the head tree cannot show as a regular file", () => {
+    expect(rules(checkTreeEntries([{ path: "a.md", tree: "special" }, { path: "b", tree: "missing" }, { path: "c.md", tree: "missing", status: "removed" }, { path: "d.md" }]))).toEqual(["paths.special", "paths.unreadable"]);
+  });
+
+  it("fails and gates a PR whose file list was cut short", () => {
+    const r = checkPr({ ...base, files: [{ path: "findings/FND-000003/finding.md", bytes: 10 }], filesIncomplete: true }, policy);
+    expect(rules(r.issues)).toEqual(["paths.incomplete"]);
+    expect(r.platform).toBe(true);
   });
 });
 

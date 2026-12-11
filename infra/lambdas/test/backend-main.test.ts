@@ -170,7 +170,7 @@ describe("reaper main", () => {
 
 describe("merge-queue main", () => {
   it("reads the platform list from main and enqueues a passing PR through GraphQL", async () => {
-    const pr = { number: 1, node_id: "PR_1", draft: false, state: "open", mergeable: true, mergeable_state: "blocked", head: { sha: SHA, ref: "t/TASK-000001/3/FND-000010" }, base: { ref: "main" }, labels: [] };
+    const pr = { number: 1, node_id: "PR_1", draft: false, state: "open", mergeable: true, mergeable_state: "blocked", changed_files: 1, head: { sha: SHA, ref: "t/TASK-000001/3/FND-000010" }, base: { ref: "main" }, labels: [] };
     const gql: string[] = [];
     const f = fakeFetch(
       gh("GET", `/repos/${REPO}/contents/policy/paths.yaml`, () => new Response("platform:\n  - \"api/**\"\n", { status: 200, headers: { "content-type": "application/vnd.github.raw+json; charset=utf-8" } })),

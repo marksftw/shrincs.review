@@ -1,6 +1,6 @@
 // Minimal streaming tar.gz extractor for GitHub tarballs (no `tar` binary needed in the Lambda image).
 // Safety (03 §2.3 B "tar-bomb isolation" applies to job VMs; this is the Lambda-side equivalent for content checks):
-// - only regular files are written; symlinks, hard links, devices and FIFOs are skipped;
+// - only regular files are written; symlinks, hard links, devices and FIFOs are skipped and listed in `special`;
 // - the first path component (`<owner>-<repo>-<sha>/`) is stripped; absolute paths and `..` segments are refused;
 // - limits on compressed bytes, decompressed bytes, entry count and per-file size (larger files are skipped and listed).
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -30,6 +30,8 @@ export interface TarResult {
   files: number;
   bytes: number;
   skipped: string[];
+  /** Paths of entries that are not regular files, directories or metadata (symlinks, hard links, devices, FIFOs). */
+  special: string[];
 }
 
 function octal(b: Buffer, start: number, len: number): number {
@@ -85,7 +87,7 @@ export async function extractTarGz(src: ReadableStream<Uint8Array> | AsyncIterab
   input.on("error", (e) => gunzip.destroy(e));
 
   const root = normalize(dest);
-  const res: TarResult = { files: 0, bytes: 0, skipped: [] };
+  const res: TarResult = { files: 0, bytes: 0, skipped: [], special: [] };
   let total = 0;
   let entries = 0;
   let buf: Buffer = Buffer.alloc(0);
@@ -140,6 +142,10 @@ export async function extractTarGz(src: ReadableStream<Uint8Array> | AsyncIterab
         if (!meta) nextPath = undefined;
         const regular = type === "0" || type === "\0" || type === "7";
         const path = regular ? safeRelative(rawName) : undefined;
+        if (!meta && !regular && type !== "5") {
+          const rel = safeRelative(rawName);
+          if (rel !== undefined) res.special.push(rel);
+        }
         const collect = meta ? type !== "g" && size <= 1024 * 1024 : regular && path !== undefined && size <= limits.maxFileBytes;
         state = { kind: "data", remaining: size, pad: (512 - (size % 512)) % 512, type, path, chunks: collect ? [] : null, size };
         continue;

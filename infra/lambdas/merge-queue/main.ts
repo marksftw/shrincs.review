@@ -32,7 +32,7 @@ export function configFromEnv(env: Record<string, string | undefined>): MergeQue
   };
 }
 
-type RawPull = PullSummary & Partial<Pick<PullDetail, "state" | "mergeable" | "mergeable_state">>;
+type RawPull = PullSummary & Partial<Pick<PullDetail, "state" | "mergeable" | "mergeable_state" | "changed_files">>;
 
 const summary = (p: RawPull): PullSummary => ({
   number: p.number, node_id: p.node_id, draft: p.draft === true, head: { sha: p.head.sha, ref: p.head.ref }, base: { ref: p.base.ref },
@@ -45,9 +45,9 @@ export function githubPort(gh: GitHubClient, repo: string): MergeQueueGithubPort
     listPulls: async (q) => (await gh.request<RawPull[]>("GET", `/repos/${repo}/pulls`, { query: { state: q.state, base: q.base, per_page: q.per_page, page: q.page, sort: "created", direction: "asc" } })).data.map(summary),
     getPull: async (n) => {
       const p = (await gh.getPr(n)) as unknown as RawPull;
-      return { ...summary(p), state: p.state ?? "open", mergeable: p.mergeable ?? null, mergeable_state: p.mergeable_state ?? "unknown" };
+      return { ...summary(p), state: p.state ?? "open", mergeable: p.mergeable ?? null, mergeable_state: p.mergeable_state ?? "unknown", changed_files: p.changed_files };
     },
-    listPullFiles: async (n) => (await gh.listPrFiles(n)).map((f) => ({ filename: f.filename })),
+    listPullFiles: async (n) => (await gh.listPrFiles(n)).map((f) => ({ filename: f.filename, previous_filename: f.previous_filename })),
     listCheckRunsForRef: async (ref, q) => (await gh.request<{ check_runs: CheckRun[] }>("GET", `/repos/${repo}/commits/${ref}/check-runs`, { query: { check_name: q.check_name, per_page: 100 } })).data.check_runs ?? [],
     getMergeQueueEntry: async (id) => {
       const d = await gh.graphql<{ node: { mergeQueueEntry: { state: string } | null } | null }>("query($id: ID!) { node(id: $id) { ... on PullRequest { mergeQueueEntry { state } } } }", { id });

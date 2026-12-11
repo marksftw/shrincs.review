@@ -33,6 +33,8 @@ export interface GateInput {
   pr: { number: number; head_sha: string; branch: string; title: string; body: string; author_id: number; author_login: string };
   commits: CommitInput[];
   files: PrFile[];
+  /** The file list stops short of the PR's changed-file count (GitHub lists at most 3000 files). */
+  filesIncomplete?: boolean;
   /** Text of added/changed content files (path → text), for content lint. */
   contents: Record<string, string>;
   form?: PrForm;
@@ -84,7 +86,7 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
   const r = checkPr(
     {
       branch: input.pr.branch, title: input.pr.title, body: input.pr.body, commits: input.commits, files: input.files,
-      form: input.form, taskKind: input.lease.task_kind,
+      form: input.form, taskKind: input.lease.task_kind, filesIncomplete: input.filesIncomplete,
       leaseFreeGraphCuration: input.author.tier === "T2" || input.author.tier === "T3",
     },
     policy,

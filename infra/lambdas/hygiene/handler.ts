@@ -22,6 +22,8 @@ export interface PrDetails {
   author_login: string;
   /** `open` / `closed` from GitHub; review events carry no PR state, so they check this. */
   state?: string;
+  /** GitHub's count of changed files; the file listing stops at 3000. Unknown counts as incomplete. */
+  changed_files?: number;
 }
 
 export interface GithubPort {
@@ -136,7 +138,8 @@ async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "merge_grou
   const decision = evaluateGate({
     event,
     pr: { number, head_sha: pr.head_sha, branch: pr.head_ref, title: pr.title, body, author_id: pr.author_id, author_login: pr.author_login },
-    commits, files, contents, form: parsePrForm(body), author: { ...author, maintainer }, lease, approvals, treeIssues,
+    commits, files, filesIncomplete: pr.changed_files === undefined || files.length < pr.changed_files,
+    contents, form: parsePrForm(body), author: { ...author, maintainer }, lease, approvals, treeIssues,
     orchestrator: pr.head_ref.startsWith("orchestrator/"),
   }, deps.policy);
   return { pr, decision };

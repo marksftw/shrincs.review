@@ -257,6 +257,38 @@ export interface PrFile {
   bytes?: number;
   binary?: boolean;
   status?: "added" | "modified" | "removed" | "renamed";
+  /** For a rename: the path the file had before. GitHub lists a rename once, under its new path. */
+  previous?: string;
+  /**
+   * How the path appears in the head tree when it is not a readable regular file: `special` for a symlink, hard
+   * link or other non-regular entry, `missing` when the tree holds nothing readable there (a submodule, or a file
+   * too large to extract). Unset when the file was read, or when the caller did not look.
+   */
+  tree?: "special" | "missing";
+}
+
+/**
+ * A rename both removes its old path and adds its new one. Path rules must see the removal too, or a PR could move
+ * a platform file (or a record file) out of its place while only the new path is checked.
+ */
+export function withRenameSources(files: PrFile[]): PrFile[] {
+  const out: PrFile[] = [];
+  for (const f of files) {
+    out.push(f);
+    if (f.previous && f.previous !== f.path) out.push({ path: f.previous, status: "removed" });
+  }
+  return out;
+}
+
+/** A changed path must be a regular file the checks could read: no symlinks, submodules or unextracted files. */
+export function checkTreeEntries(files: PrFile[]): Issue[] {
+  const out: Issue[] = [];
+  for (const f of files) {
+    if (f.status === "removed") continue;
+    if (f.tree === "special") out.push(err(f.path, "paths.special", "only regular files are allowed: no symlinks or links"));
+    else if (f.tree === "missing") out.push(err(f.path, "paths.unreadable", "the head tree holds no readable file at this path (submodule or oversized file)"));
+  }
+  return out;
 }
 
 /** Extra platform paths of REQ-701 that are not in policy/paths.yaml's `platform` list. */
@@ -357,6 +389,11 @@ export interface PrInput {
   /** The task's kind for `t/` branches (looked up from tasks/), or the review lease kind for `r/` branches. */
   taskKind?: TaskKind;
   leaseFreeGraphCuration?: boolean;
+  /**
+   * The file list does not cover every changed file (GitHub lists at most 3000). Unchecked files could be anything,
+   * so the PR fails and is treated as a platform PR: only a maintainer can take it.
+   */
+  filesIncomplete?: boolean;
 }
 
 export interface PrCheckResult {
@@ -394,10 +431,13 @@ export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
   if (input.body) issues.push(...lintNotifications(input.body, "PR body", orgs));
   issues.push(...checkOrgOnlyTick(input.body, branch));
   input.commits.forEach((c, i) => issues.push(...lintNotifications(c.message, `commit ${c.sha ?? i + 1}`, orgs)));
-  const paths = classifyPaths(input.files, policy);
-  issues.push(...checkFileSizes(input.files, policy, { platformBrand: branch?.kind === "maintainer" && paths.platform.length > 0 }));
+  const files = withRenameSources(input.files);
+  if (input.filesIncomplete) issues.push(err("files", "paths.incomplete", "the PR changes more files than could be listed; split it"));
+  issues.push(...checkTreeEntries(files));
+  const paths = classifyPaths(files, policy);
+  issues.push(...checkFileSizes(files, policy, { platformBrand: branch?.kind === "maintainer" && paths.platform.length > 0 }));
   const kind = branch && pathKind(branch, input.taskKind);
-  if (kind) issues.push(...checkPaths(kind, input.files, policy, { finding: branch?.finding, review: branch?.review }));
+  if (kind) issues.push(...checkPaths(kind, files, policy, { finding: branch?.finding, review: branch?.review }));
   else if (branch && (branch.kind === "deliverable" || branch.kind === "finding" || branch.kind === "review") && !input.taskKind) {
     issues.push(err("files", "paths.kind", "task kind unknown; cannot apply path rules"));
   }
@@ -405,7 +445,7 @@ export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
     issues,
     branch,
     paths,
-    platform: paths.platform.length > 0 || branch?.kind === "maintainer",
+    platform: paths.platform.length > 0 || branch?.kind === "maintainer" || input.filesIncomplete === true,
     approvalGated: paths.approvalGated.length > 0 || branch?.kind === "orchestrator",
   };
 }

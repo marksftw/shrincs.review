@@ -61,6 +61,7 @@ describe("tar extractor", () => {
       dir,
     );
     expect(r.files).toBe(2);
+    expect(r.special).toEqual(["link"]);
     expect(readFileSync(join(dir, "a/b.md"), "utf8")).toBe("hello");
     expect(readFileSync(join(dir, "d".repeat(120), "long.md"), "utf8")).toBe("LONG");
     expect(existsSync(join(dir, "link"))).toBe(false);
@@ -86,12 +87,22 @@ function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(join(dir, d.name)) : [join(dir, d.name)]));
 }
 
-function github() {
+interface HeadOpts {
+  /** The PR's files listing (default: the one finding file). */
+  files?: Record<string, unknown>[];
+  /** Extra tarball entries, named relative to the repository root. */
+  extra?: { name: string; data: string; type: string }[];
+  changedFiles?: number;
+}
+
+function github(opts: HeadOpts = {}) {
   const checks: Record<string, unknown>[] = [];
   const labels: { add?: string[]; remove?: string }[] = [];
   const closed: number[] = [];
   // The PR head tree: the checker's fixture content repo (valid on its own), which already holds FND-000005.
-  const tar = tgz(...walk(FIXTURE).map((abs) => entry(`shrincsnet-shrincs.review-${HEAD.slice(0, 7)}/${relative(FIXTURE, abs)}`, readFileSync(abs))));
+  const top = `shrincsnet-shrincs.review-${HEAD.slice(0, 7)}`;
+  const tar = tgz(...walk(FIXTURE).map((abs) => entry(`${top}/${relative(FIXTURE, abs)}`, readFileSync(abs))), ...(opts.extra ?? []).map((e) => entry(`${top}/${e.name}`, e.data, e.type)));
+  const files = opts.files ?? [{ filename: "findings/FND-000005/finding.md", status: "added", additions: 7, deletions: 0, changes: 7 }];
   const dirFiles = (dir: string) => readdirSync(join(ROOT, dir)).filter((f) => f.endsWith(".yaml")).map((name) => ({ name, path: `${dir}/${name}`, type: "file", size: 1 }));
   const route = (r: FakeRequest): Response | undefined => {
     if (r.url.origin === "https://codeload.github.test") return new Response(new Uint8Array(tar));
@@ -104,10 +115,10 @@ function github() {
     const file = /^\/contents\/((?:policy|governance)\/[a-z0-9-]+\.yaml)$/.exec(p);
     if (file) return new Response(readFileSync(join(ROOT, file[1]!), "utf8"), { headers: { "content-type": "application/vnd.github.raw+json; charset=utf-8" } });
     if (p === "/pulls/5" && r.method === "GET") {
-      return jsonResponse({ number: 5, node_id: "PR_5", state: "open", title: "FND-000005 docs: explainer wording about tree height", body: FORM, user: { id: 42, login: "alice" }, head: { sha: HEAD, ref: "t/TASK-000001/7/FND-000005", repo: { full_name: "alice/shrincs.review" } }, base: { sha: MAIN, ref: "main" }, labels: [{ name: "triage:needs-info" }, { name: "hygiene:lease-unverified" }] });
+      return jsonResponse({ number: 5, node_id: "PR_5", state: "open", title: "FND-000005 docs: explainer wording about tree height", body: FORM, user: { id: 42, login: "alice" }, changed_files: opts.changedFiles ?? files.length, head: { sha: HEAD, ref: "t/TASK-000001/7/FND-000005", repo: { full_name: "alice/shrincs.review" } }, base: { sha: MAIN, ref: "main" }, labels: [{ name: "triage:needs-info" }, { name: "hygiene:lease-unverified" }] });
     }
     if (p === "/pulls/5/commits") return jsonResponse([{ sha: "c".repeat(40), commit: { message: MSG } }]);
-    if (p === "/pulls/5/files") return jsonResponse([{ filename: "findings/FND-000005/finding.md", status: "added", additions: 7, deletions: 0, changes: 7 }]);
+    if (p === "/pulls/5/files") return jsonResponse(files);
     if (p === "/pulls/5/reviews") return jsonResponse([]);
     if (p === `/tarball/${HEAD}`) return new Response(null, { status: 302, headers: { location: "https://codeload.github.test/t.tar.gz" } });
     if (p === "/check-runs" && r.method === "POST") {
@@ -157,8 +168,8 @@ const prEvent = (kind = "pull_request.opened"): NormalizedEvent => ({
   pr: { number: 5, head_sha: HEAD, base_ref: "main", head_ref: "t/TASK-000001/7/FND-000005", head_repo: "alice/shrincs.review", title: "x", author_id: 42, author_login: "alice", state: "open", merged: false, merge_commit_sha: null },
 });
 
-function setup(leaseValid = true) {
-  const gh = github();
+function setup(leaseValid = true, opts: HeadOpts = {}) {
+  const gh = github(opts);
   const api = taskApi(leaseValid);
   const f = fakeFetch(gh.route, api.route);
   const scratchDir = mkdtempSync(join(tmpdir(), "hyg-"));
@@ -190,6 +201,38 @@ describe("hygiene main", () => {
     // Scratch trees are cleaned up.
     await new Promise((res) => setTimeout(res, 20));
     expect(readdirSync(s.scratchDir).filter((d) => d.startsWith("tree-"))).toEqual([]);
+  });
+
+  it("checks a rename's old path, refuses symlinks and unreadable paths, and fails a cut-short file list", async () => {
+    const f = (filename: string, status = "added", previous_filename?: string) => ({ filename, status, additions: 1, deletions: 0, changes: 1, previous_filename });
+    const s = setup(true, {
+      files: [
+        f("findings/FND-000005/finding.md"),
+        // Moved out of a platform path into an allowed record path: only the new path used to be checked.
+        f("findings/FND-000005/evidence/app.md", "renamed", "api/src/app.ts"),
+        f("findings/FND-000005/evidence/link.md"),
+        f("findings/FND-000005/evidence/sub"),
+      ],
+      extra: [
+        { name: "findings/FND-000005/evidence/app.md", data: "moved\n", type: "0" },
+        { name: "findings/FND-000005/evidence/link.md", data: "", type: "2" }, // symlink
+      ],
+    });
+    await s.h(prEvent());
+    const summary = (s.gh.checks[0] as { conclusion: string; output: { summary: string } });
+    expect(summary.conclusion).toBe("failure");
+    expect(summary.output.summary).toContain("platform-approval-required");
+    expect(summary.output.summary).toContain('- paths.not-allowed "api/src/app.ts"');
+    expect(summary.output.summary).toContain('- paths.special "findings/FND-000005/evidence/link.md"');
+    expect(summary.output.summary).toContain('- paths.unreadable "findings/FND-000005/evidence/sub"');
+    expect(s.api.events.map((e) => [e.body.checks, e.body.submission_gate])).toEqual([["failing", undefined]]); // no intake
+
+    const cut = setup(true, { changedFiles: 3001 });
+    await cut.h(prEvent());
+    const c = cut.gh.checks[0] as { conclusion: string; output: { summary: string } };
+    expect(c.conclusion).toBe("failure");
+    expect(c.output.summary).toContain('- paths.incomplete "files"');
+    expect(c.output.summary).toContain("platform-approval-required");
   });
 
   it("closes with no-lease (PATCH state=closed, no comment) when the lease is invalid", async () => {

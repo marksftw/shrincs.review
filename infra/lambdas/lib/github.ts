@@ -145,6 +145,8 @@ export interface GhPull {
   head: { sha: string; ref: string; repo: { full_name: string } | null };
   base: { sha: string; ref: string };
   labels?: { name: string }[];
+  /** Present on a single-PR GET; the files listing stops at 3000 of them. */
+  changed_files?: number;
 }
 
 export interface GhPullFile {

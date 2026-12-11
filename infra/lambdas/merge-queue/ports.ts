@@ -17,6 +17,8 @@ export interface PullDetail extends PullSummary {
   /** null while GitHub is still computing mergeability. */
   mergeable: boolean | null;
   mergeable_state: string;
+  /** GitHub's count of changed files; the files listing stops at 3000. */
+  changed_files?: number;
 }
 
 export interface CheckRun {
@@ -34,7 +36,7 @@ export interface MergeQueueGithubPort {
   /** GET /repos/{owner}/{repo}/pulls/{pull_number} */
   getPull(number: number): Promise<PullDetail>;
   /** GET /repos/{owner}/{repo}/pulls/{pull_number}/files (adapter pages up to GitHub's 3000-file limit). */
-  listPullFiles(number: number): Promise<{ filename: string }[]>;
+  listPullFiles(number: number): Promise<{ filename: string; previous_filename?: string }[]>;
   /** GET /repos/{owner}/{repo}/commits/{ref}/check-runs?check_name= */
   listCheckRunsForRef(ref: string, q: { check_name: string }): Promise<CheckRun[]>;
   /** GraphQL `node(id:) { ... on PullRequest { mergeQueueEntry { state } } }`; null when not queued. */

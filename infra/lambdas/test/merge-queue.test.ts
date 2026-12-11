@@ -9,7 +9,7 @@ const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
 const sha = (n: number) => String(n).padStart(40, "0");
 
 interface FakePr extends PullDetail {
-  files: string[];
+  files: (string | { filename: string; previous_filename: string })[];
   checks: CheckRun[];
   queued?: boolean;
 }
@@ -33,8 +33,11 @@ function setup(prs: FakePr[], over: Partial<MergeQueueDeps["config"]> = {}) {
         calls.pages.push(page);
         return prs.slice((page - 1) * per_page, page * per_page);
       },
-      getPull: async (n) => byNum.get(n)!,
-      listPullFiles: async (n) => byNum.get(n)!.files.map((filename) => ({ filename })),
+      getPull: async (n) => {
+        const p = byNum.get(n)!;
+        return { ...p, changed_files: "changed_files" in p ? p.changed_files : p.files.length };
+      },
+      listPullFiles: async (n) => byNum.get(n)!.files.map((f) => (typeof f === "string" ? { filename: f } : f)),
       listCheckRunsForRef: async (ref) => prs.flatMap((p) => p.checks).filter((c) => c.head_sha === ref),
       getMergeQueueEntry: async (id) => (prs.find((p) => p.node_id === id)?.queued ? { state: "QUEUED" } : null),
       enqueuePullRequest: async (i) => {
@@ -93,6 +96,18 @@ describe("merge-queue", () => {
     const r = await mq.run();
     expect(r.enqueued).toEqual([6]);
     expect(r.skipped).toEqual({ 1: "draft", 2: "not-mergeable", 3: "held", 4: "platform", 5: "mergeable-unknown", 7: "base" });
+  });
+
+  it("counts a rename's old path and skips PRs whose file list is cut short", async () => {
+    const { mq } = setup([
+      pr(1, { files: [{ filename: "findings/FND-000011/notes.md", previous_filename: "api/src/app.ts" }] }),
+      pr(2, { files: [{ filename: "findings/FND-000012/b.md", previous_filename: "findings/FND-000012/a.md" }] }),
+      pr(3, { changed_files: 3001 }), // GitHub lists at most 3000 files
+      pr(4, { changed_files: undefined }),
+    ]);
+    const r = await mq.run();
+    expect(r.enqueued).toEqual([2]);
+    expect(r.skipped).toEqual({ 1: "platform", 3: "files-incomplete", 4: "files-incomplete" });
   });
 
   it("re-checks the head SHA before enqueueing", async () => {
