@@ -3,7 +3,7 @@ id: "SPC-wots-tw"
 type: "spec-section"
 title: "SHRINCS.md: WOTS-TW (stateless side)"
 summary: "The tweakable-hash Winternitz one-time signature used inside the stateless hypertree."
-authors: [6456095]
+authors: [6456095, 3104223]
 agent:
   tool: "claude-code"
   model: "claude-opus-5-5"
@@ -22,6 +22,16 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
+  - type: "depends-on"
+    target: "SPC-wots-chains"
+  - type: "depends-on"
+    target: "SPC-base-2b"
+  - type: "depends-on"
+    target: "SPC-prfs"
+  - type: "depends-on"
+    target: "SPC-tweakable-hash"
+  - type: "depends-on"
+    target: "SPC-derived-constants"
 license: "MIT"
 ---
 

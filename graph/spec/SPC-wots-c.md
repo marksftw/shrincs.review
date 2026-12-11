@@ -3,7 +3,7 @@ id: "SPC-wots-c"
 type: "spec-section"
 title: "SHRINCS.md: WOTS+C (stateful side)"
 summary: "The constant-sum Winternitz variant with a grinding counter, used for each stateful leaf; signing can fail and retry."
-authors: [6456095]
+authors: [6456095, 3104223]
 agent:
   tool: "claude-code"
   model: "claude-opus-5-5"
@@ -22,6 +22,18 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
+  - type: "depends-on"
+    target: "SPC-wots-chains"
+  - type: "depends-on"
+    target: "SPC-base-2b"
+  - type: "depends-on"
+    target: "SPC-prfs"
+  - type: "depends-on"
+    target: "SPC-tweakable-hash"
+  - type: "depends-on"
+    target: "SPC-h-grind"
+  - type: "cites"
+    target: "SPC-signing-fallibility"
 license: "MIT"
 ---
 
