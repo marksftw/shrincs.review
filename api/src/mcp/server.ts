@@ -150,7 +150,7 @@ async function callReportBug(ctx: Ctx, args: unknown, auth: McpAuth): Promise<st
   try {
     if (auth.person === null) return JSON.stringify(previewBug(ctx, a));
     auth.takeWrite?.();
-    return JSON.stringify(await fileBug(ctx, auth.person, a, auth.requestId, ctx.issueFiler));
+    return JSON.stringify(await fileBug(ctx, auth.person, a, auth.requestId, ctx.issueFiler, { absence: ctx.issueFilerAbsence, budgetMs: ctx.issueFilingBudgetMs }));
   } catch (e) {
     if (e instanceof ApiError && e.category === "invalid-input") throw new McpError(ErrorCode.InvalidParams, e.message);
     if (e instanceof ApiError) throw new McpError(-32000, e.message, e.retryAfter !== undefined ? { retry_after: e.retryAfter } : undefined);

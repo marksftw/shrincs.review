@@ -423,7 +423,7 @@ export function createApp(deps: Deps): App {
     return acceptAnswer(ctx, a.person, n, b, c.get("requestId"));
   }));
   app.post("/api/v1/reports/prior-work", (c) => mutate(c, (a, b) => report(ctx, a.person, "prior-work", b, c.get("requestId"))));
-  app.post("/api/v1/reports/bug", (c) => mutate(c, (a, b) => fileBug(ctx, a.person, b, c.get("requestId"), ctx.issueFiler)));
+  app.post("/api/v1/reports/bug", (c) => mutate(c, (a, b) => fileBug(ctx, a.person, b, c.get("requestId"), ctx.issueFiler, { absence: ctx.issueFilerAbsence, budgetMs: ctx.issueFilingBudgetMs })));
   app.post("/api/v1/reports/content-concern", (c) => mutate(c, (a, b) => report(ctx, a.person, "content-concern", b, c.get("requestId"))));
 
   // ---- admin -----------------------------------------------------------------------------------------

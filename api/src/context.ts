@@ -48,6 +48,10 @@ export interface Deps {
   policy?: Policy;
   /** GitHub App issue filer for bug reports (broker path); absent -> manual-filing fallback. */
   issueFiler?: IssueFiler;
+  /** Why issueFiler is absent: ISSUE_FILER=0 -> "disabled", no broker named -> "unconfigured" (the default). */
+  issueFilerAbsence?: "disabled" | "unconfigured";
+  /** Hard budget for the whole filing path in ms (tests); defaults to ISSUE_FILING_BUDGET_MS. */
+  issueFilingBudgetMs?: number;
 }
 
 export interface Ctx extends Deps {

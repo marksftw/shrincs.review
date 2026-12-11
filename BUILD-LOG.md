@@ -1312,3 +1312,31 @@ matches `main-latest.sha256`; `refs/remotes/origin/main` = `508031b`. Other `bui
 - Duplicate search still reads one page (100 open `bug` issues).
 - AGENTS.md 1.5 names A10; section 7's "since 0.3.1, A2 …" wording left as is (still true).
 - The protocol bump was done by a forked sub-agent and checked here (hashes, old files, full check).
+
+## Session 20 (2026-12-11, report_bug filing works in prod: proxy + deadline)
+
+Next checkpoint tag: `ckpt-32`. Kickoff: session 20 ($6 / 25 min). Inputs: `main-latest.bundle` sha256 `ea0df514…4a94555`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `714bb7a`. Other `build/*` branches untouched.
+
+### Commits
+- `358b13c` Merge main `714bb7a`: one modify/delete conflict on `protocol/protocol.txt.minisig`; took main's (the
+  v0.3.2 signature, trusted comment sha256 `775abb89…73f0` = `protocol/protocol.txt`).
+- `1eecf0e` Issue filer fix (ADR 0034): `awsRequestHandler` (FetchHttpHandler + `customFetch` with the explicit Bun
+  `proxy` from `proxyFor(url, env)`), `maxAttempts: 1`; `ISSUE_FILING_BUDGET_MS` 8 s over the whole path;
+  reasons `issue-filer-disabled` / `-unconfigured` / `-unavailable`; `ctx.issueFilerAbsence`, `ctx.issueFilingBudgetMs`.
+  `@smithy/fetch-http-handler` 5.8.1 declared in `api/package.json` (was already in the lockfile via client-lambda).
+- Checkpoint `ckpt-31`.
+
+### Verified
+- `bun run check` green (1290 unit, 186 e2e).
+- Under Bun, `lambdaInvoker({HTTPS_PROXY: http://127.0.0.1:39128})` against a local fake proxy: the proxy saw
+  `CONNECT lambda.us-east-1.amazonaws.com:443`, and the 403 came back as an error in 13 ms (no hang). Script in /tmp, not committed.
+
+### Known gaps / judgement calls
+- The `proxy` fetch option is Bun-only. Under Node (vitest) it is ignored, so the tests cover only selection and
+  handler type; the tunnel itself was checked only by hand under Bun.
+- If GitHub creates the issue after the 8 s deadline, the issue exists but the row says `manual`. The next
+  duplicate search finds it.
+- Not checked on the real host: whether the instance-role credential lookup (IMDS, 169.254.169.254) needs
+  `NO_PROXY`. Credential providers do not use this handler, and IMDS already worked (the broker test from the
+  role succeeded).

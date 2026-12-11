@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { BUG_COMPONENTS } from "../src/bugreport.ts";
-import { BrokerIssueFiler, issueFilerEnabled, type Invoker } from "../src/issuefiler.ts";
+import { all } from "../src/db.ts";
+import { awsRequestHandler, BrokerIssueFiler, issueFilerEnabled, proxyFor, type Invoker } from "../src/issuefiler.ts";
 import { makeEnv } from "./helpers.ts";
 
 const BUG = { title: "Merge queue stalls on a green record PR", component: "merge-queue", severity: "major", steps: "1. open PR", expected: "merged", actual: "stuck" };
@@ -79,6 +80,50 @@ describe("BrokerIssueFiler", () => {
     expect(issueFilerEnabled({ BROKER_REPORTER_FUNCTION_NAME: "p-broker-reporter" })).toBe("p-broker-reporter");
     expect(issueFilerEnabled({ BROKER_REPORTER_FUNCTION_NAME: "p-broker-reporter", ISSUE_FILER: "0" })).toBeNull();
     expect(issueFilerEnabled({})).toBeNull();
+  });
+});
+
+describe("session 20: the filing path is bounded, proxied and says why it did not file", () => {
+  async function postWith(setup: (env: ReturnType<typeof makeEnv>) => void) {
+    const env = makeEnv();
+    setup(env);
+    const token = await env.signIn(602, "reporter3");
+    const t0 = Date.now();
+    const j = (await (await env.req("POST", "/api/v1/reports/bug", { token, body: BUG })).json()) as Record<string, unknown>;
+    return { j, ms: Date.now() - t0, env };
+  }
+  it("a broker invoke that never resolves falls back within the budget and still records the row and audit entry", async () => {
+    const hang: Invoker = { invoke: () => new Promise(() => {}) };
+    const filer = new BrokerIssueFiler(hang, "shrincs-broker-reporter", REPO);
+    const { j, ms, env } = await postWith((e) => {
+      e.ctx.issueFiler = filer;
+      e.ctx.issueFilingBudgetMs = 200;
+    });
+    expect(ms).toBeLessThan(2_000);
+    expect(j.filed).toBe(false);
+    expect(j.reason).toBe("issue-filer-unavailable");
+    expect(all(env.ctx.db, "SELECT outcome FROM bug_reports")).toEqual([{ outcome: "manual" }]);
+    expect(all(env.ctx.db, "SELECT op FROM audit WHERE op LIKE 'report.bug.%'")).toEqual([{ op: "report.bug.manual" }]);
+  }, 12_000);
+  it("ISSUE_FILER=0 says issue-filer-disabled; no broker says issue-filer-unconfigured", async () => {
+    expect((await postWith((e) => { e.ctx.issueFilerAbsence = "disabled"; })).j.reason).toBe("issue-filer-disabled");
+    expect((await postWith(() => {})).j.reason).toBe("issue-filer-unconfigured");
+  });
+  it("picks the proxy from HTTPS_PROXY unless NO_PROXY matches", () => {
+    const L = "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/f/invocations";
+    const P = "http://10.42.0.10:3128";
+    expect(proxyFor(L, {})).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P })).toBe(P);
+    expect(proxyFor(L, { https_proxy: P })).toBe(P);
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "169.254.169.254,.amazonaws.com" })).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "lambda.us-east-1.amazonaws.com:443" })).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "*" })).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "s3.amazonaws.com,localhost" })).toBe(P);
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "east-1.amazonaws.co" })).toBe(P);
+  });
+  it("the AWS request handler is a FetchHttpHandler, not the proxy-blind NodeHttpHandler", async () => {
+    const h = await awsRequestHandler({ HTTPS_PROXY: "http://10.42.0.10:3128" });
+    expect(h.constructor.name).toBe("FetchHttpHandler");
   });
 });
 

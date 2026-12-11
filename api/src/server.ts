@@ -49,9 +49,10 @@ const { app, sweep, ctx } = createApp({
   secrets: { internalHmacKey: need("INTERNAL_HMAC_KEY"), addressHashKey: need("ADDRESS_HASH_KEY"), botRequestKey: need("BOT_REQUEST_KEY") },
 });
 
-// Bug reports file through broker-reporter ({issues: write}) unless ISSUE_FILER=0 (ADR 0029 amendment).
+// Bug reports file through broker-reporter ({issues: write}) unless ISSUE_FILER=0 (ADR 0029 amendment; ADR 0034: proxied invoke, 8 s deadline, disabled/unconfigured reasons).
 const reporterBroker = issueFilerEnabled(process.env);
-if (reporterBroker) ctx.issueFiler = new BrokerIssueFiler(await lambdaInvoker(), reporterBroker, config.contentRepo);
+if (reporterBroker) ctx.issueFiler = new BrokerIssueFiler(await lambdaInvoker(process.env), reporterBroker, config.contentRepo);
+else ctx.issueFilerAbsence = process.env.ISSUE_FILER === "0" ? "disabled" : "unconfigured";
 
 const sweepTimer = setInterval(() => sweep(), 30_000);
 let contentTimer: ReturnType<typeof setInterval> | null = null;

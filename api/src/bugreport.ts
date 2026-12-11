@@ -7,6 +7,7 @@ import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { protocolInfo } from "./snapshot.ts";
 import { ApiError, iso, randomToken } from "./util.ts";
+import { ISSUE_FILING_BUDGET_MS } from "./issuefiler.ts";
 
 export const BUG_COMPONENTS = ["site", "api", "mcp", "gate", "merge-queue", "leases", "auth", "docs", "protocol", "other"] as const;
 export const BUG_SEVERITIES = ["blocker", "major", "minor", "cosmetic"] as const;
@@ -188,7 +189,16 @@ export function previewBug(ctx: Ctx, body: Record<string, unknown>) {
   return { filed: false, reason: "not-signed-in: reports are never filed anonymously; file this one by hand", title, body: md, redacted: removed, ...manualFiling(ctx, title, md, clean.component as string) };
 }
 
-export async function fileBug(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string, filer: IssueFiler | undefined): Promise<Record<string, unknown>> {
+/** Why no filer is wired: ISSUE_FILER=0 (`disabled`) or no broker configured (`unconfigured`). */
+export type FilerAbsence = "disabled" | "unconfigured";
+
+class FilingTimeout extends Error {}
+function deadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<never>((_, rej) => { t = setTimeout(() => rej(new FilingTimeout(`issue filing exceeded ${ms} ms`)), ms); })]).finally(() => clearTimeout(t));
+}
+
+export async function fileBug(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string, filer: IssueFiler | undefined, opts: { budgetMs?: number; absence?: FilerAbsence } = {}): Promise<Record<string, unknown>> {
   const { clean, removed } = redact(validateBug(body));
   const login = get<{ login: string }>(ctx.db, "SELECT login FROM people WHERE id = ?", person)?.login ?? `u${person}`;
   const d = day(ctx);
@@ -210,15 +220,24 @@ export async function fileBug(ctx: Ctx, person: number, body: Record<string, unk
     return { report: id, filed: false, reason, operator_step, title, body: md, redacted: removed, ...manualFiling(ctx, title, md, component) };
   };
   const lacks = () => manual("github-app-lacks-issues-write", `grant the shrincs.review GitHub App 'issues: write' on ${ctx.config.contentRepo}`);
-  if (!filer) return lacks();
+  if (!filer) {
+    if (opts.absence === "disabled") return manual("issue-filer-disabled", "the operator turned the issue filer off (ISSUE_FILER=0); file this report by hand");
+    return manual("issue-filer-unconfigured", "no reporter broker is configured (BROKER_REPORTER_FUNCTION_NAME); file this report by hand");
+  }
+  // One hard deadline over the whole path (invoke, search, create/comment), well under CloudFront's origin timeout.
+  // `done` stops a late filer result from writing a second row after the fallback has been recorded.
+  let done = false;
   try {
-    if (!(await filer.hasIssuesWrite())) return lacks();
-    return await fileThrough(filer);
+    return await deadline((async () => {
+      if (!(await filer.hasIssuesWrite())) return done ? {} : lacks();
+      return await fileThrough(filer, () => done);
+    })(), opts.budgetMs ?? ISSUE_FILING_BUDGET_MS);
   } catch {
+    done = true;
     // Broker unreachable or refused, or GitHub said no: nothing was filed through this path, so the reporter files by hand.
     return manual("issue-filer-unavailable", "the reporter broker or GitHub did not answer; file this report by hand");
   }
-  async function fileThrough(filer: IssueFiler): Promise<Record<string, unknown>> {
+  async function fileThrough(filer: IssueFiler, late: () => boolean): Promise<Record<string, unknown>> {
   const open = await filer.searchOpenBugs();
   const match = open.find((i) => i.labels.includes("bug") && i.labels.includes(`component:${component}`) && similar(i.title, title));
   if (match) {
@@ -231,10 +250,12 @@ export async function fileBug(ctx: Ctx, person: number, body: Record<string, unk
       if (clean.agent_model) details.push(`**Model:** ${clean.agent_model}`);
       comment = (await filer.comment(match.number, details.join("\n"))).url;
     }
+    if (late()) return {};
     record("plus-one", match.url);
     return { report: id, filed: false, duplicate_of: match.url, issue_number: match.number, comment_url: comment, comment_skipped: comment ? null : "rate-limited: one +1 per issue per day, at most 10 a day", redacted: removed };
   }
   const issue = await filer.create(title, md, ["bug", "reported-via-api", `component:${component}`]);
+  if (late()) return {};
   record("filed", issue.url);
   return { report: id, filed: true, issue_url: issue.url, issue_number: issue.number, title, redacted: removed };
   }

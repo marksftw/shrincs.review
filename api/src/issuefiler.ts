@@ -16,6 +16,8 @@ export interface Invoker {
 }
 
 export const ISSUE_FILER_TIMEOUT_MS = 10_000;
+/** Hard budget for the whole filing path (broker invoke, duplicate search, create or comment); CloudFront's origin timeout is 30 s. */
+export const ISSUE_FILING_BUDGET_MS = 8_000;
 
 export class BrokerIssueFiler implements IssueFiler {
   private cached: BrokerToken | undefined;
@@ -74,10 +76,43 @@ export class BrokerIssueFiler implements IssueFiler {
   }
 }
 
+/**
+ * Proxy for `url` from HTTPS_PROXY / https_proxy, unless NO_PROXY / no_proxy matches the host (exact, `.suffix`
+ * or `suffix` domain match, `*` for all). The API host has no direct egress (ADR 0034): every outbound call must
+ * name the proxy. Returns undefined for a direct connection.
+ */
+export function proxyFor(url: string, env: Record<string, string | undefined>): string | undefined {
+  const proxy = env.HTTPS_PROXY || env.https_proxy;
+  if (!proxy) return undefined;
+  const host = new URL(url).hostname.toLowerCase();
+  const no = (env.NO_PROXY || env.no_proxy || "").split(",").map((e) => e.trim().toLowerCase().replace(/:\d+$/, "")).filter(Boolean);
+  for (const e of no) {
+    if (e === "*") return undefined;
+    const d = e.replace(/^\*?\./, "");
+    if (host === d || host.endsWith(`.${d}`)) return undefined;
+  }
+  return proxy;
+}
+
+/**
+ * Request handler for the AWS SDK. The default NodeHttpHandler ignores HTTPS_PROXY, so on the API host the invoke
+ * tried a direct connection and hung (production, 2026-12-11). FetchHttpHandler with a customFetch hands Bun's
+ * fetch an explicit `proxy` chosen per request from the env.
+ */
+export async function awsRequestHandler(env: Record<string, string | undefined>, requestTimeout = ISSUE_FILER_TIMEOUT_MS) {
+  const { FetchHttpHandler } = await import("@smithy/fetch-http-handler");
+  const customFetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const proxy = proxyFor(url, env);
+    return fetch(input, proxy ? ({ ...init, proxy } as RequestInit) : init);
+  }) as typeof fetch;
+  return new FetchHttpHandler({ requestTimeout, customFetch });
+}
+
 /** Lambda invoker for the API host (instance role; reaches lambda.<region>.amazonaws.com through the egress proxy). */
-export async function lambdaInvoker(): Promise<Invoker> {
+export async function lambdaInvoker(env: Record<string, string | undefined> = process.env): Promise<Invoker> {
   const { LambdaClient, InvokeCommand } = await import("@aws-sdk/client-lambda");
-  const client = new LambdaClient({});
+  const client = new LambdaClient({ requestHandler: await awsRequestHandler(env), maxAttempts: 1 });
   return {
     async invoke(functionName, payload) {
       const r = await client.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload ?? {})) }));

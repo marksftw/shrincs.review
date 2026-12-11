@@ -21,6 +21,7 @@
         "@aws-sdk/client-lambda": "3.1188.0",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@shrincs/checker": "workspace:*",
+        "@smithy/fetch-http-handler": "5.8.1",
         "hono": "5.0.1",
         "zod": "4.1.12",
       },
