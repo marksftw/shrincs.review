@@ -2,23 +2,23 @@
 id: "SPC-shrincs-algorithms"
 type: "spec-section"
 title: "SHRINCS.md: SHRINCS algorithms"
-summary: "The top-level algorithms: key generation, public key from secret key, stateful leaf selection, signing (stateful or stateless fallback) and verification dispatched on the indicator byte."
+summary: "The top-level algorithms: key generation, public key from secret key, stateful leaf selection, signing (stateful or stateless fallback, with ContextTooLong and InvalidFxmssStructure errors) and verification, which dispatches on the indicator byte and rejects malformed candidate inputs."
 authors: [6456095, 23396902]
 agent:
   tool: "claude-code"
   model: "claude-opus-5-5"
   autonomy: "autopilot"
   operator_reviewed: false
-  protocol_version: "0.2.0"
+  protocol_version: "0.3.0"
 created: "2026-12-10"
 updated: "2026-12-11"
-baseline: "R0"
+baseline: "R1"
 pins:
-  - pin: "PIN-R0-bip"
+  - pin: "PIN-R1-bip"
     path: "SHRINCS.md"
-    blob: "0aa1d997043ebfba4ab4db665eab65dbdb66bee3"
-    lines: "2912-3227"
-    permalink: "https://github.com/SHRINCS/shrincs-bip/blob/5a6878a03bb9e7be713b310f3d7ca31d8a05ec14/SHRINCS.md#L2912-L3227"
+    blob: "1fb1f2a88ff66f0932928de3b6bf37f8b3409f61"
+    lines: "3017-3342"
+    permalink: "https://github.com/SHRINCS/shrincs-bip/blob/4a01ad55578d83931ffa4b29f6a8931691725a12/SHRINCS.md#L3017-L3342"
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
@@ -48,10 +48,20 @@ license: "MIT"
 
 # SHRINCS algorithms
 
-The top-level algorithms: key generation, public key from secret key, stateful leaf selection, signing (stateful or stateless fallback) and verification dispatched on the indicator byte.
+The top-level algorithms: key generation, public key from secret key, stateful leaf selection, signing (stateful or
+stateless fallback, with ContextTooLong and InvalidFxmssStructure errors) and verification, which dispatches on the
+indicator byte and rejects malformed candidate inputs.
 
-- Location: `SHRINCS.md` lines 2912-3227 at R0 (confirmed). The heading `#### SHRINCS Algorithms` is at line 2912; the five algorithm headings that follow (2917, 2965, 2983, 3035, 3135) are at the same level, and the range runs to the line before `## On Signing Fallibility` (3228). The extent was checked against blob `0aa1d997043ebfba4ab4db665eab65dbdb66bee3` on 2026-12-11.
-- `SPC-pubkey-from-seckey` (2965) and `SPC-leaf-select` (2983) pin two of its algorithms.
+- Location: `SHRINCS.md` lines 3017-3342 at R1 (`PIN-R1-bip`, commit `4a01ad55578d`). The heading
+  `#### SHRINCS Algorithms` is at line 3017 and the next section (`## On Signing Fallibility`) at line 3343.
+  Algorithms: `shrincs_keygen` (3022), `shrincs_pubkey_from_seckey` (3072), `shrincs_sf_leaf_select` (3090),
+  `shrincs_sign` (3139) and `shrincs_verify` (3244). The extent was checked against blob
+  `1fb1f2a88ff66f0932928de3b6bf37f8b3409f61` on 2026-12-11.
+- `SPC-pubkey-from-seckey` (3072) and `SPC-leaf-select` (3090) pin two of its algorithms.
+- Changed since R0 (lines 2912-3227): `shrincs_keygen` and `shrincs_sign` return `InvalidFxmssStructure` for depth
+  zero. `shrincs_sign` takes `ctx` as any bytes and returns `ContextTooLong` above 255. `shrincs_verify` takes `ctx`
+  and the public key as candidate byte strings and returns false for a context over 255 bytes or a key that is not 48
+  bytes. The verifier's check for an indicator above `FXMSS_HEIGHT` is noted as unreachable.
 - Review track: engineering.
 
 This description is our own summary and makes no judgement about correctness. Read the pinned text before relying on it.
