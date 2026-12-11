@@ -2,6 +2,7 @@ import type { MinisignKey } from "@shrincs/checker";
 import { loadGovernance, loadPolicy, type GovernanceRoster, type Policy, type RepoContent } from "@shrincs/checker";
 import type { Db } from "./db.ts";
 import type { GitHubClient } from "./github.ts";
+import type { IssueFiler } from "./bugreport.ts";
 import type { Clock } from "./util.ts";
 
 export interface ApiConfig {
@@ -45,6 +46,8 @@ export interface Deps {
   random?: () => number;
   /** Override policy (tests). Defaults to loadPolicy(repoRoot). */
   policy?: Policy;
+  /** GitHub App issue filer for bug reports (broker path); absent -> manual-filing fallback. */
+  issueFiler?: IssueFiler;
 }
 
 export interface Ctx extends Deps {

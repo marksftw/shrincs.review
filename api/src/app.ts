@@ -26,6 +26,7 @@ import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
 import { all } from "./db.ts";
+import { fileBug } from "./bugreport.ts";
 import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
 
 export const PUBLIC_BODY_LIMIT = 64 * 1024;
@@ -295,7 +296,13 @@ export function createApp(deps: Deps): App {
     } catch {
       return rpcError(c, 400, -32700, "parse error: body must be JSON");
     }
-    const res = await handleMcp(ctx, c.req.raw, parsed);
+    // report_bug files only with a bearer (agent session); cookies are not accepted here (no CSRF path). ADR 0029.
+    const mcpAuth = authenticate(ctx, c.req.header("authorization"), undefined);
+    const res = await handleMcp(ctx, c.req.raw, parsed, {
+      person: mcpAuth && mcpAuth.session.role !== "orchestrator" ? mcpAuth.person : null,
+      requestId: c.get("requestId"),
+      takeWrite: () => { if (mcpAuth) limiter.take(`mut:${mcpAuth.person}`, rates.contributor_mutations_per_minute ?? 30, (rates.contributor_mutations_per_minute ?? 30) / 60_000, nowMs(), "contributor-mutations"); },
+    });
     const out = new Response(res.body, res);
     out.headers.set("Cache-Control", "no-store");
     return out;
@@ -416,6 +423,7 @@ export function createApp(deps: Deps): App {
     return acceptAnswer(ctx, a.person, n, b, c.get("requestId"));
   }));
   app.post("/api/v1/reports/prior-work", (c) => mutate(c, (a, b) => report(ctx, a.person, "prior-work", b, c.get("requestId"))));
+  app.post("/api/v1/reports/bug", (c) => mutate(c, (a, b) => fileBug(ctx, a.person, b, c.get("requestId"), ctx.issueFiler)));
   app.post("/api/v1/reports/content-concern", (c) => mutate(c, (a, b) => report(ctx, a.person, "content-concern", b, c.get("requestId"))));
 
   // ---- admin -----------------------------------------------------------------------------------------

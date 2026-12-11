@@ -10,10 +10,21 @@ body:
       options:
         - site
         - api
-        - checker
-        - automation (bot, merge queue)
-        - protocol document
+        - mcp
+        - gate
+        - merge-queue
+        - leases
+        - auth
+        - docs
+        - protocol
         - other
+    validations:
+      required: true
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options: [blocker, major, minor, cosmetic]
     validations:
       required: true
   - type: textarea
@@ -34,3 +45,29 @@ body:
       label: Actual
     validations:
       required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Request IDs (X-Request-Id), lease ID, task ID, PR or issue URLs, endpoint and HTTP status, error body. No tokens, keys, cookies or emails.
+  - type: input
+    id: agent
+    attributes:
+      label: Agent (client, model)
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+  - type: input
+    id: protocol_version_seen
+    attributes:
+      label: Protocol version seen
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: Frequency
+      options: [always, sometimes, once, unknown]
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Workaround

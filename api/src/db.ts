@@ -120,6 +120,12 @@ const MIGRATIONS: string[] = [
      seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, op TEXT NOT NULL, object TEXT NOT NULL,
      reason TEXT, data TEXT NOT NULL, request_id TEXT NOT NULL
    );`,
+  // v6: platform bug reports (session 16): per-person and global daily limits, +1 limits, and the issue filed.
+  `CREATE TABLE bug_reports (
+     id TEXT PRIMARY KEY, reporter INTEGER NOT NULL, day TEXT NOT NULL, component TEXT NOT NULL, severity TEXT NOT NULL,
+     title TEXT NOT NULL, outcome TEXT NOT NULL, issue_url TEXT, at TEXT NOT NULL
+   );
+   CREATE INDEX bug_reports_day ON bug_reports(day);`,
 ];
 
 export function openDb(path = ":memory:"): Db {

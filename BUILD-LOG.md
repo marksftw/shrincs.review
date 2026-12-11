@@ -1266,3 +1266,26 @@ See `PR-BODY.md` (working tree; covers sessions 13 and 14):
   report are unchanged.
 - The older lease tests run against `LEGACY_POLICY` (pre-0032 numbers) in `api/test/helpers.ts`. The new values are
   tested in `api/test/launch-policy.test.ts`.
+
+## Session 16 (2026-12-11, bug reports through MCP and the API)
+
+Next checkpoint tag: `ckpt-29`. Kickoff: session 16 ($10 / 40 min). Inputs: `main-latest.bundle` sha256 `d6fa6d70…c0b2`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `b88e7c1`. `build/warroom` and `build/preview-stack` untouched.
+
+### Commits
+- `4ff08cc` Merge main `b88e7c1` (clean, no conflicts).
+- `b3f7a49` Step 0: corpus-picked targets in `mcp.test.ts` (coverage gap) and `seed.test.ts` (node links to any record ID;
+  `CON-qrom -> FND-000014` was the second live-content break). Other API/checker/site tests were not audited one by one:
+  the full suite was green after these two, so no other test currently breaks, but some still name live IDs.
+- `6a90541` `POST /api/v1/reports/bug`, MCP `report_bug` + `report-bug` prompt (`api/src/bugreport.ts`, migration v6).
+- Final commit: docs (llms, AGENTS.md 1.5, ADR 0029 amendment, bug.yml, /join, 0.3.2 draft).
+
+### Known gaps / judgement calls
+- **No real filer.** The `IssueFiler` port is not wired on the API host, and no broker has `issues: write`. Every report
+  returns the manual fallback until the operator steps in `PR-BODY.md` are done [design choice: no infra changes this session].
+- Labels `bug`, `reported-via-api`, `component:*` are not in `policy/labels.yaml` (namespaced only), so `bug.yml` keeps
+  `kind:platform`.
+- Request IDs: the server record is the audit rows for that request ID (op/state/time). There is no per-request
+  status/route log, and rejected requests leave no row.
+- Dedupe is token-overlap ≥ 0.8 on titles within the same component label; it lists open bug issues one page only (in the adapter).
+- Protocol A1/Part 13 do not list the route; the draft is in `docs/drafts/`, and 0.3.1 is unchanged.

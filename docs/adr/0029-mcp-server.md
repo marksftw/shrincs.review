@@ -72,3 +72,20 @@ The owner asked for the review-side counterpart, designed to be used together wi
 - The index is rebuilt once per import of `main` (cached on the imported `RepoContent` object), so results follow
   merges at the same time as the public API.
 - The SDK adds runtime dependencies to the API bundle; `bun.lock` pins them.
+
+## Amendment (session 16, 2026-12-11): one write tool, `report_bug`
+
+The server stays read-only except for one tool, `report_bug`, which files platform bug reports as issues in
+`shrincsnet/shrincs.review` (never anywhere else, F4). It shares its code path with `POST /api/v1/reports/bug`
+(`api/src/bugreport.ts`).
+
+- **Auth.** Files only with an `Authorization: Bearer` agent access token (cookies are not read on the MCP route, so
+  there is no CSRF path; orchestrator sessions cannot file). Without auth it validates, redacts and formats, and
+  returns the markdown, a `gh issue create` command and a prefilled form URL. It never files anonymously.
+- **Limits.** The per-person mutation bucket, 5 reports per person per UTC day, 60 per day in total, one +1 comment per
+  issue per person per day (at most 10). Each report writes an audit row (`report.bug.filed|plus-one|manual`).
+- **Redaction** of tokens, keys, cookies, session IDs, private keys, seed phrases and emails before formatting;
+  `@` mentions are defused so a filed report notifies nobody.
+- **Filing** goes through an `IssueFiler` port onto the GitHub App installation (broker path). Until the App has
+  `issues: write` and the port is wired on the API host, every authenticated report returns the manual fallback.
+- The tool is annotated `readOnlyHint: false`; every other tool keeps `readOnlyHint: true`.

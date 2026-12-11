@@ -13,7 +13,14 @@ import { record } from "../seed/yaml.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const repo = loadRepo(root);
-const nodeIds = new Set([...repo.nodes.map((n) => n.data.id), ...repo.pins.map((p) => p.data.id)]);
+// Every record ID in the live repo, not only graph nodes and pins: contributors link nodes to findings, leads and
+// tasks as work merges, so the set must come from the corpus rather than from the seed (session 16 step 0).
+const nodeIds = new Set<string>([
+  ...repo.nodes.map((n) => n.data.id), ...repo.pins.map((p) => p.data.id), ...repo.tasks.map((t) => t.data.id),
+  ...repo.findings.flatMap((f) => [f.finding.data.id, ...f.reviews.map((r) => r.data.id), ...f.decisions.map((d) => d.data.id)]),
+  ...repo.reviews.map((r) => r.data.id), ...repo.decisions.map((d) => d.data.id), ...repo.leads.map((l) => l.data.id),
+  ...repo.graveyard.map((g) => g.data.id), ...repo.coverage.map((c) => String(c.data.id)),
+]);
 const pinById = new Map(repo.pins.map((p) => [p.data.id, p.data]));
 // ADR 0014: the generators are bootstrap tools. Their output is compared with the frozen digests of the R0 seed
 // (scripts/seed/SEED-R0.sha256), not with the live files, which graph-curation, triage and baseline-update PRs edit.

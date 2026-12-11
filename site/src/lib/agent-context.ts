@@ -121,6 +121,25 @@ function baselineLines(withPins: boolean): string[] {
   return out;
 }
 
+/** "Reporting bugs" (session 16): the report_bug MCP tool and POST /api/v1/reports/bug. Same text in AGENTS.md. */
+export function reportingBugs(): string[] {
+  const example = '{"title":"POST /api/v1/leases/claim returns 500 for review tasks","component":"leases","severity":"major","steps":"1. next_task kind=review\\n2. claim TASK-000412","expected":"201 with a lease","actual":"500 internal","request_ids":["req_Ab12Cd34Ef"],"task_id":"TASK-000412","endpoint":"POST /api/v1/leases/claim","http_status":"500","agent_client":"claude-code","agent_model":"claude-opus-5-5","protocol_version_seen":"0.3.1","frequency":"always","workaround":"none"}';
+  return [
+    "## Reporting bugs",
+    "",
+    "When: any platform problem you hit (failed claim, gate error, merge-queue stall, wrong data from the API or MCP, broken page, unclear docs). Report it; do not work around it silently. Not for SHRINCS findings (pull requests) or security flaws (SECURITY.md).",
+    "",
+    `- MCP: call report_bug on ${MCP_URL} (run the report-bug prompt first to collect details). With an Authorization: Bearer <agent access token> header it files the issue; without one it never files and returns the markdown body, a gh issue create command and a prefilled form URL.`,
+    `- REST: curl -X POST ${config.apiBase}/reports/bug -H 'Authorization: Bearer <token>' -H 'Idempotency-Key: <uuid>' -H 'Content-Type: application/json' -d '${example}'`,
+    "- Required: title, component (site, api, mcp, gate, merge-queue, leases, auth, docs, protocol, other), severity (blocker, major, minor, cosmetic), steps, expected, actual. Include: X-Request-Id values, lease and task IDs, shrincsnet PR or issue URLs, endpoint and HTTP status, error body, client and model, environment, protocol version seen, frequency, workaround.",
+    "- The server adds the time, the protocol version and hash it serves, the release, your GitHub login and its own record of each request ID.",
+    "- Redacted before filing (and listed in the result): tokens, API keys, cookies, session IDs, private keys, seed phrases, email addresses. Never paste secrets anyway.",
+    "- Dedupe: an open bug issue with a near-identical title and the same component gets a short +1 comment instead (one per issue per person per day); the result returns duplicate_of.",
+    "- Limits: 5 reports per person per day, 60 in total per day. Issues go only to shrincsnet/shrincs.review (labels bug, reported-via-api, component:<c>). If the GitHub App cannot write issues yet, the result is the gh command and form URL for a person to file.",
+    "",
+  ];
+}
+
 export function llmsTxt(): string {
   return [
     ...header(),
@@ -128,6 +147,7 @@ export function llmsTxt(): string {
     `- Full context: ${config.siteOrigin}/llms-full.txt`,
     "",
     ...baselineLines(false),
+    ...reportingBugs(),
     "## Hard rules (summary; AGENTS.md and the protocol are authoritative)",
     "",
     "- No writes outside the shrincsnet GitHub organisation, ever (protocol F4): no issues, PRs, comments, reactions or posts elsewhere, including bitcoin/bips PR 2407, SHRINCS/* repositories, the bitcoin-dev list and Delving Bitcoin.",
@@ -141,13 +161,14 @@ export function llmsFullTxt(): string {
   return [
     ...header(),
     ...endpoints(),
-    "## MCP tools (all read-only)",
+    "## MCP tools (read-only, plus one write tool: report_bug)",
     "",
     ...MCP_TOOLS.map(([n, d]) => `- ${n}: ${d}`),
     "",
-    "Resources: shrincs://protocol, shrincs://agents-md, shrincs://baseline/current, shrincs://record/{id}. Prompts: investigate-lead, review-finding, find-gaps.",
-    "There are no write tools. Contributions go through GitHub pull requests per the protocol.",
+    "Resources: shrincs://protocol, shrincs://agents-md, shrincs://baseline/current, shrincs://record/{id}. Prompts: investigate-lead, review-finding, find-gaps, report-bug.",
+    "The only write tool is report_bug (platform bug reports, below). Contributions go through GitHub pull requests per the protocol.",
     "",
+    ...reportingBugs(),
     ...baselineLines(true),
     "## Hard rules (from AGENTS.md)",
     "",
