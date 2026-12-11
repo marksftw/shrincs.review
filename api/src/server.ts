@@ -1,4 +1,5 @@
 // Production entry point: `bun api/src/server.ts`. Configuration via environment (see api/README.md).
+import { asyncLambdaInvoker, autoReviewEnabled, dispatch } from "./autoreview.ts";
 import { BrokerIssueFiler, issueFilerEnabled, lambdaInvoker } from "./issuefiler.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -54,7 +55,17 @@ const reporterBroker = issueFilerEnabled(process.env);
 if (reporterBroker) ctx.issueFiler = new BrokerIssueFiler(await lambdaInvoker(process.env), reporterBroker, config.contentRepo);
 else ctx.issueFilerAbsence = process.env.ISSUE_FILER === "0" ? "disabled" : "unconfigured";
 
-const sweepTimer = setInterval(() => sweep(), 30_000);
+// ADR 0035: automatic AI review. Off with AUTO_REVIEW=0 or without AUTO_REVIEW_FUNCTION_NAME.
+const autoReviewCfg = autoReviewEnabled(process.env);
+if (autoReviewCfg) ctx.autoReview = { ...autoReviewCfg, invoke: await asyncLambdaInvoker(process.env) };
+let dispatching = false;
+const sweepTimer = setInterval(() => {
+  sweep();
+  if (ctx.autoReview && !dispatching) {
+    dispatching = true;
+    void dispatch(ctx).catch((e) => console.log(`ALERT auto-review-failed ${JSON.stringify({ stage: "dispatch", error: String(e).slice(0, 300) })}`)).finally(() => { dispatching = false; });
+  }
+}, 30_000);
 let contentTimer: ReturnType<typeof setInterval> | null = null;
 if (contentSyncOn) {
   const bootInfo = { ...(boot.sha ? { sha: boot.sha } : {}), ...(boot.date ? { date: boot.date } : {}) };

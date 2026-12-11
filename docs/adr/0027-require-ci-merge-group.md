@@ -1,6 +1,7 @@
 # 0027 — Make `ci-merge-group` a required check on Ruleset M
 
-Status: PROPOSED (for the owner). Implemented behind `require_ci_merge_group`, default `false` (no change until switched on).
+Status: ACCEPTED (owner approval, 2026-12-11). Ruleset M now requires `ci-merge-group`; `require_ci_merge_group = true`
+in `infra/envs/prod/launch.tfvars.example`. The variable's default stays `false` (first deploys and staging unchanged).
 Date: 2026-12-11
 Spec references: 03 §2.3 D (Ruleset M), §2.3 E; 01 §5.9 table (`ci-merge-group` "Yes (on merge_group)"), OQ-09;
 ADR 5092 (which made it informational).
@@ -13,7 +14,7 @@ ADR 5092 (which made it informational).
 - Session 12 fixed the data and the test (R0 blobs filled from the audit; the test follows the validator). Nothing
   stops the next disagreement from landing the same way.
 
-## Decision (proposed)
+## Decision
 - Add `ci-merge-group` as a second required check on `M-main`, next to `shrincs-gate`, with `integration_id` = GitHub
   Actions (`ci_merge_group_integration_id`, default 15368, **UNVERIFIED**; set `null` to accept any source).
 - Implemented in `infra/modules/github` as a `dynamic "required_check"` behind `require_ci_merge_group` (default
@@ -41,5 +42,5 @@ ADR 5092 (which made it informational).
 - The alternative, keeping it informational and alerting on a red `main` push run, finds the break after it lands.
 
 ## Consequences
-- Until the owner accepts this and the operator applies it, behaviour is unchanged.
-- If accepted, `infra/modules/github/README.md` (required checks) and ADR 5092 get an "Update" note.
+- Accepted by the owner on 2026-12-11; ruleset M requires `ci-merge-group` next to `shrincs-gate`.
+- `infra/modules/github/README.md` (required checks) and ADR 5092 carry an "Update" note.

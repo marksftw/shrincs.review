@@ -1,4 +1,4 @@
-version: leases-2
+version: leases-3
 heartbeat_interval_minutes: 10
 heartbeat_min_interval_minutes: 5
 expire_after_silence_minutes: 60
@@ -28,7 +28,9 @@ ttl_hours:
 finding_producing_kinds: [area-review, lead-research, refute-attempt, unsolicited-finding]
 review_kinds: [finding-review, object-review, statement-check]
 extra_fnd_ids_per_lease: 4
-release_reasons: [submitted, time-exhausted, blocked-tool, blocked-knowledge, premise-doubtful, already-reported, out-of-scope, cannot-assess, other]
+release_reasons: [submitted, time-exhausted, blocked-tool, blocked-knowledge, premise-doubtful, already-reported, out-of-scope, cannot-assess, other, no-progress]
+# Set only by the sweep (stuck leases below); holders cannot release with them.
+system_release_reasons: [no-progress]
 note_types: [approach, progress, obstacle, outcome]
 note_max_chars: 3000
 notes_per_lease: 15
@@ -41,6 +43,19 @@ hoarding:
   min_slots: 1
 premise_flag_releases: 3
 attention_block_hours: 24
+# Stuck leases (session 21). Progress = a note that does not say blocked/waiting, or a linked submission (heartbeats
+# alone are not progress). A lease is stuck from its last blocked/waiting note, or from `no_progress_minutes` after
+# its last progress (issue time if none). It shows on /me/attention `attention_after_minutes` into being stuck and
+# the sweep releases it (reason no-progress, notes kept, slot freed) `release_after_minutes` into being stuck.
+stuck:
+  no_progress_minutes: 60
+  attention_after_minutes: 30
+  release_after_minutes: 90
+  blocked_note_pattern: "\\b(blocked|waiting|stuck)\\b"
 # Submissions made this soon after the claim are flagged (never blocked) so reviewers look harder (ADR 0032).
 quick_submission_flag_minutes: 5
 reassign_priority_bump: 0
+# Protocol F10 claim-time refusal for the accounts in governance/org-admins.yaml (session 21). OFF for now (owner
+# decision 2026-12-11: the owner's agent keeps working from the owner account for the time being). The list and the
+# check stay; set true to refuse claims and next_task for those accounts.
+refuse_org_admin_claims: false

@@ -1340,3 +1340,76 @@ matches `main-latest.sha256`; `refs/remotes/origin/main` = `714bb7a`. Other `bui
 - Not checked on the real host: whether the instance-role credential lookup (IMDS, 169.254.169.254) needs
   `NO_PROXY`. Credential providers do not use this handler, and IMDS already worked (the broker test from the
   role succeeded).
+
+## Session 21 (2026-12-11, automatic review pipeline, partial)
+
+Next checkpoint tag: `ckpt-33`. Inputs: `main-latest.bundle` sha256 `72839a43…81d0` matches; `origin/main` = `7b3ca0a`.
+
+### Commits
+- `f8b0a5d` Merge main `7b3ca0a` (clean).
+- `26b9208` Auto-review designation (checker, API, MCP, snapshot, hostctl, Lambda), stuck leases and F10 refusal
+  (forked sub-agent, checked here), protocol 0.3.3 draft, ADR 0027 ACCEPTED. Checkpoint `ckpt-32`.
+
+### State
+- `bun run check`: 1 failure (`lambda-env.test.ts`: `auto-reviewer` has no OpenTofu module). 1302 passed, 1 todo.
+
+### Next session, in order
+1. `infra/modules/auto-reviewer` (outside the VPC, 600 s, IAM scoped to the inference profile and its FM ARNs), API-host
+   `lambda:InvokeFunction`, alarms on the two ALERT markers. This makes check green.
+2. ADR 0035; overturn test (fixture with a refuting quorum); site finding/node pages show `designations`.
+3. Item 4 (reviews before new work; review points ≥ area-review points).
+
+### Judgement calls
+- The API holds the day and month budget (SQLite, reserved per item before dispatch). The Lambda checks each call
+  against the item's $2. There is no DynamoDB ledger.
+- Overturn: counted reviews created by `designation.at + appeal_window_days` that reach a decided tally win.
+- Stuck leases: the timing is measured from when a lease becomes stuck (a blocked note, or 60 min with no progress).
+  Attention comes 30 min after that and release 90 min after it, so a silent lease is released about 150 min after
+  its last progress. Re-check against the owner's intent.
+- `governance/org-admins.yaml` lists Rob1Ham as owner; verify it.
+- Rebuild into a DB whose content has decided findings collides on `ledger.seq` (existing behaviour, seen in the
+  test; the test uses the plain fixture).
+
+## Session 22 (2026-12-11, automatic review pipeline finished: OpenTofu, prover rule, overturn, site)
+
+Checkpoint tag: `ckpt-34` (`ckpt-33` already existed: session 21 tagged its hand-off commit `6657462` with it). Sits on `ckpt-33`. `origin/main` = `7b3ca0a` (unchanged).
+
+### Done
+- `infra/modules/auto-reviewer` and prod wiring behind `enable_auto_reviewer` (default `false`):
+  - Lambda `<prefix>-auto-reviewer`: outside the VPC, 600 s, arm64, reserved concurrency 2, async retries 0.
+  - Role: `bedrock:InvokeModel` on `inference-profile/us.anthropic.claude-opus-5-5` and its FM ARNs, the HMAC secret, its log group.
+  - Metric filters (API host log group and Lambda log group) and alarms for `ALERT auto-review-failed` and
+    `ALERT auto-review-budget-exhausted`, plus a Lambda `Errors` alarm.
+  - A separate `aws_iam_role_policy` `auto-reviewer-invoke` on the API host role.
+  - Enabling it only adds resources: `web-host` gains an output (`role_name`) and nothing else.
+  - Tests: `infra/tests/policy/auto-reviewer.test.ts`; `lambda-env.test.ts` and `structure.test.ts` cover it.
+- Prover rule (owner decision 2026-12-11):
+  - Detection: `isProofRelated` (PRF- targets or links, `PIN-*-sa-lean-*`, `PIN-*-libshrincs` at proof paths), plus the model's `proof_related` flag.
+  - The designation is advisory until `shrincs-admin auto-review prover-verified FND-… --evidence "…"`.
+  - DB migration v8; audit op `auto-review.prover-verified`, replayed on rebuild.
+  - Covered by tests and a draft paragraph (7.8a).
+- Overturn test: counted reviews inside the appeal window overturn a refuted designation, the ledger re-settles, and late reviews do not.
+- ADR 0035 written. Site finding and node pages show the designation (forked sub-agent; e2e covers it, including
+  hostile text as text only).
+- Prices: kept at 5 / 25 / 0.5 / 6.25, now labelled upper bounds against the Opus 5.5 list price (4 / 20 / 0.20). A test checks
+  they equal the policy and are at or above list.
+- Item 4, done by a forked sub-agent and checked here:
+  - `api/src/release.ts`: the release is read from `RELEASE_VERSION`, then `RELEASE_FILE` (set in the unit), then `<CONTENT_ROOT>/../release.json`.
+  - `DELETE /api/v1/auth/sessions/current`, plus `/auth/sessions…` aliases, documented in llms.txt.
+  - F10 refusal is behind `refuse_org_admin_claims` (default false) in `policy/leases.yaml`.
+
+### Judgement calls
+- The API host learns `AUTO_REVIEW_FUNCTION_NAME` by hand (api.env), not user data, so the instance is not replaced.
+- After a prover verification, high and critical still need `confirm`.
+- The 404 on session revoke was not reproduced; the likely cause was a path without `/api/v1`, now an alias.
+- No real `tofu plan` was run (no AWS here). "Adds only" rests on the structure: a new module plus one output, checked by the policy test.
+
+### Checkpoint and state
+- `beafb76` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED: 1326 unit, 190 e2e,
+  validate 0 errors). **ckpt-34** = `beafb76`. This hand-off commit sits after the tag (log only).
+- PR body for sessions 21 + 22: `/work/PR-BODY.md` (not committed), with the operator steps and the exact tfvars line.
+
+### Next session, in order
+1. Operator: run `tofu plan` with `enable_auto_reviewer = true` and check that it only adds resources. Confirm the FM ARNs, then follow PR-BODY steps 1-8.
+2. Proof CI containers (issues #305, #306); then prover verification could be recorded from CI evidence, not only by hand.
+3. Item 4 left over from session 21's kickoff list: reviews before new work; review points at least area-review points.

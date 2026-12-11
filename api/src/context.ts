@@ -3,6 +3,7 @@ import { loadGovernance, loadPolicy, type GovernanceRoster, type Policy, type Re
 import type { Db } from "./db.ts";
 import type { GitHubClient } from "./github.ts";
 import type { IssueFiler } from "./bugreport.ts";
+import type { AutoReviewRuntime } from "./autoreview.ts";
 import type { Clock } from "./util.ts";
 
 export interface ApiConfig {
@@ -52,6 +53,8 @@ export interface Deps {
   issueFilerAbsence?: "disabled" | "unconfigured";
   /** Hard budget for the whole filing path in ms (tests); defaults to ISSUE_FILING_BUDGET_MS. */
   issueFilingBudgetMs?: number;
+  /** Automatic AI review (ADR 0035); absent = off (AUTO_REVIEW=0 or no AUTO_REVIEW_FUNCTION_NAME). */
+  autoReview?: AutoReviewRuntime;
 }
 
 export interface Ctx extends Deps {

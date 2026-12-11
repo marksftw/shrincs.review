@@ -11,7 +11,8 @@ import Md from "../../components/Md.astro";
 import Links from "../../components/Links.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
 import ImplementerSection from "../../components/ImplementerSection.astro";
-import { NOINDEX_STATES, findings, graveyard, implementerEntriesFor, nodeIndex, personInfo, policy, reviewMatch, type FindingRow } from "../../lib/data.ts";
+import AutoReviewSection from "../../components/AutoReviewSection.astro";
+import { NOINDEX_STATES, designationFor, findings, graveyard, implementerEntriesFor, nodeIndex, personInfo, policy, reviewMatch, type FindingRow } from "../../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../../lib/config.ts";
 
 export const getStaticPaths = (() => findings.map((f) => ({ params: { id: f.id }, props: { f } }))) satisfies GetStaticPaths;
@@ -31,6 +32,7 @@ const duplicates = Object.entries(o?.duplicate ?? {});
 // Implementer entries (ADR 0025): on the finding itself, and on its reviews.
 const implEntries = implementerEntriesFor(f.id);
 const implReviewEntries = (b?.reviews ?? []).flatMap((r) => implementerEntriesFor(r.data.id));
+const designation = designationFor(f.id);
 ---
 <Base title={`${f.verified ? "" : "[UNVERIFIED CLAIM] "}${f.id}: ${f.title}`} noindex={noindex}>
   <p class="text-sm"><a href="/findings/">Findings</a> / <span class="mono">{f.id}</span></p>
@@ -120,6 +122,8 @@ const implReviewEntries = (b?.reviews ?? []).flatMap((r) => implementerEntriesFo
       </dl>
     </section>
   )}
+
+  {designation && <AutoReviewSection id={f.id} d={designation} overturned={o?.designation?.overturned === true} />}
 
   {implEntries.length + implReviewEntries.length > 0 && <ImplementerSection finding={f.id} entries={implEntries} reviewEntries={implReviewEntries} />}
 

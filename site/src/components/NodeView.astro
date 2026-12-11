@@ -7,7 +7,8 @@ import Md from "./Md.astro";
 import Links from "./Links.astro";
 import StateLabel from "./StateLabel.astro";
 import FollowUpList from "./FollowUpList.astro";
-import { followUps, hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
+import AutoReviewSection from "./AutoReviewSection.astro";
+import { designationFor, followUps, hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../lib/config.ts";
 
 interface Props { node: NodeEntry }
@@ -15,6 +16,7 @@ const { node } = Astro.props;
 const status = nodeStatus(node.id);
 const canonical = hrefFor(node.id);
 const task = tasks.find((t) => t.id === node.id);
+const designation = designationFor(node.id);
 // Fields shown elsewhere on the page or structural.
 const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups"]);
 // Follow-up text is contributor data: shown only through FollowUpList (untrusted container, ADR 0016), never as a raw fact.
@@ -50,6 +52,8 @@ const isPeopleKey = (k: string) => ["asker", "answerer", "asker_credit", "holder
   <h2 id="body-h">Content</h2>
   {node.body.trim() ? <Md text={node.body} /> : <p class="muted">No body text.</p>}
 </section>
+
+{designation && <AutoReviewSection id={node.id} d={designation} />}
 
 <section aria-labelledby="facts-h">
   <h2 id="facts-h">Facts</h2>

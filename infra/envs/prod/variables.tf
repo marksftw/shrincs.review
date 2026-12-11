@@ -115,6 +115,12 @@ variable "enable_orchestrator" {
   default = false
 }
 
+variable "enable_auto_reviewer" {
+  description = "ADR 0035: the auto-reviewer Lambda, its Bedrock-scoped role, the API host invoke grant and the ALERT alarms. Default off."
+  type        = bool
+  default     = false
+}
+
 variable "require_ci_merge_group" {
   description = "ADR 0027 (PROPOSED): make ci-merge-group a required check on Ruleset M (enable_github sessions). Default off."
   type        = bool

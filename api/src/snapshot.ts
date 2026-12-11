@@ -1,4 +1,5 @@
 // ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
+import { allDesignations, replayAutoReview } from "./autoreview.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deriveFollowUps, effectiveKeyring, followUpViews, minisignVerifyKeyring, protocolDate, renderMarkdown, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
@@ -110,6 +111,7 @@ export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
     orchestrator_runs: all<{ data: string }>(ctx.db, "SELECT data FROM orchestrator_runs ORDER BY at").map((r) => JSON.parse(r.data) as ApiSnapshot["orchestrator_runs"][number]),
     follow_ups: followUpItems(ctx),
     implementer: snapshotSection(ctx) as unknown as ApiSnapshot["implementer"],
+    designations: allDesignations(ctx) as unknown as ApiSnapshot["designations"],
   };
 }
 
@@ -258,6 +260,7 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
           run(db, "UPDATE tasks SET flagged = 1 WHERE id = ?", e.object);
           break;
         default:
+          if (replayAutoReview(ctx, e)) break; // ADR 0035: designations, confirmations, clears
           continue;
       }
       replayed++;

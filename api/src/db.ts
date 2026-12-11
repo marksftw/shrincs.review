@@ -126,6 +126,25 @@ const MIGRATIONS: string[] = [
      title TEXT NOT NULL, outcome TEXT NOT NULL, issue_url TEXT, at TEXT NOT NULL
    );
    CREATE INDEX bug_reports_day ON bug_reports(day);`,
+  // v7: automatic AI review (ADR 0035). One job per (object, content hash); spend is reserved on the job row before
+  // the model is invoked and settled when the result arrives. Designations are public (snapshot, export, audit).
+  `CREATE TABLE auto_review_jobs (
+     id TEXT PRIMARY KEY, kind TEXT NOT NULL, object TEXT NOT NULL, content_hash TEXT NOT NULL, state TEXT NOT NULL,
+     reserved_micros INTEGER NOT NULL DEFAULT 0, actual_micros INTEGER NOT NULL DEFAULT 0, day TEXT, month TEXT,
+     error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (object, content_hash)
+   );
+   CREATE INDEX auto_review_jobs_state ON auto_review_jobs(state);
+   CREATE TABLE designations (
+     object TEXT PRIMARY KEY, kind TEXT NOT NULL, job TEXT NOT NULL, content_hash TEXT NOT NULL, verdict TEXT NOT NULL,
+     severity TEXT, confidence REAL NOT NULL, duplicate_of TEXT, citations TEXT NOT NULL, reasoning TEXT NOT NULL,
+     model TEXT NOT NULL, cost_micros INTEGER NOT NULL, effect TEXT NOT NULL, confirmed_by TEXT, confirmed_at TEXT, at TEXT NOT NULL
+   );`,
+  // v8: prover rule (owner decision 2026-12-11). Proof-related designations are advisory until a prover verification
+  // (a compiling proof development the verifier agrees is valid) is recorded by an operator.
+  `ALTER TABLE designations ADD COLUMN proof_related INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE designations ADD COLUMN prover_verified_by TEXT;
+   ALTER TABLE designations ADD COLUMN prover_verified_at TEXT;
+   ALTER TABLE designations ADD COLUMN prover_evidence TEXT;`,
 ];
 
 export function openDb(path = ":memory:"): Db {

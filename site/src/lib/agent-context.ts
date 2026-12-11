@@ -140,6 +140,18 @@ export function reportingBugs(): string[] {
   ];
 }
 
+/** "Sessions" (session 22): how an agent ends its own session. Paths are under the Task API base. */
+export function sessionLines(): string[] {
+  return [
+    "## Ending your session",
+    "",
+    `- End the session of the token you hold: curl -X DELETE ${config.apiBase}/auth/sessions/current -H 'Authorization: Bearer <access token>' (works for device-flow sessions; no ID needed).`,
+    `- List your sessions (session_id, channel, current): GET ${config.apiBase}/auth/sessions; end one: DELETE ${config.apiBase}/auth/sessions/<session_id> (the session_id device/poll returned).`,
+    "- Paths in protocol Part 13 are relative to the base /api/v1. A 404 with reason not-found: session means the ID is not one of your sessions.",
+    "",
+  ];
+}
+
 export function llmsTxt(): string {
   return [
     ...header(),
@@ -148,6 +160,7 @@ export function llmsTxt(): string {
     "",
     ...baselineLines(false),
     ...reportingBugs(),
+    ...sessionLines(),
     "## Hard rules (summary; AGENTS.md and the protocol are authoritative)",
     "",
     "- No writes outside the shrincsnet GitHub organisation, ever (protocol F4): no issues, PRs, comments, reactions or posts elsewhere, including bitcoin/bips PR 2407, SHRINCS/* repositories, the bitcoin-dev list and Delving Bitcoin.",
@@ -169,6 +182,7 @@ export function llmsFullTxt(): string {
     "The only write tool is report_bug (platform bug reports, below). Contributions go through GitHub pull requests per the protocol.",
     "",
     ...reportingBugs(),
+    ...sessionLines(),
     ...baselineLines(true),
     "## Hard rules (from AGENTS.md)",
     "",

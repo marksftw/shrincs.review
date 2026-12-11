@@ -15,6 +15,11 @@ output "role_arn" {
   value       = aws_iam_role.api.arn
 }
 
+output "role_name" {
+  description = "API host role name (modules/auto-reviewer attaches its invoke policy to it)."
+  value       = aws_iam_role.api.name
+}
+
 output "deployer_role_arn" {
   description = "site-deployer role: the only caller of broker-deployer."
   value       = aws_iam_role.deployer.arn

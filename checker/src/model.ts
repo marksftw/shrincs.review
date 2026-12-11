@@ -333,6 +333,8 @@ export interface GovernanceRoster {
   throughput?: { id: number; login?: string; profile: string; reason: string; granted_by: string; granted_at: string; expires: string }[];
   /** Implementer roster (governance/implementers.yaml, ADR 0025). Optional: absent = none. */
   implementers?: Implementer[];
+  /** shrincsnet organisation owners and admins (governance/org-admins.yaml): never issued leases (protocol F10). Optional. */
+  org_admins?: { id: number; login: string; role: "owner" | "admin"; source: string; date: string }[];
 }
 
 /** One implementer roster entry (ADR 0025). Public; changed only by a maintainer-approved platform PR. */

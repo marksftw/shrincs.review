@@ -30,6 +30,10 @@ const SPECS = {
     },
     { closed: true },
   ),
+  org_admins: object(
+    { id: req(int(1)), login: req(LOGIN), role: req(oneOf(["owner", "admin"])), source: req(str), date: req(date) },
+    { closed: true },
+  ),
 } as const;
 
 export function validateGovernance(g: GovernanceRoster): Issue[] {
@@ -37,7 +41,7 @@ export function validateGovernance(g: GovernanceRoster): Issue[] {
   for (const [key, v] of Object.entries(SPECS) as [keyof GovernanceRoster, (typeof SPECS)[keyof typeof SPECS]][]) {
     const c: VCtx = { path: `governance/${key.replace("_", "-")}.yaml`, out };
     const list = g[key] as unknown;
-    if (key === "implementers" && list === undefined) continue; // optional (ADR 0025)
+    if ((key === "implementers" || key === "org_admins") && list === undefined) continue; // optional (ADR 0025; F10 list)
     checkControlChars(list, c, key);
     array(v)(list, c, key);
     if (key === "exceptions" && Array.isArray(list)) out.push(...exceptionIssues(list as TierException[], c.path));

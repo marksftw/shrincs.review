@@ -430,6 +430,40 @@ test("finding page shows the Implementer section beside the outcome, with envelo
   expect(dialog).toBe(false);
 });
 
+test("finding page shows a provisional automatic review; its text is escaped (ADR 0035)", async ({ page }) => {
+  let dialog = false;
+  page.on("dialog", (d) => {
+    dialog = true;
+    void d.dismiss();
+  });
+  await page.goto("/findings/FND-000002/");
+  const sec = page.locator("[data-auto-review='FND-000002']");
+  await expect(sec).toHaveCount(1);
+  await expect(sec.locator("h2")).toHaveText("Automatic review");
+  await expect(sec).toHaveAttribute("data-auto-review-state", "provisional");
+  await expect(sec.locator("[data-auto-review-label]")).toHaveText("provisional");
+  await expect(sec).toContainText("automatic review");
+  await expect(sec.locator("[data-auto-verdict]")).toHaveText("valid");
+  await expect(sec.locator("[data-auto-severity]")).toHaveText("high");
+  await expect(sec.locator("[data-auto-confidence]")).toHaveText("0.72");
+  await expect(sec.locator("[data-auto-model]")).toHaveText("us.anthropic.claude-opus-5-5");
+  await expect(sec.locator("[data-auto-reasoning] [data-untrusted='true']")).toContainText("<script>alert(1)</script> <b>bold</b>");
+  await expect(page.locator("main [data-auto-review] script, main [data-auto-review] b")).toHaveCount(0);
+  expect(dialog).toBe(false);
+});
+
+test("node page shows an advisory (proof-related) automatic review; pages without one have none", async ({ page }) => {
+  await page.goto("/node/CON-one-time-signature/");
+  const sec = page.locator("[data-auto-review='CON-one-time-signature']");
+  await expect(sec).toHaveAttribute("data-auto-review-state", "advisory");
+  await expect(sec.locator("[data-auto-review-note]")).toContainText("undecided until a prover verification is recorded");
+  await expect(sec.locator("[data-auto-verdict]")).toHaveText("needs-info");
+  await page.goto("/node/CON-merkle-tree/");
+  await expect(page.locator("[data-auto-review]")).toHaveCount(0);
+  await page.goto("/findings/FND-000001/");
+  await expect(page.locator("[data-auto-review]")).toHaveCount(0);
+});
+
 test("findings without implementer entries have no Implementer section", async ({ page }) => {
   await page.goto("/findings/FND-000002/");
   await expect(page.locator("[data-implementer-section]")).toHaveCount(0);

@@ -1,6 +1,7 @@
 // Read-only index over the API's last import of main (ctx.repo) for the MCP server (ADR 0029).
 // No second data path: records come from the same RepoContent the API imported at start/after each merge, and tasks
 // from the same DB rows the public /tasks route serves. Built once per imported repo object and cached.
+import { designationLookup, designationRow, publicDesignation } from "../autoreview.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -60,7 +61,11 @@ export interface Corpus {
   builtAt: string;
 }
 
-const cache = new WeakMap<RepoContent, Corpus>();
+const cache = new WeakMap<RepoContent, { c: Corpus; dver: string }>();
+function designationVersion(ctx: Ctx): string {
+  const r = get<{ n: number; m: string | null; c: string | null }>(ctx.db, "SELECT COUNT(*) AS n, MAX(at) AS m, MAX(confirmed_at) AS c FROM designations");
+  return `${r?.n ?? 0}:${r?.m ?? ""}:${r?.c ?? ""}`;
+}
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -92,10 +97,12 @@ function common(d: Record<string, unknown>) {
 export function corpus(ctx: Ctx): Corpus {
   const repo = ctx.repo;
   if (!repo) return emptyCorpus(ctx);
+  // ADR 0035: designations change outcomes without a new import, so they are part of the cache key.
+  const dver = designationVersion(ctx);
   const hit = cache.get(repo);
-  if (hit) return hit;
+  if (hit && hit.dver === dver) return hit.c;
   const c = build(ctx, repo);
-  cache.set(repo, c);
+  cache.set(repo, { c, dver });
   return c;
 }
 
@@ -108,7 +115,7 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
   const put = (e: Entry) => {
     if (!entries.has(e.id)) entries.set(e.id, e);
   };
-  const derived = deriveAll(repo, defaultContext(ctx.policy, repo, ctx.now()));
+  const derived = deriveAll(repo, { ...defaultContext(ctx.policy, repo, ctx.now()), designation: designationLookup(ctx) });
   const outcomes = new Map(derived.findings.map((o) => [o.id, o]));
 
   for (const b of repo.findings) {
@@ -122,6 +129,7 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
         finding_type: d.finding_type, claimed_severity: d.claimed_severity, verified_severity: o?.verified_severity ?? null, task: d.task,
         review_round: o?.review_round ?? 1, reviews: b.reviews.map((r) => r.data.id), decisions: b.decisions.map((x) => x.data.id),
         evidence: b.evidence, withdrawn: !!b.withdrawal, duplicate_of: o?.duplicate_of ?? null,
+        designation: publicDesignation(designationRow(ctx, String(d.id))),
       },
     }));
     for (const r of b.reviews) putReview(r.data as unknown as Record<string, unknown>, r.path, r.body);
@@ -203,6 +211,7 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
     put(mk({
       id: String(d.id), kind: "node", type: str(d.type) || "node", path: n.path, ...common(d), state: derived.nodes[String(d.id)] ?? null,
       text: { title: str(d.title), summary: str(d.summary), body: n.body },
+      facts: { designation: publicDesignation(designationRow(ctx, String(d.id))) },
     }));
   }
   for (const p of repo.pins) {

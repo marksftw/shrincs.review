@@ -1,4 +1,5 @@
 // Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations.
+import { applyResult } from "./autoreview.ts";
 import type { LeaseVerifyResult, QuotaResult } from "@shrincs/checker/internal-dto";
 import { verifyInternal } from "@shrincs/checker/internal-hmac";
 import { appendAudit } from "./audit.ts";
@@ -477,6 +478,8 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
         return { reviewer };
       });
     }
+    case "auto-review.result":
+      return applyResult(ctx, ev, requestId);
     case "question.needs-expert": {
       run(ctx.db, "INSERT OR IGNORE INTO advisory (kind, object, at) VALUES ('needs-expert', ?, ?)", String(ev.object), now);
       return { recorded: true };

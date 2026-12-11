@@ -146,6 +146,27 @@ export interface ApiSnapshot {
   follow_ups?: SnapshotFollowUp[];
   /** Implementer roster and add-only entries (ADR 0025). Public; additive; absent in older snapshots. */
   implementer?: SnapshotImplementer;
+  /** Automatic AI designations (ADR 0035). Public; additive; absent in older snapshots. */
+  designations?: SnapshotDesignation[];
+}
+
+export interface SnapshotDesignation {
+  object: string;
+  kind: "finding" | "object";
+  verdict: "valid" | "invalid" | "duplicate" | "needs-info" | "out-of-scope";
+  severity: string | null;
+  confidence: number;
+  duplicate_of: string | null;
+  citations: { pin: string; path: string; lines?: string; check: string; note?: string }[];
+  reasoning: string;
+  model: string;
+  cost_usd: number;
+  effect: "decides" | "provisional";
+  status: "decided" | "provisional" | "confirmed";
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  at: string;
+  automatic: true;
 }
 
 /** Public implementer data. Reservations are never in a snapshot (ADR 0025). */

@@ -63,8 +63,9 @@ Contributors never get the Admin role. Remove the bypass when a second maintaine
      when new commits are pushed** on; **Require review from Code Owners** on; most recent push approval off;
      conversation resolution off; **Allowed merge methods: Squash** only.
    - **Require status checks to pass:** **Require branches to be up to date** off. Add check **`shrincs-gate`**
-     with source **`shrincs-review-bot`**, not "any source" (T-22). Add **no** `ci.yml` job (`check`,
-     `ci-merge-group`, `infra`) as a required check (ADR 5092). If the picker only lists checks it has seen, open a
+     with source **`shrincs-review-bot`**, not "any source" (T-22). Add **`ci-merge-group`** with source GitHub
+     Actions as a second required check (ADR 0027, accepted; `require_ci_merge_group = true` sets it); no other `ci.yml`
+     job (`check`, `infra`) is required (ADR 5092). If the picker only lists checks it has seen, open a
      test PR first so that hygiene posts `shrincs-gate` once, then come back.
    - **Require merge queue:** merge method **Squash and merge**; build concurrency **50**; minimum group size
      **1**; maximum group size **50**; wait time to meet minimum group size **15** minutes; **Require all queue

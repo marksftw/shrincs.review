@@ -56,7 +56,14 @@ export interface LeasePolicy {
   notes_per_lease: number;
   hoarding: { cannot_assess_per_24h: number; cooldown_hours: number; expiries_per_7d: number; non_submitted_releases_per_7d: number; slot_penalty_days: number; min_slots: number };
   premise_flag_releases: number;
+  /** Release reasons only the system sets (session 21: `no-progress`). Optional. */
+  system_release_reasons?: string[];
+  /** Stuck-lease rule (session 21). Optional: absent = off. */
+  stuck?: { no_progress_minutes: number; attention_after_minutes: number; release_after_minutes: number; blocked_note_pattern: string };
   attention_block_hours: number;
+  /** Protocol F10 claim-time refusal of governance/org-admins.yaml accounts (session 21). Default off (owner decision
+   *  2026-12-11: the owner's agent keeps working from the owner account for now). Absent = off. */
+  refuse_org_admin_claims?: boolean;
 }
 
 export interface LinkTypeRule {

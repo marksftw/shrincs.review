@@ -139,12 +139,59 @@ export function attention(ctx: Ctx, person: number): { blocking_obligations: Att
       items.push({ kind: "overdue-lease", object: l.id, since: due, blocks_leasing: now.getTime() - new Date(due).getTime() > blockAfter, detail: "finish or release" });
     } else if (now.getTime() - new Date(l.last_heartbeat_at).getTime() > 2 * ctx.policy.leases.heartbeat_interval_minutes * MIN) {
       items.push({ kind: "stale-lease", object: l.id, since: l.last_heartbeat_at, blocks_leasing: false, detail: "heartbeat or release" });
+    } else {
+      const st = stuckState(ctx, l, now);
+      if (st && st.attention) {
+        items.push({
+          kind: "stuck-lease", object: l.id, since: st.since, blocks_leasing: false,
+          detail: `${st.why === "blocked" ? "last note says blocked or waiting" : "no note or submission progress"}; post progress, submit or release before ${st.releaseAt} (then released as no-progress)`,
+        });
+      }
     }
   }
   const advisory = all<{ kind: string; object: string }>(ctx.db, "SELECT kind, object FROM advisory ORDER BY at");
   const byKind = new Map<string, string[]>();
   for (const a of advisory) byKind.set(a.kind, [...(byKind.get(a.kind) ?? []), a.object]);
   return { blocking_obligations: items, advisory_queues: [...byKind].map(([kind, list]) => ({ kind, items: list })) };
+}
+
+// ---- stuck leases (session 21) ----------------------------------------------------------------
+
+export interface StuckState {
+  why: "blocked" | "no-progress";
+  /** When the lease became stuck: its last blocked/waiting note, or `no_progress_minutes` after its last progress. */
+  since: string;
+  attention: boolean;
+  release: boolean;
+  releaseAt: string;
+}
+
+/**
+ * Whether an active lease is stuck (policy leases.stuck). Progress is a note that does not say blocked/waiting, or a
+ * linked submission; heartbeats are not progress. Null when the rule is off, the lease has a submission, or it is
+ * not stuck yet.
+ */
+export function stuckState(ctx: Ctx, l: LeaseRow, now: Date): StuckState | null {
+  const rule = ctx.policy.leases.stuck;
+  if (!rule || l.state !== "active") return null;
+  if (get(ctx.db, "SELECT 1 AS x FROM submissions WHERE lease = ? LIMIT 1", l.id)) return null;
+  const pattern = new RegExp(rule.blocked_note_pattern, "i");
+  const notes = all<{ content: string; at: string }>(ctx.db, "SELECT content, at FROM notes WHERE lease = ? ORDER BY seq", l.id);
+  const last = notes[notes.length - 1];
+  let why: StuckState["why"];
+  let since: number;
+  if (last && pattern.test(last.content)) {
+    why = "blocked";
+    since = new Date(last.at).getTime();
+  } else {
+    const progress = [l.issued_at, ...notes.map((n) => n.at)].reduce((a, b) => (a > b ? a : b));
+    why = "no-progress";
+    since = new Date(progress).getTime() + rule.no_progress_minutes * MIN;
+  }
+  const t = now.getTime();
+  if (t < since) return null;
+  const releaseAt = since + rule.release_after_minutes * MIN;
+  return { why, since: iso(new Date(since)), attention: t >= since + rule.attention_after_minutes * MIN, release: t >= releaseAt, releaseAt: iso(new Date(releaseAt)) };
 }
 
 // ---- eligibility (REQ-542, REQ-593) -------------------------------------------------------------
@@ -266,7 +313,18 @@ function capabilityOf(p: PersonRow, override: unknown): Capability {
   };
 }
 
+/** Protocol F10: an organisation owner or admin account (governance/org-admins.yaml) can never submit. */
+export function orgAdminEntry(ctx: Ctx, p: Pick<PersonRow, "id" | "login">): { login: string; role: string } | undefined {
+  return (ctx.governance.org_admins ?? []).find((a) => a.id === p.id || (!!p.login && a.login.toLowerCase() === p.login.toLowerCase()));
+}
+
+export const ORG_ADMIN_REFUSAL =
+  "org-admin-account: protocol F10 forbids working with an organisation owner or admin GitHub account, so this account can never submit. " +
+  "Sign in with a separate non-admin GitHub account and declare it in governance/conflicts.yaml (relationship: second account of this login) before claiming tasks.";
+
 function preflight(ctx: Ctx, p: PersonRow, wantResearch: boolean): void {
+  // Behind policy leases.refuse_org_admin_claims, default off (owner decision 2026-12-11; protocol 0.3.3 draft).
+  if (ctx.policy.leases.refuse_org_admin_claims === true && orgAdminEntry(ctx, p)) throw new ApiError("not-eligible", ORG_ADMIN_REFUSAL);
   const m = mode(ctx);
   if (m === "paused") throw new ApiError("paused", "global-pause");
   if (m === "degraded-no-leases" && wantResearch) throw new ApiError("paused", "degraded-no-leases");
@@ -589,7 +647,9 @@ export function release(ctx: Ctx, person: number, id: string, body: Record<strin
   return tx(ctx.db, () => {
     const l = holderLease(ctx, person, id);
     const reason = body.reason;
-    if (typeof reason !== "string" || !ctx.policy.leases.release_reasons.includes(reason)) throw new ApiError("invalid-input", `reason must be one of ${ctx.policy.leases.release_reasons.join(",")}`);
+    const systemOnly = ctx.policy.leases.system_release_reasons ?? [];
+    const allowed = ctx.policy.leases.release_reasons.filter((r) => !systemOnly.includes(r));
+    if (typeof reason !== "string" || !allowed.includes(reason)) throw new ApiError("invalid-input", `reason must be one of ${allowed.join(",")}`);
     if (l.state === "released" && l.release_reason === reason) return { lease: leasePublic(ctx, l), replayed: true };
     if (l.state !== "active") throw new ApiError("invalid-input", `lease-${l.state}`);
     const now = ctx.now();
@@ -625,14 +685,26 @@ export function release(ctx: Ctx, person: number, id: string, body: Record<strin
 // ---- expiry sweep ------------------------------------------------------------------------------------
 
 /** Timer-driven expiry (§4.5) plus housekeeping. Idempotent. */
-export function sweep(ctx: Ctx, now: Date = ctx.now(), requestId = `sweep-${now.toISOString()}`): { expired: string[] } {
+export function sweep(ctx: Ctx, now: Date = ctx.now(), requestId = `sweep-${now.toISOString()}`): { expired: string[]; released: string[] } {
   const expired: string[] = [];
+  const released: string[] = [];
   tx(ctx.db, () => {
     for (const l of all<LeaseRow>(ctx.db, "SELECT * FROM leases WHERE state = 'active' AND (expires_at <= ? OR hard_deadline <= ?)", iso(now), iso(now))) {
       const at = l.expires_at < l.hard_deadline ? l.expires_at : l.hard_deadline;
       run(ctx.db, "UPDATE leases SET state = 'expired', ended_at = ? WHERE id = ?", at, l.id);
       appendAudit(ctx.db, { at: iso(now), actor: "system:sweeper", op: "lease.expire", object: l.id, prior_state: "active", new_state: "expired", reason: at === l.hard_deadline ? "hard-deadline" : "heartbeat-silence", request_id: requestId, data: { ended_at: at } });
       expired.push(l.id);
+    }
+    // Stuck leases (session 21): release as no-progress; notes stay, the slot frees (state leaves 'active').
+    for (const l of all<LeaseRow>(ctx.db, "SELECT * FROM leases WHERE state = 'active' ORDER BY id")) {
+      const st = stuckState(ctx, l, now);
+      if (!st?.release) continue;
+      run(ctx.db, "UPDATE leases SET state = 'released', release_reason = 'no-progress', ended_at = ? WHERE id = ?", iso(now), l.id);
+      appendAudit(ctx.db, {
+        at: iso(now), actor: "system:sweeper", op: "lease.release", object: l.id, prior_state: "active", new_state: "released", reason: "no-progress", request_id: requestId,
+        data: { ended_at: iso(now), release_reason: "no-progress", stuck: st.why, stuck_since: st.since },
+      });
+      released.push(l.id);
     }
     run(ctx.db, "DELETE FROM idempotency WHERE at < ?", iso(new Date(now.getTime() - Number(ctx.policy.rates.idempotency_window_hours ?? 24) * HOUR)));
     run(ctx.db, "DELETE FROM deliveries WHERE at < ?", iso(new Date(now.getTime() - DAY)));
@@ -647,7 +719,7 @@ export function sweep(ctx: Ctx, now: Date = ctx.now(), requestId = `sweep-${now.
     const p = personRow(ctx, id);
     if (p) syncException(ctx, p, requestId);
   }
-  return { expired };
+  return { expired, released };
 }
 
 // ---- submissions (receipt_time, REQ-733) ----------------------------------------------------------------

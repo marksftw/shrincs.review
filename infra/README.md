@@ -14,6 +14,7 @@ Providers (exact pins, lock files for linux_amd64 and linux_arm64 committed): `h
 | Main VPC `10.42.0.0/16`, public subnet | Egress proxy `t4g.nano` (squid, per-source allow-lists). The only internet path for private hosts; there is no NAT gateway | `modules/egress-proxy` |
 | Main VPC, private API subnet | API host `t4g.medium`, **no public IP, no public ingress**. CloudFront reaches it through a VPC origin over HTTP on port 8080. S3/DynamoDB through gateway endpoints, everything else through the proxy | `modules/web-host` |
 | Main VPC, private orchestrator subnet | Orchestrator Lambda (`enable_orchestrator`), egress only through the proxy | `modules/orchestrator` |
+| Outside the VPC | `auto-reviewer` Lambda (`enable_auto_reviewer`, ADR 0035): Bedrock profile only, HMAC secret only, API host invoke grant, ALERT alarms | `modules/auto-reviewer` |
 | Runner VPC `10.43.0.0/16` (no IGW, NAT or peering; S3 endpoint and DNS Firewall only) | One job VM per job and one checker VM per verdict (`enable_runner_fleet`) | `modules/network`, `modules/runner-fleet` |
 | Lambdas outside the VPC | webhook-ingest, hygiene, merge-queue, reconciler, sweeper, brokers (one per caller), site-deployer; with the fleet: dispatcher, result-collector, reaper | `modules/github-app-broker`, `modules/web-host`, `modules/runner-fleet` |
 | CloudFront + ACM + S3 | Site distribution for `site_hostnames` (+ apex and `www` at launch) and the artifacts distribution. Certificates only from ACM; CAA allows only `amazon.com` | `modules/web-host`, `modules/dns` |
@@ -32,7 +33,7 @@ The decisions behind this layout: ADR 5001 (private API host and boot), 5002 (eg
 | `artifacts_hostname` | `artifacts.shrincs.review` | Cookie-less job-log host |
 | `launch` | `false` | `false`: no record at the apex or `www` is created or changed. `true`: apex alias, `www` CNAME (redirected to the apex by a CloudFront Function), apex CAA and `_dmarc`. The apex MX (SES inbound), the DKIM CNAMEs and the SPF TXT are never touched (ADR 5081) |
 | `enable_prelaunch_brokers` | `true` | `broker-webhost` and `broker-deployer` (`contents:read` on the private repo) exist |
-| `enable_runner_fleet`, `enable_orchestrator`, `enable_github` | `false` | The first deploy omits these modules |
+| `enable_runner_fleet`, `enable_orchestrator`, `enable_github`, `enable_auto_reviewer` | `false` | The first deploy omits these modules |
 
 See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.
 
@@ -47,7 +48,7 @@ See `envs/prod/staging.tfvars.example` and `envs/prod/launch.tfvars.example`.
    tofu apply bootstrap.plan
    ```
    Then uncomment the backend in `bootstrap/versions.tf` and run `tofu init -migrate-state`. Confirm the GuardDuty detector and the analyzer exist.
-3. **Register the GitHub Apps first** (owner actions 5 and 6; the webhook can stay inactive until step 7) and put `bot_app_id`/`bot_installation_id` in the tfvars: a precondition stops the plan while an enabled broker has no App ID. Then **build the Lambda zips** into repo-root `dist/lambda/<name>.zip` (`webhook-ingest`, `hygiene`, `broker`, `merge-queue`, `reconciler`, `sweeper`, `site-deployer`; plus `dispatcher`, `result-collector`, `reaper`, `orchestrator` when those switches are on). Each function's environment is exactly its `REQUIRED_ENV` (`tests/policy/lambda-env.test.ts`). `lambda_dist_dir` overrides the path. A `check` block warns at plan time when a zip is missing.
+3. **Register the GitHub Apps first** (owner actions 5 and 6; the webhook can stay inactive until step 7) and put `bot_app_id`/`bot_installation_id` in the tfvars: a precondition stops the plan while an enabled broker has no App ID. Then **build the Lambda zips** into repo-root `dist/lambda/<name>.zip` (`webhook-ingest`, `hygiene`, `broker`, `merge-queue`, `reconciler`, `sweeper`, `site-deployer`; plus `dispatcher`, `result-collector`, `reaper`, `orchestrator`, `auto-reviewer` when those switches are on). Each function's environment is exactly its `REQUIRED_ENV` (`tests/policy/lambda-env.test.ts`). `lambda_dist_dir` overrides the path. A `check` block warns at plan time when a zip is missing.
 4. **Create the artifacts bucket and upload the API host release.** The bucket is created by the first apply, so run a targeted apply first:
    ```
    cd infra/envs/prod

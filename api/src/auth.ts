@@ -250,15 +250,15 @@ export function refreshSession(ctx: Ctx, refreshToken: string, requestId: string
   return res;
 }
 
-export function listSessions(ctx: Ctx, person: number): Record<string, unknown>[] {
+export function listSessions(ctx: Ctx, person: number, currentId?: string): Record<string, unknown>[] {
   return all<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE person = ? AND revoked_at IS NULL AND (refresh_expires > ? OR access_expires > ?) ORDER BY created_at", person, iso(ctx.now()), iso(ctx.now()))
-    .map((s) => ({ session_id: s.id, role: s.role, channel: s.channel, created_at: s.created_at, access_expires_at: s.access_expires, refresh_expires_at: s.refresh_expires }));
+    .map((s) => ({ session_id: s.id, role: s.role, channel: s.channel, created_at: s.created_at, access_expires_at: s.access_expires, refresh_expires_at: s.refresh_expires, current: s.id === currentId }));
 }
 
 export function revokeSession(ctx: Ctx, person: number, sessionId: string, requestId: string): Record<string, unknown> {
   return tx(ctx.db, () => {
     const s = get<SessionRow>(ctx.db, "SELECT * FROM sessions WHERE id = ? AND person = ?", sessionId, person);
-    if (!s) throw new ApiError("invalid-input", "not-found: session", undefined, 404);
+    if (!s) throw new ApiError("invalid-input", "not-found: session (use session_id from device/poll or GET /api/v1/auth/sessions, or DELETE /api/v1/auth/sessions/current)", undefined, 404);
     if (!s.revoked_at) {
       run(ctx.db, "UPDATE sessions SET revoked_at = ? WHERE id = ?", iso(ctx.now()), s.id);
       appendAudit(ctx.db, { at: iso(ctx.now()), actor: `u${person}`, op: "auth.session.revoke", object: s.id, prior_state: "active", new_state: "revoked", request_id: requestId });

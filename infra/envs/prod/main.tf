@@ -214,6 +214,21 @@ module "orchestrator" {
   monthly_cap_usd          = var.llm_monthly_cap_usd
 }
 
+# ADR 0035: automatic AI review. Additive only: a new function, role, log group, alarms and a separate policy on the
+# API host role. The host learns the function name from AUTO_REVIEW_FUNCTION_NAME in /etc/shrincs/api.env (by hand).
+module "auto_reviewer" {
+  count                    = var.enable_auto_reviewer ? 1 : 0
+  source                   = "../../modules/auto-reviewer"
+  name_prefix              = var.name_prefix
+  region                   = var.region
+  task_api_base            = local.task_api
+  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
+  lambda_dist_dir          = var.lambda_dist_dir
+  api_host_role_name       = module.web_host.role_name
+  api_log_group_name       = module.web_host.log_group_name
+  alerts_topic_arn         = module.observability.alerts_topic_arn
+}
+
 module "dns" {
   source                        = "../../modules/dns"
   zone_id                       = data.aws_route53_zone.this.zone_id

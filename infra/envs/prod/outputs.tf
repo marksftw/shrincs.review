@@ -121,3 +121,8 @@ output "runner_results_bucket" {
 output "runner_role_id" {
   value = one(module.runner_fleet[*].runner_role_id)
 }
+
+output "auto_reviewer_function_name" {
+  description = "ADR 0035: AUTO_REVIEW_FUNCTION_NAME for /etc/shrincs/api.env (null when enable_auto_reviewer = false)."
+  value       = one(module.auto_reviewer[*].function_name)
+}

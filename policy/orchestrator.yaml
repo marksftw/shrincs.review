@@ -1,6 +1,7 @@
 # Meta-orchestrator caps and budgets (01 §8, REQ-801, REQ-803, REQ-812, REQ-816, §17 row 12; 03 §2.3 C).
 # The orchestrator Lambda embeds the same values (infra/lambdas/orchestrator/policy.ts); a unit test keeps them equal.
-# Prices are UNVERIFIED placeholders: replace them with the provider's published price list before launch.
+# Prices are UPPER BOUNDS, at or above the published list price (Opus 5.5 list: $4 input, $20 output, $0.20 cache read
+# per million tokens). Bedrock's own rate for the inference profile is not verified; budgets computed with these over-reserve.
 version: orchestrator-1
 budget:
   monthly_cap_usd: 1000          # REQ-803, C16
@@ -40,5 +41,5 @@ model_calls:
   max_lines_per_item: 400
   max_line_ranges_per_item: 3
   max_quote_lines: 8
-prices_usd_per_mtok:             # UNVERIFIED placeholder prices: check the Bedrock price list for the inference profile
+prices_usd_per_mtok:             # UPPER BOUNDS (>= list $4 / $20 / $0.20 cache read); Bedrock rate not verified
   "bedrock:us.anthropic.claude-opus-5-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 }

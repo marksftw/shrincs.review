@@ -1,4 +1,5 @@
 // Task API (01 §6) as a Hono app. createApp(deps) wires routes to the service modules.
+import { allDesignations, designationRow, publicDesignation } from "./autoreview.ts";
 import type { OrchestratorCredentialResponse } from "@shrincs/checker/internal-dto";
 import { Hono, type Context } from "hono";
 import { listAudit, verifyDbChain } from "./audit.ts";
@@ -218,6 +219,12 @@ export function createApp(deps: Deps): App {
     return { status: 200, body: p };
   }));
   app.get("/api/v1/status", (c) => cached(c, () => ({ status: 200, body: statusObject(ctx) })));
+  // ADR 0035: automatic designations (public; also in the snapshot and MCP `get` / `list_findings`).
+  app.get("/api/v1/designations", (c) => cached(c, () => ({ status: 200, body: { designations: allDesignations(ctx) } })));
+  app.get("/api/v1/designations/:id", (c) => cached(c, () => {
+    const d = publicDesignation(designationRow(ctx, c.req.param("id")));
+    return d ? { status: 200, body: d } : { status: 404, body: { error: "invalid-input", reason: "not-found: designation" } };
+  }));
   // Static 15 s-cached queue snapshot (03 §2.3 A abuse limits; ADR 5014).
   app.get("/api/v1/queue", (c) => cached(c, () => ({ status: 200, body: queueSnapshot(ctx) })));
   app.get("/api/v1/tasks", (c) => cached(c, () => {
@@ -337,11 +344,19 @@ export function createApp(deps: Deps): App {
     return c.json(refreshSession(ctx, body.refresh_token, c.get("requestId")));
   });
   app.post("/api/v1/auth/recheck-tier", (c) => mutate(c, (a) => recheckTier(ctx, a.person, c.get("requestId"))));
-  app.get("/api/v1/auth/sessions", (c) => {
-    const a = requireAuth(c);
-    return c.json({ sessions: listSessions(ctx, a.person) });
-  });
-  app.delete("/api/v1/auth/sessions/:id", (c) => mutate(c, (a) => revokeSession(ctx, a.person, c.req.param("id"), c.get("requestId"))));
+  // Sessions (protocol Part 13, base /api/v1). `current` = the session of the bearer token itself (no ID needed; works
+  // for device, run and browser sessions). /auth/sessions[/...] without /api/v1 are aliases: /auth/* is routed to the
+  // API too, and agents reading the Part 13 table without its base got a route 404 there (session 22).
+  for (const base of ["/api/v1/auth/sessions", "/auth/sessions"]) {
+    app.get(base, (c) => {
+      const a = requireAuth(c);
+      return c.json({ sessions: listSessions(ctx, a.person, a.session.id) });
+    });
+    app.delete(`${base}/:id`, (c) => mutate(c, (a) => {
+      const id = c.req.param("id");
+      return revokeSession(ctx, a.person, id === "current" ? a.session.id : id, c.get("requestId"));
+    }));
+  }
 
   // Browser web flow (maintainers, badge confirmations). GitHub interaction is behind GitHubClient.
   app.get("/auth/github/login", (c) => {

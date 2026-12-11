@@ -33,7 +33,7 @@ Public (15 s cached, per-address rate limit): `GET /api/v1/protocol/:version`, `
 `/snapshot`; `GET /findings/:id` (intake HTML, CSP, noindex).
 
 Auth: `POST /api/v1/auth/device/start`, `/device/poll`, `/refresh`, `/recheck-tier`; `GET /auth/sessions`,
-`DELETE /auth/sessions/:id`; browser flow `GET /auth/github/login`, `/auth/github/callback`.
+`DELETE /auth/sessions/:id` (`:id` = `current` ends the calling session; `/auth/sessions` without `/api/v1` is an alias); browser flow `GET /auth/github/login`, `/auth/github/callback`.
 
 Contributor (Bearer token, `Idempotency-Key` on mutations): `GET /me`, `PUT /me/profile`, `GET /me/attention`,
 `GET /me/ledger`, `POST /leases/next`, `/leases/claim`, `/leases/:id/heartbeat|extend|notes|release|submissions`,

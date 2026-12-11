@@ -8,7 +8,7 @@ import {
   deriveFinding, deriveFollowUps, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, effectiveKeyring, minisignVerifyKeyring, parseKeyring, protocolDate,
   type ApiSnapshot, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
-  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotTaskLive, type TaskFrontMatter,
+  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotDesignation, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotTaskLive, type TaskFrontMatter,
   type TaskState, type Tier,
 } from "@shrincs/checker";
 import { API_SNAPSHOT, CONTENT_ROOT, REPO_ROOT, config } from "./config.ts";
@@ -133,10 +133,36 @@ function leaseSubject(task: string): string | null {
   return t?.data.targets?.find((x) => x.startsWith("FND-")) ?? null;
 }
 
+// ---------------------------------------------------------------- automatic designations (ADR 0035)
+
+/**
+ * A designation as the site shows it. The snapshot shape plus the prover-rule fields (optional: absent in older
+ * snapshots). All text in it is model output about contributor data: untrusted, rendered escaped only.
+ */
+export type SiteDesignation = SnapshotDesignation & {
+  advisory?: boolean;
+  proof_related?: boolean;
+  prover_verification?: { at?: string; by?: string | null; evidence?: string } | null;
+};
+export const designations = new Map<string, SiteDesignation>(
+  ((snapshot as { designations?: SiteDesignation[] }).designations ?? []).filter((d) => d && typeof d.object === "string").map((d) => [d.object, d]),
+);
+export function designationFor(id: string): SiteDesignation | undefined {
+  return designations.get(id);
+}
+
 export const deriveCtx: DeriveContext = {
   policy,
   people: reviewerInfo,
   now: NOW,
+  // Same lookup as the API (api/src/autoreview.ts designationLookup), so site states match the API's.
+  designation: (id) => {
+    const d = designations.get(id);
+    if (!d) return undefined;
+    // Prover rule (owner decision 2026-12-11): pass the advisory flags through for a checker that reads them.
+    const prover = { advisory: d.advisory === true || d.proof_related === true, proof_related: d.proof_related === true, prover_verified: !!d.prover_verification };
+    return { ...prover, object: d.object, verdict: d.verdict, severity: (d.severity ?? null) as Severity | null, duplicate_of: d.duplicate_of ?? null, effect: d.effect, confirmed: d.status === "confirmed", at: d.at };
+  },
   activeReviewLeases: (fid) =>
     snapshot.leases.filter((l) => l.state === "active" && l.kind === "finding-review" && leaseSubject(l.task) === fid).length,
 };

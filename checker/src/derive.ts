@@ -8,6 +8,7 @@ import type {
 import { activeException, activeImplementers } from "./governance.ts";
 import { GRAVEYARD_REASONS, SEVERITIES } from "./model.ts";
 import type { Policy } from "./policy.ts";
+import { designationAdvisory, designationState, type Designation } from "./auto-review.ts";
 
 export interface ReviewerInfo {
   tier: Tier;
@@ -32,6 +33,8 @@ export interface DeriveContext {
   /** Reviews flagged `hygiene:echo-review` (REQ-595); each flagged round needs extra independent reviews. */
   echoReview?: (reviewId: string) => boolean;
   /** Finding IDs whose PR is merged. Findings in the repo are merged by definition; intake comes from the API. */
+  /** Automatic AI designation for a finding or graph object (ADR 0035). Absent = none. */
+  designation?: (subjectId: string) => Designation | undefined;
 }
 
 export interface CountedReview {
@@ -75,6 +78,8 @@ export interface FindingOutcome {
   withdrawn_after_refutation?: boolean;
   /** The round went through escalation (additive). */
   escalated?: boolean;
+  /** ADR 0035: the automatic designation and whether it set the state (additive). */
+  designation?: { verdict: string; severity: Severity | null; effect: string; confirmed: boolean; at: string; applied: boolean; overturned: boolean; advisory: boolean; proof_related: boolean; prover_verified: boolean };
 }
 
 export interface DerivedGraveyardEntry {
@@ -306,6 +311,35 @@ export function deriveFinding(bundle: FindingBundle, ctx: DeriveContext): Findin
     decided = { state: "reopened", explanation: `${dec?.data.id} reopened the finding into round ${round}` };
     decidedBy = dec?.data.id;
   }
+  // ADR 0035: the automatic designation decides when the counted reviews filed within the appeal window after it
+  // have not reached a decision of their own (those overturn it). Decisions below still override both.
+  let designationInfo: FindingOutcome["designation"];
+  const des = ctx.designation?.(f.id);
+  if (des) {
+    const dstate = designationState(des);
+    const windowEnd = new Date(Date.parse(des.at) + Number(ctx.policy.quorum.appeal_window_days ?? 14) * DAY_MS).toISOString().slice(0, 10);
+    const inWindow = reviews.filter((r) => String(r.created ?? "").slice(0, 10) <= windowEnd);
+    const byReviews = evaluateRound(f.id, f.claimed_severity, round, inWindow, ctx);
+    const reviewsDecided = TERMINAL_BY_REVIEW.has(byReviews.state);
+    let applied = false;
+    if (reviewsDecided) {
+      decided = byReviews;
+    } else if (dstate) {
+      decided = {
+        state: dstate,
+        verified: dstate === "accepted" ? (des.severity ?? f.claimed_severity) : undefined,
+        duplicate_of: dstate === "duplicate" ? (des.duplicate_of ?? undefined) : undefined,
+        escalated: decided.escalated,
+        explanation: `automatic designation ${des.verdict}${des.severity ? ` (${des.severity})` : ""} on ${des.at.slice(0, 10)}${des.effect === "provisional" ? ", confirmed by a maintainer" : ""}`,
+      };
+      applied = true;
+    } else if (designationAdvisory(des)) {
+      decided = { ...decided, explanation: `${decided.explanation}; automatic designation ${des.verdict} is advisory: proof-related findings are decided only after a prover verification is recorded` };
+    } else if (des.effect === "provisional" && !des.confirmed && des.verdict === "valid") {
+      decided = { ...decided, explanation: `${decided.explanation}; automatic designation valid (${des.severity}) is provisional until a maintainer confirms it` };
+    }
+    designationInfo = { verdict: des.verdict, severity: des.severity, effect: des.effect, confirmed: des.confirmed, at: des.at, applied, overturned: reviewsDecided && dstate !== null && byReviews.state !== dstate, advisory: designationAdvisory(des), proof_related: des.proof_related === true, prover_verified: des.prover_verified === true };
+  }
   // Decisions in the current round override the review tally (maintainer-decision, appeal, rescope).
   for (const dec of decisions.slice(lastRoundDecision + 1)) {
     const d = dec.data;
@@ -368,6 +402,7 @@ export function deriveFinding(bundle: FindingBundle, ctx: DeriveContext): Findin
     decided_by: decidedBy,
     withdrawn_after_refutation: withdrawnAfterRefutation,
     escalated: decided.escalated,
+    ...(designationInfo ? { designation: designationInfo } : {}),
   };
 }
 
@@ -385,15 +420,37 @@ export function deriveNodeStatus(
 ): NodeStatus {
   if (node.data.deprecated || supersededBy.length > 0) return "deprecated";
   const mine = reviews.filter((r) => r.data.subject === node.data.id);
-  if (mine.length === 0) return "draft";
+  const des = ctx.designation?.(String(node.data.id));
+  if (mine.length === 0 && !des) return "draft";
+  if (mine.length === 0 && des) return designationNodeStatus(des) ?? "draft";
   const round = Math.max(...mine.map((r) => r.data.review_round ?? 1));
   const t = tally(classifyReviews(node.data.id, node.data.authors ?? [], mine, round, ctx));
   const need = ctx.policy.quorum.curated_node;
   const accepted = t.S.length >= need.accept_supporting && (node.data.type !== "explainer" || Number(ctx.policy.quorum.deliverables.explainer_badge_approvals ?? 1) === 0 || t.S.some((r) => r.human_badge));
   const rejected = t.R.length >= need.reject_refuting;
+  // ADR 0035: the designation counts as the accepting or rejecting review; counted reviews that reach the other
+  // threshold within the appeal window overturn it.
+  const dn = des ? designationNodeStatus(des) : null;
+  if (des && dn && !accepted && !rejected) {
+    const windowEnd = new Date(Date.parse(des.at) + Number(ctx.policy.quorum.appeal_window_days ?? 14) * DAY_MS).toISOString().slice(0, 10);
+    const inWin = tally(classifyReviews(node.data.id, node.data.authors ?? [], mine.filter((r) => String(r.data.created ?? "").slice(0, 10) <= windowEnd), round, ctx));
+    if (dn === "accepted" && inWin.R.length >= need.reject_refuting) return "rejected";
+    if (dn === "rejected" && inWin.S.length >= need.accept_supporting) return "accepted";
+    return dn;
+  }
   if (rejected && !accepted) return "rejected";
   if (accepted && !rejected) return "accepted";
   return "draft"; // ADR-1002: both thresholds met → stays draft for a maintainer decision.
+}
+
+const DAY_MS = 86_400_000;
+const TERMINAL_BY_REVIEW = new Set<FindingState>(["accepted", "refuted", "duplicate", "rescoped"]);
+
+function designationNodeStatus(d: Designation): NodeStatus | null {
+  if (designationAdvisory(d)) return null;
+  if (d.verdict === "valid") return "accepted";
+  if (d.verdict === "invalid" || d.verdict === "out-of-scope" || d.verdict === "duplicate") return "rejected";
+  return null;
 }
 
 /** A lease released without submission (REQ-342), as the API exports it. */

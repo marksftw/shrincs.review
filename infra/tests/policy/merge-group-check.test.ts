@@ -1,4 +1,4 @@
-// ADR 0027 (PROPOSED): `ci-merge-group` can be made a required check on Ruleset M behind a variable that defaults
+// ADR 0027 (ACCEPTED): `ci-merge-group` can be made a required check on Ruleset M behind a variable that defaults
 // to the ADR 5092 behaviour (only `shrincs-gate` required).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,6 +25,6 @@ describe("ci-merge-group as a required check (ADR 0027)", () => {
     expect(code("envs/prod/main.tf")).toMatch(/require_ci_merge_group\s*=\s*var\.require_ci_merge_group/);
     const ci = readFileSync(join(INFRA, "../.github/workflows/ci.yml"), "utf8");
     expect(ci).toMatch(/\n  ci-merge-group:\n    if: github\.event_name == 'merge_group'/);
-    expect(read(join(INFRA, "envs/prod/launch.tfvars.example"))).toContain("# require_ci_merge_group = true");
+    expect(read(join(INFRA, "envs/prod/launch.tfvars.example"))).toMatch(/^require_ci_merge_group = true\b/m);
   });
 });

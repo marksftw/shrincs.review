@@ -2,6 +2,7 @@
 // Validate and cap -> redact -> format markdown -> dedupe against open `bug` issues -> file (or +1) through the
 // issue filer, or return a ready `gh issue create` command and a prefilled form URL when no filer with
 // `issues: write` is configured. Filing only ever targets ctx.config.contentRepo (shrincsnet/shrincs.review, F4).
+import { releaseVersion } from "./release.ts";
 import { all, get, run, tx } from "./db.ts";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
@@ -148,7 +149,7 @@ function serverFacts(ctx: Ctx, b: BugInput, reporter: string | null): ServerFact
     const rows = all<{ op: string; at: string; new_state: string | null }>(ctx.db, "SELECT op, at, new_state FROM audit WHERE request_id = ? ORDER BY seq LIMIT 5", id);
     return { id, recorded: rows.length ? rows.map((r) => `${r.op}${r.new_state ? ` → ${r.new_state}` : ""} at ${r.at}`).join("; ") : "no state change recorded (a rejected request leaves none)" };
   });
-  return { reported_at: iso(ctx.now()), protocol_version: ctx.config.protocolVersion, protocol_sha256: proto?.sha256 ?? "", release: process.env.RELEASE_VERSION ?? "dev", reporter, requests };
+  return { reported_at: iso(ctx.now()), protocol_version: ctx.config.protocolVersion, protocol_sha256: proto?.sha256 ?? "", release: releaseVersion(), reporter, requests };
 }
 
 // ---- filing -------------------------------------------------------------------------------------------------

@@ -51,6 +51,7 @@ const sources: Record<string, () => string> = {
   "result-collector": () => fnBody(RF, "fn") + caps() + entry(hcl(RF), "fn_env", "result-collector"),
   reaper: () => fnBody(RF, "fn") + caps() + entry(hcl(RF), "fn_env", "reaper"),
   orchestrator: () => fnBody("modules/orchestrator/main.tf", "orchestrator"),
+  "auto-reviewer": () => fnBody("modules/auto-reviewer/main.tf", "auto_reviewer"),
   "site-deployer": () => fnBody("modules/web-host/main.tf", "deployer"),
   "mail-forwarder": () => fnBody("envs/mail/main.tf", "forwarder"),
   // Lambda@Edge: REQUIRED_ENV is empty and the function must have no environment block (ADR 5072).

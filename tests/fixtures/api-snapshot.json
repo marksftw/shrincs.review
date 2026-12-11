@@ -892,5 +892,45 @@
         }
       }
     ]
-  }
+  },
+  "designations": [
+    {
+      "object": "FND-000002",
+      "kind": "finding",
+      "verdict": "valid",
+      "severity": "high",
+      "confidence": 0.72,
+      "duplicate_of": null,
+      "citations": [],
+      "reasoning": "The two readings differ at the boundary. <script>alert(1)</script> <b>bold</b>",
+      "model": "us.anthropic.claude-opus-5-5",
+      "cost_usd": 0.41,
+      "effect": "provisional",
+      "status": "provisional",
+      "confirmed_by": null,
+      "confirmed_at": null,
+      "at": "2026-12-09T10:00:00Z",
+      "automatic": true
+    },
+    {
+      "object": "CON-one-time-signature",
+      "kind": "object",
+      "verdict": "needs-info",
+      "severity": null,
+      "confidence": 0.4,
+      "duplicate_of": null,
+      "citations": [],
+      "reasoning": "Depends on a proof development that is not cited.",
+      "model": "us.anthropic.claude-opus-5-5",
+      "cost_usd": 0.12,
+      "effect": "decides",
+      "status": "decided",
+      "confirmed_by": null,
+      "confirmed_at": null,
+      "at": "2026-12-09T11:00:00Z",
+      "automatic": true,
+      "proof_related": true,
+      "advisory": true
+    }
+  ]
 }

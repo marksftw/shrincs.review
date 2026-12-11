@@ -18,6 +18,8 @@ WorkingDirectory=/var/lib/shrincs
 Environment=API_PORT=8080
 Environment=HOST=0.0.0.0
 Environment=CONTENT_ROOT=/opt/shrincs/current/content
+# The release version shown in bug reports and /status (api/src/release.ts reads `version` from it).
+Environment=RELEASE_FILE=/opt/shrincs/current/release.json
 # Content sync from main (ADR 0031): versioned checkouts under /var/lib/shrincs/content, fallback timer 150 s.
 Environment=CONTENT_STATE_DIR=/var/lib/shrincs/content
 Environment=CONTENT_SYNC_INTERVAL_SECONDS=150

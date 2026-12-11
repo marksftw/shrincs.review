@@ -1,0 +1,505 @@
+// Automatic AI review and designation (ADR 0035). The API owns the queue, the hard budget, the designation and its
+// effect; the `auto-reviewer` Lambda (infra/lambdas/auto-reviewer) owns the excerpt fetch and the model call.
+//
+//   import of main -> enqueue (one job per object and content hash; the first import after enabling records the
+//   backlog without queueing it: `shrincs-admin auto-review backfill` queues that)
+//   sweep (every 30 s) -> dispatch: reserve the per-item worst case against the day and month caps, then invoke the
+//   Lambda asynchronously (InvocationType Event, over the egress proxy as in ADR 0034)
+//   Lambda -> POST /internal/events {type: "auto-review.result"} (HMAC) -> applyResult: validate again, store the
+//   designation, settle spend, audit, then re-settle the ledger and re-check tiers.
+//
+// Off switch: AUTO_REVIEW=0 (or no AUTO_REVIEW_FUNCTION_NAME): nothing is queued, dispatched or invoked; stored
+// designations keep their effect until a maintainer clears them (`auto-review clear`).
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  designationEffect, isProofRelated, deriveFinding, deriveNodeStatus, envelope, parseAutoReviewOutput, type AutoReviewJob, type AutoReviewKind,
+  type CitationRef, type Designation, type RecordFile, type RepoContent, type Severity,
+} from "@shrincs/checker";
+import { appendAudit } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { all, get, run, tx } from "./db.ts";
+import { settleLedger } from "./settle.ts";
+import { deriveCtx, refreshAllTiers } from "./tasks.ts";
+import { ApiError, iso } from "./util.ts";
+
+export const AUTO_REVIEW_LIMITS = { perItemUsd: 2, perDayUsd: 50, perMonthUsd: 1000 } as const;
+export const DEFAULT_AUTO_REVIEW_MODEL = "us.anthropic.claude-opus-5-5";
+const M = 1_000_000;
+/** Jobs dispatched per sweep (keeps a backfill from bursting). */
+const DISPATCH_PER_SWEEP = 3;
+/** A dispatched job with no result after this long is failed (the Lambda timeout is 10 minutes). */
+const DISPATCH_TIMEOUT_MS = 20 * 60_000;
+
+export interface AutoReviewRuntime {
+  functionName: string;
+  model: string;
+  invoke(functionName: string, payload: AutoReviewJob): Promise<void>;
+  limits?: { perItemUsd: number; perDayUsd: number; perMonthUsd: number };
+  log?: (line: string) => void;
+}
+
+export function autoReviewEnabled(env: Record<string, string | undefined>): { functionName: string; model: string } | null {
+  if (env.AUTO_REVIEW === "0") return null;
+  const fn = env.AUTO_REVIEW_FUNCTION_NAME?.trim();
+  if (!fn) return null;
+  return { functionName: fn, model: env.AUTO_REVIEW_MODEL?.trim() || DEFAULT_AUTO_REVIEW_MODEL };
+}
+
+interface JobRow {
+  id: string;
+  kind: AutoReviewKind;
+  object: string;
+  content_hash: string;
+  state: string;
+  reserved_micros: number;
+  actual_micros: number;
+  day: string | null;
+  month: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DesignationRow {
+  object: string;
+  kind: AutoReviewKind;
+  job: string;
+  content_hash: string;
+  verdict: Designation["verdict"];
+  severity: Severity | null;
+  confidence: number;
+  duplicate_of: string | null;
+  citations: string;
+  reasoning: string;
+  model: string;
+  cost_micros: number;
+  effect: Designation["effect"];
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  at: string;
+  proof_related: number;
+  prover_verified_by: string | null;
+  prover_verified_at: string | null;
+  prover_evidence: string | null;
+}
+
+const log = (ctx: Ctx, line: string) => (ctx.autoReview?.log ?? ((l: string) => console.log(l)))(line);
+
+// ---------------------------------------------------------------- designation reads
+
+export function designationRow(ctx: Ctx, object: string): DesignationRow | undefined {
+  return get<DesignationRow>(ctx.db, "SELECT * FROM designations WHERE object = ?", object);
+}
+
+/** For DeriveContext.designation. */
+export function designationLookup(ctx: Ctx): (id: string) => Designation | undefined {
+  const rows = new Map(all<DesignationRow>(ctx.db, "SELECT * FROM designations").map((r) => [r.object, r]));
+  return (id) => {
+    const r = rows.get(id);
+    if (!r) return undefined;
+    return { object: r.object, verdict: r.verdict, severity: r.severity, duplicate_of: r.duplicate_of, effect: r.effect, confirmed: r.confirmed_by !== null, at: r.at,
+      proof_related: r.proof_related === 1, prover_verified: r.prover_verified_by !== null };
+  };
+}
+
+/** Public shape (API, MCP, snapshot, site). */
+export function publicDesignation(r: DesignationRow | undefined) {
+  if (!r) return null;
+  return {
+    object: r.object, kind: r.kind, verdict: r.verdict, severity: r.severity, confidence: r.confidence, duplicate_of: r.duplicate_of,
+    citations: JSON.parse(r.citations) as unknown[], reasoning: r.reasoning, model: r.model, cost_usd: r.cost_micros / M,
+    effect: r.effect,
+    status: r.proof_related === 1 && !r.prover_verified_by ? "advisory" : r.effect === "provisional" ? (r.confirmed_by ? "confirmed" : "provisional") : "decided",
+    confirmed_by: r.confirmed_by, confirmed_at: r.confirmed_at, at: r.at, automatic: true,
+    advisory: r.proof_related === 1 && !r.prover_verified_by, proof_related: r.proof_related === 1,
+    prover_verification: r.prover_verified_by ? { by: r.prover_verified_by, at: r.prover_verified_at, evidence: r.prover_evidence } : null,
+  };
+}
+
+export function allDesignations(ctx: Ctx) {
+  return all<DesignationRow>(ctx.db, "SELECT * FROM designations ORDER BY object").map((r) => publicDesignation(r)!);
+}
+
+// ---------------------------------------------------------------- enqueue
+
+function hashRecord(r: RecordFile<unknown>): string {
+  return createHash("sha256").update(JSON.stringify([r.path, r.data, r.body])).digest("hex");
+}
+
+interface Candidate {
+  kind: AutoReviewKind;
+  object: string;
+  hash: string;
+  /** Still open for review (in-review finding, draft node). Decided items are recorded but not reviewed. */
+  open: boolean;
+}
+
+function candidates(ctx: Ctx, repo: RepoContent): Candidate[] {
+  const dctx = { ...deriveCtx(ctx), designation: undefined }; // what the reviews alone say
+  const out: Candidate[] = [];
+  for (const b of repo.findings) {
+    const id = String(b.finding.data.id);
+    const st = deriveFinding(b, dctx).state;
+    out.push({ kind: "finding", object: id, hash: hashRecord(b.finding as RecordFile<unknown>), open: ["in-review", "reopened", "contested", "escalated-review"].includes(st) });
+  }
+  for (const n of repo.nodes as RecordFile<{ id?: string; type?: string }>[]) {
+    const id = n.data.id;
+    if (typeof id !== "string") continue;
+    const st = deriveNodeStatus(n as never, repo.reviews.filter((r) => r.data.subject === id), dctx);
+    out.push({ kind: "object", object: id, hash: hashRecord(n as RecordFile<unknown>), open: st === "draft" });
+  }
+  return out;
+}
+
+/**
+ * Called by importRepo when auto review is configured. New or changed open items are queued; on the first import
+ * after enabling, everything is recorded as `backlog` (queued only by an explicit backfill).
+ */
+export function enqueueFromImport(ctx: Ctx, repo: RepoContent, requestId: string): { queued: number; backlog: number } {
+  if (!ctx.autoReview) return { queued: 0, backlog: 0 };
+  const first = (get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM auto_review_jobs")?.n ?? 0) === 0;
+  const now = iso(ctx.now());
+  let queued = 0;
+  let backlog = 0;
+  for (const c of candidates(ctx, repo)) {
+    if (get(ctx.db, "SELECT 1 AS x FROM auto_review_jobs WHERE object = ? AND content_hash = ?", c.object, c.hash)) continue;
+    const state = !c.open ? "skipped" : first ? "backlog" : "queued";
+    const id = `ARJ-${randomUUID()}`;
+    run(ctx.db, "INSERT INTO auto_review_jobs (id, kind, object, content_hash, state, created_at, updated_at) VALUES (?,?,?,?,?,?,?)", id, c.kind, c.object, c.hash, state, now, now);
+    if (state === "queued") {
+      queued++;
+      appendAudit(ctx.db, { at: now, actor: "system:auto-review", op: "auto-review.enqueue", object: c.object, new_state: "queued", request_id: requestId, data: { job: id, kind: c.kind, content_hash: c.hash } });
+    } else if (state === "backlog") backlog++;
+  }
+  return { queued, backlog };
+}
+
+/** `shrincs-admin auto-review backfill [--kind finding|object] [--dry-run]`: queue backlog and never-seen open items. */
+export function backfill(ctx: Ctx, opts: { kind?: AutoReviewKind; dryRun?: boolean }, actor: string, requestId: string): { would_queue: string[]; queued: number; dry_run: boolean } {
+  if (opts.kind && opts.kind !== "finding" && opts.kind !== "object") throw new ApiError("invalid-input", "kind must be finding or object");
+  const repo = ctx.repo;
+  if (!repo) throw new ApiError("invalid-input", "no content imported yet");
+  const list: Candidate[] = [];
+  for (const c of candidates(ctx, repo)) {
+    if (!c.open || (opts.kind && c.kind !== opts.kind)) continue;
+    const j = get<{ state: string }>(ctx.db, "SELECT state FROM auto_review_jobs WHERE object = ? AND content_hash = ?", c.object, c.hash);
+    if (j && j.state !== "backlog") continue;
+    if (designationRow(ctx, c.object)?.content_hash === c.hash) continue;
+    list.push(c);
+  }
+  const ids = list.map((c) => c.object);
+  if (opts.dryRun) return { would_queue: ids, queued: 0, dry_run: true };
+  const now = iso(ctx.now());
+  tx(ctx.db, () => {
+    for (const c of list) {
+      const id = `ARJ-${randomUUID()}`;
+      const r = run(ctx.db, "UPDATE auto_review_jobs SET state = 'queued', updated_at = ? WHERE object = ? AND content_hash = ? AND state = 'backlog'", now, c.object, c.hash);
+      if (Number(r.changes) === 0) run(ctx.db, "INSERT INTO auto_review_jobs (id, kind, object, content_hash, state, created_at, updated_at) VALUES (?,?,?,?, 'queued', ?, ?)", id, c.kind, c.object, c.hash, now, now);
+    }
+    appendAudit(ctx.db, { at: now, actor, op: "auto-review.backfill", object: opts.kind ?? "all", new_state: "queued", request_id: requestId, data: { count: list.length, objects: ids.slice(0, 200) } });
+  });
+  return { would_queue: ids, queued: list.length, dry_run: false };
+}
+
+// ---------------------------------------------------------------- budget
+
+export function spend(ctx: Ctx, now = ctx.now()): { day_micros: number; month_micros: number } {
+  const day = iso(now).slice(0, 10);
+  const month = day.slice(0, 7);
+  const sum = (col: "day" | "month", v: string) =>
+    get<{ s: number | null }>(ctx.db, `SELECT SUM(CASE WHEN state = 'dispatched' THEN MAX(reserved_micros, actual_micros) ELSE actual_micros END) AS s FROM auto_review_jobs WHERE ${col} = ?`, v)?.s ?? 0;
+  return { day_micros: sum("day", day), month_micros: sum("month", month) };
+}
+
+export type BudgetRefusal = "day-cap" | "month-cap";
+
+export function budgetCheck(ctx: Ctx, perItem: number): BudgetRefusal | null {
+  const l = ctx.autoReview?.limits ?? AUTO_REVIEW_LIMITS;
+  const s = spend(ctx);
+  if (s.month_micros + perItem > l.perMonthUsd * M) return "month-cap";
+  if (s.day_micros + perItem > l.perDayUsd * M) return "day-cap";
+  return null;
+}
+
+// ---------------------------------------------------------------- job payload
+
+function citationsFor(repo: RepoContent, data: Record<string, unknown>): CitationRef[] {
+  const pins = new Map(repo.pins.map((p) => [p.data.id, p.data]));
+  const out: CitationRef[] = [];
+  for (const c of (Array.isArray(data.pins) ? data.pins : []) as { pin?: string; path?: string; lines?: string }[]) {
+    const p = c.pin ? pins.get(c.pin) : undefined;
+    if (!p || typeof c.path !== "string") continue;
+    out.push({ pin: String(c.pin), repo: p.repo, commit: p.commit, path: c.path, ...(typeof c.lines === "string" ? { lines: c.lines } : {}) });
+  }
+  return out.slice(0, 20);
+}
+
+const tokens = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
+
+function neighbours(repo: RepoContent, self: string, text: string): AutoReviewJob["neighbours"] {
+  const mine = tokens(text);
+  return repo.findings
+    .filter((b) => b.finding.data.id !== self)
+    .map((b) => {
+      const f = b.finding.data;
+      const t = `${f.title}\n${f.claim}`;
+      const other = tokens(t);
+      let inter = 0;
+      for (const w of mine) if (other.has(w)) inter++;
+      return { id: String(f.id), t, score: inter / Math.max(1, Math.min(mine.size, other.size)), author: f.authors?.[0] ?? null };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map((n) => ({ id: n.id, text: envelope(n.t, n.id, n.author) }));
+}
+
+export function buildJob(ctx: Ctx, j: JobRow, budgetMicros: number): AutoReviewJob {
+  const repo = ctx.repo;
+  if (!repo) throw new Error("no content imported");
+  const rec = (j.kind === "finding" ? repo.findings.find((b) => b.finding.data.id === j.object)?.finding : (repo.nodes as RecordFile<{ id?: string }>[]).find((n) => n.data.id === j.object)) as RecordFile<Record<string, unknown>> | undefined;
+  if (!rec) throw new Error(`object ${j.object} not in content`);
+  const author = Array.isArray(rec.data.authors) && typeof rec.data.authors[0] === "number" ? rec.data.authors[0] : null;
+  const text = `---\n${JSON.stringify(rec.data, null, 1)}\n---\n${rec.body}`.slice(0, 120_000);
+  let severityPolicy = "";
+  try {
+    severityPolicy = readFileSync(join(ctx.repoRoot, "policy", "severity.yaml"), "utf8").slice(0, 20_000);
+  } catch {
+    severityPolicy = "(policy/severity.yaml unavailable)";
+  }
+  return {
+    job_id: j.id, kind: j.kind, object: j.object, content_hash: j.content_hash,
+    record: envelope(text, j.object, author), citations: citationsFor(repo, rec.data),
+    neighbours: j.kind === "finding" ? neighbours(repo, j.object, `${String(rec.data.title)}\n${String(rec.data.claim ?? "")}`) : [],
+    severity_policy: severityPolicy, budget_micros: budgetMicros, model: ctx.autoReview?.model ?? DEFAULT_AUTO_REVIEW_MODEL,
+  };
+}
+
+// ---------------------------------------------------------------- dispatch (sweep)
+
+let lastBudgetAlert = "";
+
+/** Reserve and invoke queued jobs; fail dispatched jobs that never reported back. Never throws. */
+export async function dispatch(ctx: Ctx): Promise<{ dispatched: string[]; refused: BudgetRefusal | null; timed_out: string[] }> {
+  const rt = ctx.autoReview;
+  const out = { dispatched: [] as string[], refused: null as BudgetRefusal | null, timed_out: [] as string[] };
+  if (!rt) return out;
+  const now = ctx.now();
+  const nowIso = iso(now);
+  for (const j of all<JobRow>(ctx.db, "SELECT * FROM auto_review_jobs WHERE state = 'dispatched' AND updated_at < ?", iso(new Date(now.getTime() - DISPATCH_TIMEOUT_MS)))) {
+    failJob(ctx, j, "no result before the dispatch timeout", "auto-review-timeout");
+    out.timed_out.push(j.id);
+  }
+  const perItem = Math.round((rt.limits ?? AUTO_REVIEW_LIMITS).perItemUsd * M);
+  for (const j of all<JobRow>(ctx.db, "SELECT * FROM auto_review_jobs WHERE state = 'queued' ORDER BY created_at, id LIMIT ?", DISPATCH_PER_SWEEP)) {
+    // Enforced BEFORE each call: the item's worst case must fit the day and month caps with everything in flight.
+    const refused = budgetCheck(ctx, perItem);
+    if (refused) {
+      out.refused = refused;
+      const key = `${nowIso.slice(0, 10)}:${refused}`;
+      if (lastBudgetAlert !== key) {
+        lastBudgetAlert = key;
+        log(ctx, `ALERT auto-review-budget-exhausted ${JSON.stringify({ refused, ...spend(ctx) })}`);
+        appendAudit(ctx.db, { at: nowIso, actor: "system:auto-review", op: "auto-review.budget", object: refused, new_state: "refused", request_id: "auto-review", data: spend(ctx) });
+      }
+      break;
+    }
+    let payload: AutoReviewJob;
+    try {
+      payload = buildJob(ctx, j, perItem);
+    } catch (e) {
+      failJob(ctx, j, String((e as Error).message), "auto-review-failed");
+      continue;
+    }
+    run(ctx.db, "UPDATE auto_review_jobs SET state = 'dispatched', reserved_micros = ?, day = ?, month = ?, updated_at = ? WHERE id = ? AND state = 'queued'", perItem, nowIso.slice(0, 10), nowIso.slice(0, 7), nowIso, j.id);
+    try {
+      await rt.invoke(rt.functionName, payload);
+      appendAudit(ctx.db, { at: nowIso, actor: "system:auto-review", op: "auto-review.dispatch", object: j.object, prior_state: "queued", new_state: "dispatched", request_id: "auto-review", data: { job: j.id, reserved_micros: perItem, model: payload.model } });
+      out.dispatched.push(j.id);
+    } catch (e) {
+      // Not invoked: release the reservation and keep the job queued for the next sweep.
+      run(ctx.db, "UPDATE auto_review_jobs SET state = 'queued', reserved_micros = 0, day = NULL, month = NULL, error = ?, updated_at = ? WHERE id = ?", String((e as Error).message).slice(0, 300), nowIso, j.id);
+      log(ctx, `ALERT auto-review-failed ${JSON.stringify({ job: j.id, object: j.object, error: String((e as Error).message).slice(0, 300), stage: "invoke" })}`);
+      break;
+    }
+  }
+  return out;
+}
+
+function failJob(ctx: Ctx, j: JobRow, error: string, marker: string, actualMicros?: number): void {
+  const now = iso(ctx.now());
+  run(ctx.db, "UPDATE auto_review_jobs SET state = 'auto-review-failed', error = ?, actual_micros = ?, updated_at = ? WHERE id = ?", error.slice(0, 500), actualMicros ?? Math.max(j.reserved_micros, j.actual_micros), now, j.id);
+  appendAudit(ctx.db, { at: now, actor: "system:auto-review", op: "auto-review.fail", object: j.object, prior_state: j.state, new_state: "auto-review-failed", reason: error.slice(0, 300), request_id: "auto-review", data: { job: j.id } });
+  log(ctx, `ALERT ${marker} ${JSON.stringify({ job: j.id, object: j.object, error: error.slice(0, 300) })}`);
+}
+
+// ---------------------------------------------------------------- result (HMAC /internal/events)
+
+/** Recompute outcomes, ledger and tiers after a designation changed (points and tiers re-check every time). */
+/** Tests only: the ledger re-settle every designation change runs. */
+export const resettleForTest = (ctx: Ctx, requestId: string): number => resettle(ctx, requestId);
+
+function resettle(ctx: Ctx, requestId: string): number {
+  if (!ctx.repo) return 0;
+  const n = settleLedger(ctx, ctx.repo, requestId);
+  tx(ctx.db, () => refreshAllTiers(ctx, requestId));
+  return n;
+}
+
+export function applyResult(ctx: Ctx, ev: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const jobId = typeof ev.job_id === "string" ? ev.job_id : "";
+  const j = get<JobRow>(ctx.db, "SELECT * FROM auto_review_jobs WHERE id = ?", jobId);
+  if (!j) throw new ApiError("invalid-input", "not-found: job", undefined, 404);
+  if (j.state !== "dispatched") return { job: j.id, ignored: true, state: j.state };
+  const cost = typeof ev.cost_micros === "number" && Number.isFinite(ev.cost_micros) && ev.cost_micros >= 0 ? Math.ceil(ev.cost_micros) : j.reserved_micros;
+  if (ev.ok !== true) {
+    failJob(ctx, j, typeof ev.error === "string" ? ev.error : "auto reviewer reported failure", "auto-review-failed", cost);
+    return { job: j.id, state: "auto-review-failed" };
+  }
+  // Re-validate here: the API does not trust the Lambda's parse any more than the model's output.
+  const cits = Array.isArray(ev.input_citations) ? (ev.input_citations as CitationRef[]) : [];
+  const parsed = parseAutoReviewOutput(JSON.stringify(ev.result ?? null), j.kind, cits);
+  if (!parsed.ok) {
+    failJob(ctx, j, `result failed validation: ${parsed.error}`, "auto-review-failed", cost);
+    return { job: j.id, state: "auto-review-failed" };
+  }
+  const v = parsed.value;
+  const repo = ctx.repo;
+  if (v.duplicate_of && repo && !repo.findings.some((b) => b.finding.data.id === v.duplicate_of && b.finding.data.id !== j.object)) {
+    failJob(ctx, j, `duplicate_of ${v.duplicate_of} is not an existing finding`, "auto-review-failed", cost);
+    return { job: j.id, state: "auto-review-failed" };
+  }
+  const now = iso(ctx.now());
+  const model = typeof ev.model === "string" ? ev.model.slice(0, 200) : (ctx.autoReview?.model ?? DEFAULT_AUTO_REVIEW_MODEL);
+  const effect = designationEffect(j.kind, v.severity, v.verdict);
+  const proofRelated = (j.kind === "finding" && proofRelatedRecord(ctx, j.object)) || v.proof_related;
+  const prior = designationRow(ctx, j.object);
+  tx(ctx.db, () => {
+    run(ctx.db, "UPDATE auto_review_jobs SET state = 'done', actual_micros = ?, updated_at = ? WHERE id = ?", cost, now, j.id);
+    run(ctx.db, `INSERT INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at, proof_related)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?) ON CONFLICT(object) DO UPDATE SET kind=excluded.kind, job=excluded.job, content_hash=excluded.content_hash,
+      verdict=excluded.verdict, severity=excluded.severity, confidence=excluded.confidence, duplicate_of=excluded.duplicate_of, citations=excluded.citations,
+      reasoning=excluded.reasoning, model=excluded.model, cost_micros=excluded.cost_micros, effect=excluded.effect, confirmed_by=NULL, confirmed_at=NULL, at=excluded.at,
+      proof_related=excluded.proof_related, prover_verified_by=NULL, prover_verified_at=NULL, prover_evidence=NULL`,
+      j.object, j.kind, j.id, j.content_hash, v.verdict, v.severity, v.confidence, v.duplicate_of, JSON.stringify(v.citations), v.reasoning, model, cost, effect, now, proofRelated ? 1 : 0);
+    appendAudit(ctx.db, {
+      at: now, actor: "system:auto-review", op: "auto-review.designate", object: j.object, prior_state: prior ? prior.verdict : null, new_state: v.verdict, request_id: requestId,
+      data: { job: j.id, kind: j.kind, content_hash: j.content_hash, verdict: v.verdict, severity: v.severity, confidence: v.confidence, duplicate_of: v.duplicate_of, citations: v.citations, reasoning: v.reasoning, model, cost_micros: cost, effect, at: now, proof_related: proofRelated },
+    });
+  });
+  const posted = resettle(ctx, requestId);
+  return { job: j.id, state: "done", object: j.object, verdict: v.verdict, effect, advisory: proofRelated, ledger_posted: posted };
+}
+
+/** `shrincs-admin auto-review confirm <object>`: a maintainer confirms a provisional (high/critical) designation. */
+export function confirmDesignation(ctx: Ctx, object: string, actor: string, reason: string, requestId: string): Record<string, unknown> {
+  const d = designationRow(ctx, object);
+  if (!d) throw new ApiError("invalid-input", `not-found: designation ${object}`, undefined, 404);
+  if (d.effect !== "provisional") throw new ApiError("invalid-input", `${object}: designation is not provisional`);
+  if (d.confirmed_by) return { object, confirmed: true, already: true };
+  if (!reason.trim()) throw new ApiError("invalid-input", "reason is required");
+  const now = iso(ctx.now());
+  tx(ctx.db, () => {
+    run(ctx.db, "UPDATE designations SET confirmed_by = ?, confirmed_at = ? WHERE object = ?", actor, now, object);
+    appendAudit(ctx.db, { at: now, actor, op: "auto-review.confirm", object, prior_state: "provisional", new_state: "confirmed", reason: reason.slice(0, 500), request_id: requestId, data: { confirmed_by: actor, confirmed_at: now } });
+  });
+  return { object, confirmed: true, ledger_posted: resettle(ctx, requestId) };
+}
+
+/** Prover rule detection from the current content (targets, links, pins); see checker isProofRelated. */
+function proofRelatedRecord(ctx: Ctx, object: string): boolean {
+  const f = ctx.repo?.findings.find((b) => b.finding.data.id === object)?.finding;
+  return f ? isProofRelated(f.data as unknown as Record<string, unknown>) : false;
+}
+
+/**
+ * `shrincs-admin auto-review prover-verified <FND> --evidence "…"`: record that a completed proof development compiles
+ * and the verifier agrees it is valid. Only then does a proof-related (advisory) designation take effect; high and
+ * critical still need `confirm`. The evidence (CI run, commit, verifier) is public in the audit log.
+ */
+export function proverVerified(ctx: Ctx, object: string, actor: string, evidence: string, requestId: string): Record<string, unknown> {
+  const d = designationRow(ctx, object);
+  if (!d) throw new ApiError("invalid-input", `not-found: designation ${object}`, undefined, 404);
+  if (d.proof_related !== 1) throw new ApiError("invalid-input", `${object}: designation is not proof-related`);
+  if (!evidence.trim()) throw new ApiError("invalid-input", "evidence is required (the proof development, its compiling CI run and the verifier's verdict)");
+  if (d.prover_verified_by) return { object, prover_verified: true, already: true };
+  const now = iso(ctx.now());
+  const ev = evidence.trim().slice(0, 2000);
+  tx(ctx.db, () => {
+    run(ctx.db, "UPDATE designations SET prover_verified_by = ?, prover_verified_at = ?, prover_evidence = ? WHERE object = ?", actor, now, ev, object);
+    appendAudit(ctx.db, { at: now, actor, op: "auto-review.prover-verified", object, prior_state: "advisory", new_state: "prover-verified", reason: ev.slice(0, 500), request_id: requestId, data: { by: actor, at: now, evidence: ev } });
+  });
+  return { object, prover_verified: true, ledger_posted: resettle(ctx, requestId) };
+}
+
+/** `shrincs-admin auto-review clear <object>`: withdraw a designation (its effect and ledger entries reverse). */
+export function clearDesignation(ctx: Ctx, object: string, actor: string, reason: string, requestId: string): Record<string, unknown> {
+  const d = designationRow(ctx, object);
+  if (!d) throw new ApiError("invalid-input", `not-found: designation ${object}`, undefined, 404);
+  if (!reason.trim()) throw new ApiError("invalid-input", "reason is required");
+  const now = iso(ctx.now());
+  tx(ctx.db, () => {
+    run(ctx.db, "DELETE FROM designations WHERE object = ?", object);
+    appendAudit(ctx.db, { at: now, actor, op: "auto-review.clear", object, prior_state: d.verdict, new_state: "cleared", reason: reason.slice(0, 500), request_id: requestId });
+  });
+  return { object, cleared: true, ledger_posted: resettle(ctx, requestId) };
+}
+
+export function autoReviewStatus(ctx: Ctx): Record<string, unknown> {
+  const states = all<{ state: string; n: number }>(ctx.db, "SELECT state, COUNT(*) AS n FROM auto_review_jobs GROUP BY state ORDER BY state");
+  const s = spend(ctx);
+  const l = ctx.autoReview?.limits ?? AUTO_REVIEW_LIMITS;
+  return {
+    enabled: !!ctx.autoReview, model: ctx.autoReview?.model ?? null, jobs: Object.fromEntries(states.map((r) => [r.state, r.n])),
+    spend_usd: { day: s.day_micros / M, month: s.month_micros / M }, limits_usd: l,
+    provisional: all<{ object: string }>(ctx.db, "SELECT object FROM designations WHERE effect = 'provisional' AND confirmed_by IS NULL ORDER BY object").map((r) => r.object),
+    advisory: all<{ object: string }>(ctx.db, "SELECT object FROM designations WHERE proof_related = 1 AND prover_verified_by IS NULL ORDER BY object").map((r) => r.object),
+  };
+}
+
+// ---------------------------------------------------------------- rebuild replay (snapshot.ts)
+
+/** Replay one audit row into the designations / jobs tables. Returns true when it was an auto-review row. */
+export function replayAutoReview(ctx: Ctx, e: { op: string; object: string; actor: string; data: unknown; at: string }): boolean {
+  const d = (e.data ?? {}) as Record<string, unknown>;
+  switch (e.op) {
+    case "auto-review.designate":
+      run(ctx.db, `INSERT OR REPLACE INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at, proof_related)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)`, e.object, String(d.kind), String(d.job), String(d.content_hash), String(d.verdict), (d.severity as string | null) ?? null,
+        Number(d.confidence), (d.duplicate_of as string | null) ?? null, JSON.stringify(d.citations ?? []), String(d.reasoning ?? ""), String(d.model ?? ""), Number(d.cost_micros ?? 0), String(d.effect), String(d.at ?? e.at), d.proof_related === true ? 1 : 0);
+      run(ctx.db, `INSERT INTO auto_review_jobs (id, kind, object, content_hash, state, actual_micros, day, month, created_at, updated_at) VALUES (?,?,?,?, 'done', ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET state = 'done', actual_micros = excluded.actual_micros`, String(d.job), String(d.kind), e.object, String(d.content_hash), Number(d.cost_micros ?? 0), e.at.slice(0, 10), e.at.slice(0, 7), e.at, e.at);
+      return true;
+    case "auto-review.confirm":
+      run(ctx.db, "UPDATE designations SET confirmed_by = ?, confirmed_at = ? WHERE object = ?", String(d.confirmed_by ?? e.actor), String(d.confirmed_at ?? e.at), e.object);
+      return true;
+    case "auto-review.prover-verified":
+      run(ctx.db, "UPDATE designations SET prover_verified_by = ?, prover_verified_at = ?, prover_evidence = ? WHERE object = ?", String(d.by ?? e.actor), String(d.at ?? e.at), String(d.evidence ?? ""), e.object);
+      return true;
+    case "auto-review.clear":
+      run(ctx.db, "DELETE FROM designations WHERE object = ?", e.object);
+      return true;
+    case "auto-review.enqueue":
+    case "auto-review.dispatch":
+    case "auto-review.fail":
+    case "auto-review.backfill":
+    case "auto-review.budget":
+      return true; // queue state is operational; a rebuilt API re-queues from the next import
+    default:
+      return false;
+  }
+}
+
+// ---------------------------------------------------------------- host wiring (server.ts)
+
+/** Asynchronous invoke (InvocationType Event) over the egress proxy, as ADR 0034's proxied client. */
+export async function asyncLambdaInvoker(env: Record<string, string | undefined> = process.env): Promise<AutoReviewRuntime["invoke"]> {
+  const { LambdaClient, InvokeCommand } = await import("@aws-sdk/client-lambda");
+  const { awsRequestHandler } = await import("./issuefiler.ts");
+  const client = new LambdaClient({ requestHandler: await awsRequestHandler(env), maxAttempts: 1 });
+  return async (functionName, payload) => {
+    const r = await client.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "Event", Payload: Buffer.from(JSON.stringify(payload)) }));
+    if (r.StatusCode !== 202) throw new Error(`${functionName}: async invoke status ${r.StatusCode}`);
+  };
+}

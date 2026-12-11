@@ -62,3 +62,7 @@ merge_group)"), OQ-09; ADR 1005, 5034, 5052
   bypass is for the owner's own PRs.
 - Plan-visible: `module.github[0].github_repository_ruleset.main` updated in place (one `bypass_actors` block
   added). If the operator's live change matches, the plan after import/refresh shows no change.
+
+## Update (ADR 0027, 2026-12-11)
+- The owner accepted ADR 0027: `ci-merge-group` is now a required check on Ruleset M (`require_ci_merge_group = true`).
+  The informational status described above no longer applies to that job; `check` and `infra` stay informational.

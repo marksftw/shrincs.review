@@ -182,3 +182,38 @@ describe("device flow sign-in", () => {
     expect(() => checkOriginAndCsrf(env.ctx, { ...fake, viaCookie: false }, undefined, undefined)).not.toThrow();
   });
 });
+
+describe("an agent revokes its own device session (session 22)", () => {
+  it("DELETE /api/v1/auth/sessions/current, /<session_id>, and the /auth/sessions alias all work with the bearer token", async () => {
+    const env = makeEnv();
+    // current: no ID needed
+    const t1 = await env.signIn(100, "alice");
+    const list = (await (await env.req("GET", "/api/v1/auth/sessions", { token: t1 })).json()) as { sessions: { session_id: string; channel: string; current: boolean }[] };
+    expect(list.sessions[0]).toMatchObject({ current: true });
+    const cur = await env.req("DELETE", "/api/v1/auth/sessions/current", { token: t1 });
+    expect(cur.status).toBe(200);
+    expect(((await cur.json()) as { session_id: string }).session_id).toBe(list.sessions[0]?.session_id);
+    expect((await env.req("GET", "/api/v1/me", { token: t1 })).status).toBe(401);
+
+    // explicit ID from device/poll's session_id
+    env.gh.next = env.gh.addUser(101, "bob");
+    const s = (await (await env.req("POST", "/api/v1/auth/device/start", { key: null })).json()) as { poll_token: string };
+    const r = (await (await env.req("POST", "/api/v1/auth/device/poll", { body: { poll_token: s.poll_token }, key: null })).json()) as { access_token: string; session_id: string };
+    expect(r.session_id).toMatch(/^ses_/);
+    const byId = await env.req("DELETE", `/api/v1/auth/sessions/${r.session_id}`, { token: r.access_token });
+    expect(byId.status).toBe(200);
+    expect((await env.req("GET", "/api/v1/me", { token: r.access_token })).status).toBe(401);
+
+    // alias without /api/v1 (Part 13 lists paths relative to the base; /auth/* also reaches the API)
+    const t3 = await env.signIn(102, "carol");
+    const sid = ((await (await env.req("GET", "/auth/sessions", { token: t3 })).json()) as { sessions: { session_id: string }[] }).sessions[0]?.session_id;
+    expect((await env.req("DELETE", `/auth/sessions/${sid}`, { token: t3 })).status).toBe(200);
+    expect((await env.req("GET", "/api/v1/me", { token: t3 })).status).toBe(401);
+
+    // someone else's session or a wrong ID: 404 with a hint
+    const t4 = await env.signIn(103, "dave");
+    const miss = await env.req("DELETE", `/api/v1/auth/sessions/${r.session_id}`, { token: t4 });
+    expect(miss.status).toBe(404);
+    expect(JSON.stringify(await miss.json())).toContain("sessions/current");
+  });
+});

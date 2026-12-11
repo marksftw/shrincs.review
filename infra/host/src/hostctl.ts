@@ -4,6 +4,7 @@
 //   hostctl export                                            (shrincs-export.service, every 15 min)
 //   hostctl control <action> --reason <text> [key=value ...]  operator controls over AWS SSM (ADR 0030)
 //   hostctl controls                                          the controls listing (private; prints JSON)
+//   hostctl auto-review status|backfill|confirm|clear          automatic AI review (ADR 0035)
 // Configuration comes from /etc/shrincs/api.env (see infra/host/README.md).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -17,6 +18,8 @@ import { listControls, operatorControl, OPERATOR_ACTOR_RE } from "../../../api/s
 import { randomUUID } from "node:crypto";
 import { systemClock } from "../../../api/src/util.ts";
 import { bootContentRoot } from "../../../api/src/contentsync.ts";
+import { autoReviewStatus, backfill, clearDesignation, confirmDesignation, proverVerified } from "../../../api/src/autoreview.ts";
+import { loadRepo } from "../../../checker/src/loader.ts";
 import { getCredentials, getSecretValue, realFetch, s3Put, type AwsCtx, type Fetch } from "./aws.ts";
 import { REQUIRED_SECRETS, parseSecretArns, renderSecretsEnv } from "./envfile.ts";
 
@@ -243,6 +246,57 @@ export function runControls(env: Env): Record<string, unknown> {
   }
 }
 
+// ---- automatic AI review (ADR 0035) --------------------------------------------------------------------
+
+/**
+ * `auto-review status | backfill [--kind finding|object] [--dry-run] | confirm <ID> --reason <text> | clear <ID> --reason <text>
+ *  | prover-verified <FND> --evidence <text>` (prover rule: a compiling proof development the verifier agrees is valid)
+ * [--operator <name>]. Writes go to the API DB directly (the API's 30 s sweep dispatches queued jobs).
+ */
+export function runAutoReview(env: Env, args: string[]): Record<string, unknown> {
+  const [sub, ...rest] = args;
+  const flag = (n: string) => {
+    const i = rest.indexOf(n);
+    return i >= 0 ? rest[i + 1] : undefined;
+  };
+  const operator = flag("--operator");
+  if (operator !== undefined && !/^[a-z0-9][a-z0-9-]{0,38}$/.test(operator)) throw new Error("--operator must be a short lowercase name");
+  const actor = `operator:${operator ?? "ssm"}`;
+  const ctx = exportCtx(env);
+  try {
+    ctx.repo = loadRepo(ctx.repoRoot);
+    const rid = `op-${randomUUID()}`;
+    switch (sub) {
+      case "status":
+        return autoReviewStatus(ctx);
+      case "backfill": {
+        const kind = flag("--kind");
+        if (kind !== undefined && kind !== "finding" && kind !== "object") throw new Error("--kind must be finding or object");
+        return backfill(ctx, { ...(kind ? { kind } : {}), dryRun: rest.includes("--dry-run") }, actor, rid);
+      }
+      case "confirm":
+      case "clear": {
+        const id = rest[0];
+        const reason = flag("--reason");
+        if (!id || id.startsWith("--")) throw new Error(`auto-review ${sub} <ID> --reason <text>`);
+        if (!reason) throw new Error("--reason is required");
+        return sub === "confirm" ? confirmDesignation(ctx, id, actor, reason, rid) : clearDesignation(ctx, id, actor, reason, rid);
+      }
+      case "prover-verified": {
+        const id = rest[0];
+        const evidence = flag("--evidence");
+        if (!id || id.startsWith("--")) throw new Error("auto-review prover-verified <FND-…> --evidence <text>");
+        if (!evidence) throw new Error("--evidence is required (proof development, compiling CI run, verifier verdict)");
+        return proverVerified(ctx, id, actor, evidence, rid);
+      }
+      default:
+        throw new Error("usage: hostctl auto-review status | backfill [--kind finding|object] [--dry-run] | confirm <ID> --reason <text> | clear <ID> --reason <text> | prover-verified <FND> --evidence <text>");
+    }
+  } finally {
+    ctx.db.close();
+  }
+}
+
 // ---- CLI -----------------------------------------------------------------------------------------------
 
 export async function main(argv: string[], env: Env = process.env): Promise<void> {
@@ -270,6 +324,9 @@ export async function main(argv: string[], env: Env = process.env): Promise<void
       return;
     case "controls":
       console.log(JSON.stringify(runControls(env), null, 2));
+      return;
+    case "auto-review":
+      console.log(JSON.stringify(runAutoReview(env, rest), null, 2));
       return;
     default:
       throw new Error("usage: hostctl fetch-secrets [--out <path>] | snapshot | export | control <action> --reason <text> [key=value ...] | controls");

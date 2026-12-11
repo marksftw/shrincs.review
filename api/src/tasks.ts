@@ -1,4 +1,5 @@
 // Task import from the repo (REQ-301) and synthesis of review slots / unsolicited-finding (REQ-301, REQ-591).
+import { designationLookup, enqueueFromImport } from "./autoreview.ts";
 import { settleLedger } from "./settle.ts";
 import {
   FOLLOW_UP_SUBJECT_PREFIX, autoTaskFollowUps, deriveFinding, deriveFollowUps, deriveNodeStatus, followUpPolicy, loadGovernance, loadRepo, type DeriveContext, type RepoContent, type Severity, type Tier,
@@ -105,6 +106,7 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
       const row = personRow(ctx, id);
       return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id), conflicted: row ? isConflicted(ctx, row) : isImplementerId(ctx, id) };
     },
+    designation: designationLookup(ctx),
     activeReviewLeases: (fid: string) =>
       get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE t.subject = ? AND l.state = 'active'", fid)?.n ?? 0,
   };
@@ -231,6 +233,7 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
     res.synthesized += synthesize(ctx, repo, requestId, actor);
   });
   res.ledger_posted = settleLedger(ctx, repo, requestId);
+  if (ctx.autoReview) tx(ctx.db, () => enqueueFromImport(ctx, repo, requestId));
   tx(ctx.db, () => refreshAllTiers(ctx, requestId));
   return res;
 }
@@ -349,7 +352,7 @@ export function markMatched(ctx: Ctx, subject: string, side: "support" | "refute
 }
 
 /** Re-check every person's tier after an import (ADR 0032): outcomes count as soon as they are derived. */
-function refreshAllTiers(ctx: Ctx, requestId: string): number {
+export function refreshAllTiers(ctx: Ctx, requestId: string): number {
   let changed = 0;
   for (const r of all<{ id: number }>(ctx.db, "SELECT id FROM people")) {
     const t = refreshTier(ctx, r.id, undefined, requestId);
