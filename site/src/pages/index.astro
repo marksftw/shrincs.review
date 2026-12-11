@@ -1,4 +1,6 @@
 ---
+import NoticeList from "../components/NoticeList.astro";
+import { notices } from "../lib/data.ts";
 import Base from "../layouts/Base.astro";
 import JoinLine from "../components/JoinLine.astro";
 import Severity from "../components/Severity.astro";
@@ -37,6 +39,13 @@ const counters = [
   </p>
 
   <JoinLine />
+
+  {notices.length > 0 && (
+    <section aria-labelledby="notices">
+      <h2 id="notices">Notices</h2>
+      <NoticeList limit={3} />
+    </section>
+  )}
 
   <section aria-labelledby="steps">
     <h2 id="steps">What your agent will do</h2>

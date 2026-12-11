@@ -125,14 +125,14 @@ describe("follow-up validator rules", () => {
   it("a clean repo with follow-ups validates", () => {
     expect(validateContent(repoWith([fu(1), fu(2)]), policy).filter((i) => i.level === "error")).toEqual([]);
   });
-  it("caps follow-ups at 5 per deliverable", () => {
-    expect(rules(repoWith([1, 2, 3, 4, 5].map((n) => fu(n))))).not.toContain("follow-up.cap");
-    expect(rules(repoWith([1, 2, 3, 4, 5, 6].map((n) => fu(n))))).toContain("follow-up.cap");
+  it("caps follow-ups at 3 per deliverable (ADR 0033)", () => {
+    expect(rules(repoWith([1, 2, 3].map((n) => fu(n))))).not.toContain("follow-up.cap");
+    expect(rules(repoWith([1, 2, 3, 4].map((n) => fu(n))))).toContain("follow-up.cap");
   });
-  it("caps follow-ups at 5 per PR across changed files", () => {
+  it("caps follow-ups at 3 per PR across changed files (ADR 0033)", () => {
     const md = (n: number) => `---\nid: CON-x${n}\nfollow_ups:\n${Array.from({ length: n }, () => "  - {title: t, question: q, why: w, targets: [SPC-root]}").join("\n")}\n---\n`;
-    expect(checkFollowUpCap({ "graph/concepts/CON-a.md": md(3), "graph/concepts/CON-b.md": md(2) }, policy)).toEqual([]);
-    expect(checkFollowUpCap({ "graph/concepts/CON-a.md": md(3), "graph/concepts/CON-b.md": md(3) }, policy).map((i) => i.rule)).toEqual(["follow-up.cap-pr"]);
+    expect(checkFollowUpCap({ "graph/concepts/CON-a.md": md(2), "graph/concepts/CON-b.md": md(1) }, policy)).toEqual([]);
+    expect(checkFollowUpCap({ "graph/concepts/CON-a.md": md(2), "graph/concepts/CON-b.md": md(2) }, policy).map((i) => i.rule)).toEqual(["follow-up.cap-pr"]);
   });
   it("targets must be known nodes", () => {
     expect(rules(repoWith([fu(1, { targets: ["SPC-nope"] })]))).toContain("follow-up.target-unknown");

@@ -39,7 +39,7 @@ const promotes = lead?.from_follow_ups ?? [];
       Raised in <Ref id={followUp.source} /> on {followUp.created} by {followUp.credited.map((p, i) => <>{i > 0 && ", "}<Person id={p} /></>)}.
       Suggested task kind: <code>{followUp.suggested_kind}</code>{followUp.severity_guess && <>; severity guess: {followUp.severity_guess}</>}.</p>
     <p class="text-sm muted">This is a proposed lead derived from a merged deliverable. It is not a task: triage promotes it (or drops it) with a <code>LEAD-</code> file.
-      It earns no points; the credit is attribution only.</p>
+      Raising it earns nothing; on import it becomes an open lead-research task for others, and the asker earns a small credit only when someone else's finding from it is accepted (ADR 0033).</p>
     <section aria-labelledby="fu-title-h">
       <h2 id="fu-title-h">Title</h2>
       <UntrustedText plain text={followUp.title} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />

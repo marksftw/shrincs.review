@@ -1,9 +1,10 @@
 ---
 import Base from "../../layouts/Base.astro";
 import Md from "../../components/Md.astro";
+import NoticeList from "../../components/NoticeList.astro";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { activeBaselinePins, repo } from "../../lib/data.ts";
+import { activeBaselinePins, notices, repo } from "../../lib/data.ts";
 import { CONTENT_ROOT } from "../../lib/config.ts";
 
 const pins = activeBaselinePins().sort((a, b) => {
@@ -28,6 +29,7 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
 ---
 <Base title="Baseline">
   <h1>Baseline {repo.baselineCurrent}</h1>
+  {notices.length > 0 && (<section aria-labelledby="baseline-notices"><h2 id="baseline-notices">Notices</h2><NoticeList /></section>)}
   <p class="max-w-3xl">
     Every task and finding cites a pinned revision: a repository at a full commit hash. A baseline is an immutable, named set of such
     pins; <code>baseline/CURRENT</code> names the active one. Upstream SHRINCS material is linked and pinned, never copied into this

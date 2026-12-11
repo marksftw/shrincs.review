@@ -1,5 +1,5 @@
 # Outcome rule (01 §5.11). Evaluated over counted reviews in the current review_round.
-version: quorum-1
+version: quorum-2
 quorum:
   informational: 2
   low: 2
@@ -27,14 +27,23 @@ supermajority:
   duplicate_ratio: 0.67
 rescope_narrower_ratio: 0.5
 spare_review_slots: 1
-review_slot_jitter_minutes: [2, 15]
+# Small jitter only (ADR 0032): review tasks are claimable within about a minute of synthesis.
+review_slot_jitter_minutes: [0, 1]
 echo_review_extra_reviews: 1
 curated_node:
   accept_supporting: 2
   reject_refuting: 2
 deliverables:
   object_reviews_required: 2
-  explainer_badge_approvals: 1
+  # 0 while launch_open_tiers (ADR 0032): badge rules remain only for high/critical severity outcomes.
+  explainer_badge_approvals: 0
   statement_check_quorum: medium
   statement_check_correctness_only: 2
 appeal_window_days: 14
+# Reviewer independence (ADR 0032). reviewed_author_per_30d caps how many distinct subjects by one author a reviewer
+# may review in 30 days; 0 turns the cap off (owner decision 2026-12-11). Own work, already-holds-slot, second look
+# and flagged clusters are always enforced.
+independence:
+  reviewed_author_per_30d: 0
+# Reserve a badge slot on a review task only at these severities (ADR 0032); elsewhere badge_slots is 0.
+badge_slot_severities: [high, critical]

@@ -74,7 +74,7 @@ function requireImplementer(ctx: Ctx, person: number): Membership {
 // ---- private operator audit (never exported) --------------------------------------------------------------
 
 /** Private operator audit: reservations only. Not hash-chained into the public log, never exported or served. */
-function operatorAudit(ctx: Ctx, actor: string, op: string, object: string, reason: string | null, data: Record<string, unknown>, requestId: string): void {
+export function operatorAudit(ctx: Ctx, actor: string, op: string, object: string, reason: string | null, data: Record<string, unknown>, requestId: string): void {
   run(ctx.db, "INSERT INTO operator_audit (at, actor, op, object, reason, data, request_id) VALUES (?,?,?,?,?,?,?)",
     iso(ctx.now()), actor, op, object, reason, JSON.stringify(data), requestId);
 }

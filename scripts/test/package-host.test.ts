@@ -117,7 +117,7 @@ describe("host release", () => {
     const data = join(tmp, "data");
     mkdirSync(data);
     const proc = spawn("bun", [join(rel, "app/server.js")], {
-      env: { PATH: process.env.PATH ?? "", HOME: tmp, API_PORT: String(port), HOST: "127.0.0.1", CONTENT_ROOT: join(rel, "content"), DB_PATH: join(data, "api.sqlite"),
+      env: { PATH: process.env.PATH ?? "", HOME: tmp, API_PORT: String(port), HOST: "127.0.0.1", CONTENT_ROOT: join(rel, "content"), CONTENT_SYNC: "0", DB_PATH: join(data, "api.sqlite"),
         GITHUB_CLIENT_ID: "x", GITHUB_CLIENT_SECRET: "x", INTERNAL_HMAC_KEY: "k", ADDRESS_HASH_KEY: "a", BOT_REQUEST_KEY: "b" },
       stdio: ["ignore", "pipe", "pipe"],
     });

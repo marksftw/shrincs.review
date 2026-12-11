@@ -389,7 +389,7 @@ export function deriveNodeStatus(
   const round = Math.max(...mine.map((r) => r.data.review_round ?? 1));
   const t = tally(classifyReviews(node.data.id, node.data.authors ?? [], mine, round, ctx));
   const need = ctx.policy.quorum.curated_node;
-  const accepted = t.S.length >= need.accept_supporting && (node.data.type !== "explainer" || t.S.some((r) => r.human_badge));
+  const accepted = t.S.length >= need.accept_supporting && (node.data.type !== "explainer" || Number(ctx.policy.quorum.deliverables.explainer_badge_approvals ?? 1) === 0 || t.S.some((r) => r.human_badge));
   const rejected = t.R.length >= need.reject_refuting;
   if (rejected && !accepted) return "rejected";
   if (accepted && !rejected) return "accepted";

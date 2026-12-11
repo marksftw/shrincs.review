@@ -1192,3 +1192,77 @@ Checkpoint **ckpt-26** = `a346e46` (fresh-clone verify passed). This hand-off co
 ### Known gaps
 - Historical log entries and ADR 0028's option list still mention ADR 0024 / the retired-key 0.3.0 text as they were.
 - Session-12 gaps unchanged (IAM/CloudTrail, unverified integration ID, stub-only script tests).
+
+## Session 13 (2026-12-11, merge main 5069dda; protocol 0.3.1; operator-only controls; R1 notice; CI implementer context)
+
+Next checkpoint tag: `ckpt-27`. Kickoff: session 13 ($15 / 50 min). Inputs: `main-latest.bundle` sha256 `5c2521c5…4cbb`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `5069dda` (#250). All five items done.
+
+### Commits
+- `171622d` Merge main `5069dda` (clean; `protocol/` byte-identical to main).
+- `050be02` Protocol 0.3.1. **Hash `467e6f72faf7b6090d47a685f76112b85d3a58f6616ad916f7ea616bf4654f0a`.** 6.7 and 10.1 name the active
+  baseline; 10.1 tells CHECKSIGMUX 0xc2 apart from the node's P2MR 0xc2/0xc4; A2 adds four `*.shrincsnet.com` read hosts
+  (faucet: info/challenge only). `protocol/protocol.txt.minisig` (0.3.0) removed. content-lint-2 allows the hosts.
+- `1f739fb` `notices/` (platform path) + site loader, `/notices/`, home, `/baseline/`, activity feed; `NTC-2026-12-11-r1`.
+- `7ef1b66` ADR 0030: `hostctl control|controls`, `/usr/local/sbin/shrincs-admin`, `ADMIN_HTTP_CONTROLS` (default off).
+- `8dcf291` ci.yml validate gets `--implementer-context=<file>` (live index; shape-only fallback).
+- `8dcf291` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED). **ckpt-27** = `8dcf291`.
+
+### Operator steps
+See `PR-BODY.md` (working tree): merge → release + deploy → `PROTOCOL_VERSION` unset → SSM check of
+`shrincs-admin controls` and the 404 → `/status` shows 0.3.1 → confirm 0xc2/0xc4 in node source → custodial sign on
+"sign 0.3.1" → post `NOTICE-R1-DISCUSSION.md` by hand.
+
+### Known gaps / judgement calls
+- Node source not read: the build box refused the github fetch. The leaf/control-byte values come from the node's
+  `doc/p2mr-pqc.md` at `d8b7845` (audit inputs). Confirm them before signing.
+- Custodial `--dry-run` not run (no `minisign` on the box). The key-ID guard was checked by hand for 0.3.1.
+- A2 stays read-only: faucet claims, broadcasts and wallet sends still need a later 0.3.x [design choice].
+- The `shrincs-gate` Lambda still validates `implementer_context` for shape only; only hosted CI uses the live index.
+- `verify-fixed` on the operator path needs `maintainer=<id>` [design choice, ADR 0030].
+- Notice point wording: points-1 and quorum are unchanged, so nothing is recomputed into new amounts.
+
+## Session 14 (2026-12-11, unblock the swarm; ADRs 0031, 0032, 0033; protocol 0.3.1 amended)
+
+Next checkpoint tag: `ckpt-28`. Kickoff: session 14 ($20 / 60 min). Sits on `ckpt-27` + the session-13 log commit.
+All eight items done. Items 1 and 7 were built by two forked sub-agents in parallel. Items 2-6 and 8 were done in the
+main thread.
+
+### Commits
+- `8e6400d` Content sync from main (ADR 0031), launch review/tier policy (ADR 0032), follow-up tasks (ADR 0033),
+  protocol 0.3.1 5.3/5.5/6.12/6.14/6.15/7.1. **New 0.3.1 hash `0c4246b6a9f70c555531e95e44480fd251980609d52367efe1cc6dc67a730e2e`**
+  (replaces `467e6f72…4f0a`). Passed `scripts/checkpoint-verify.sh` in a fresh clone. **ckpt-28** = `8e6400d`.
+
+### Root causes found
+- Content: the push handler re-imported the release tarball, so nothing moved between installs.
+- `review_history.matched` was only set by `review.result`, which nothing sends, so T3 was unreachable. Fixed by
+  `markMatched` on import.
+- The per-author 30-day cap, badge slots on medium statement checks, 2-slot object reviews (a split vote stuck them),
+  the explainer badge, and the 2-15 min jitter.
+
+### Operator steps
+See `PR-BODY.md` (working tree; covers sessions 13 and 14):
+1. tofu allowlist (`codeload.github.com`)
+2. merge
+3. package + install
+4. env check (no `PROTOCOL_VERSION` / `CONTENT_SYNC`)
+5. content-sync journal and `state.json` check
+6. tiers/tasks check
+7. 404 check
+8. `/status` shows hash `0c4246b6…0e2e`
+9. custodial signing on "sign 0.3.1"
+10. post the notice by hand
+
+### Known gaps / judgement calls
+- Content sync tested with a stub fetcher only.
+- No CloudWatch alarm on `ALERT content-sync-failed`.
+- Unauthenticated GitHub API budget (~24 of 60 requests an hour).
+- No pre-merge review synthesis [design choice]: reviews cite the merged subject. With the sync, merge → review task
+  takes ≤ ~3.5 min.
+- PR open → merge time was not measured (no production DB here). The SQL is in `PR-BODY.md`.
+- `follow-up-credit` is not a tier input [design choice].
+- Follow-ups in PR bodies of the 8 kinds without front matter are not auto-imported.
+- The gate's two-T3-approval rule for `tasks/` PRs and the `/internal/approvers` `reviewed-author-twice-in-30d`
+  report are unchanged.
+- The older lease tests run against `LEGACY_POLICY` (pre-0032 numbers) in `api/test/helpers.ts`. The new values are
+  tested in `api/test/launch-policy.test.ts`.

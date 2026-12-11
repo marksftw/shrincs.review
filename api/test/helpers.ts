@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
-import { loadPolicy } from "@shrincs/checker";
+import { loadPolicy, type Policy } from "@shrincs/checker";
 import { createApp, type App } from "../src/app.ts";
 import { defaultConfig, type ApiConfig } from "../src/context.ts";
 import { openDb } from "../src/db.ts";
@@ -10,6 +10,24 @@ import { hmacHex } from "../src/util.ts";
 export const FIXTURE = resolve(import.meta.dirname, "fixtures", "repo");
 export const REAL_ROOT = resolve(import.meta.dirname, "..", "..");
 export const POLICY = loadPolicy(REAL_ROOT); // shared policy contract (policy/*.yaml)
+
+/**
+ * The pre-launch values (tiers-1, leases-1, quorum-1) that the older lease tests were written against. ADR 0032
+ * changed them; those tests keep checking the mechanisms (caps, jitter, TTLs) with the old numbers.
+ */
+export const LEGACY_POLICY: Policy = (() => {
+  const p = structuredClone(POLICY) as Policy & { tiers: Record<string, unknown>; quorum: Record<string, unknown> };
+  p.tiers.launch_open_tiers = false;
+  p.tiers.tiers.T1 = { leases: 2, open_prs: 3, submissions_per_day: 5 };
+  p.tiers.tiers.T2 = { leases: 4, open_prs: 6, submissions_per_day: 10, accepted_outputs: 10, distinct_days: 3, no_reversal_days: 30 } as never;
+  p.tiers.tiers.T3 = { leases: 6, open_prs: 10, submissions_per_day: 20, matched_reviews: 30, distinct_days: 7, match_rate: 0.8 } as never;
+  p.leases.expire_after_silence_minutes = 30;
+  p.leases.max_extensions = 2;
+  p.leases.ttl_hours = { ...p.leases.ttl_hours, "area-review": 12, "finding-review": 8, "object-review": 4, reproduce: 6, "lead-research": 12, "graph-curation": 2 };
+  p.quorum.review_slot_jitter_minutes = [2, 15];
+  p.quorum.independence = { reviewed_author_per_30d: 2 };
+  return p;
+})();
 
 export class FakeClock {
   constructor(public t = new Date("2026-12-10T12:00:00.000Z").getTime()) {}
@@ -80,7 +98,7 @@ export interface TestEnv extends App {
 
 export const AGENT = { tool: "test-agent", model: "acme/model-1", autonomy: "supervised", operator_reviewed: true, protocol_version: "0.1.0" };
 
-export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => number; config?: Partial<ApiConfig> } = {}): TestEnv {
+export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => number; config?: Partial<ApiConfig>; policy?: Policy } = {}): TestEnv {
   const clock = new FakeClock();
   const gh = new FakeGitHub();
   const hmacKey = randomBytes(32).toString("hex");
@@ -89,10 +107,11 @@ export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => n
     clock,
     github: gh,
     repoRoot: opts.root ?? FIXTURE,
-    config: defaultConfig(opts.config),
+    // Tests exercise the HTTP control routes; production default is off (ADR 0030, operator-controls.test.ts).
+    config: defaultConfig({ adminHttpControls: true, ...opts.config }),
     secrets: { internalHmacKey: hmacKey, addressHashKey: randomBytes(16).toString("hex"), botRequestKey: randomBytes(16).toString("hex") },
     random: opts.random ?? (() => 0),
-    policy: POLICY,
+    policy: opts.policy ?? POLICY,
   });
   const env: TestEnv = {
     ...app,

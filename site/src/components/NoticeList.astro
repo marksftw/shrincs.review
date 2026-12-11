@@ -1,0 +1,17 @@
+---
+// Dated platform notices (notices/NTC-*.md): title, date, summary, link to the full text.
+import { notices } from "../lib/data.ts";
+interface Props { limit?: number }
+const { limit = notices.length } = Astro.props;
+const shown = notices.slice(0, limit);
+---
+{shown.length > 0 && (
+  <ul class="notices">
+    {shown.map((n) => (
+      <li>
+        <a href={`/notices/${n.id}/`}>{n.title}</a> <time datetime={n.date}>{n.date.slice(0, 10)}</time>
+        <p>{n.summary}</p>
+      </li>
+    ))}
+  </ul>
+)}

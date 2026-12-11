@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseKeyring } from "@shrincs/checker";
 import { createApp } from "./app.ts";
+import { bootContentRoot, ContentSync, GitHubContentFetcher, releaseInfo } from "./contentsync.ts";
 import { defaultConfig } from "./context.ts";
 import { openDb } from "./db.ts";
 import { HttpGitHubClient } from "./github.ts";
@@ -15,7 +16,13 @@ function need(name: string): string {
   return v;
 }
 
-const repoRoot = resolve(process.env.CONTENT_ROOT ?? join(import.meta.dirname, "..", ".."));
+const releaseRoot = resolve(process.env.CONTENT_ROOT ?? join(import.meta.dirname, "..", ".."));
+// ADR 0031: content synced from main lives outside the release; boot from whichever of the two is newer.
+const contentStateDir = process.env.CONTENT_STATE_DIR ?? "/var/lib/shrincs/content";
+const contentSyncOn = process.env.CONTENT_SYNC !== "0";
+const boot = contentSyncOn ? bootContentRoot(releaseRoot, contentStateDir) : { root: releaseRoot, source: "release" as const, sha: releaseInfo(releaseRoot).sha ?? null, date: null };
+const repoRoot = boot.root;
+console.log(JSON.stringify({ msg: "content.boot", source: boot.source, sha: boot.sha, root: repoRoot }));
 const project = JSON.parse(readFileSync(join(repoRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string; minisignPubkey?: string | null; exceptionTemplate?: string };
 const siteOrigin = process.env.SITE_ORIGIN ?? project.siteOrigin;
 const config = defaultConfig({
@@ -26,6 +33,7 @@ const config = defaultConfig({
   ...(project.exceptionTemplate ? { exceptionTemplate: project.exceptionTemplate } : {}),
   jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 5),
   minisignPubkey: process.env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
+  adminHttpControls: process.env.ADMIN_HTTP_CONTROLS === "1",
   minisignKeys: existsSync(join(repoRoot, "protocol", "signing-keys.json")) ? parseKeyring(readFileSync(join(repoRoot, "protocol", "signing-keys.json"), "utf8")) : [],
 });
 
@@ -41,6 +49,15 @@ const { app, sweep, ctx } = createApp({
 });
 
 const sweepTimer = setInterval(() => sweep(), 30_000);
+let contentTimer: ReturnType<typeof setInterval> | null = null;
+if (contentSyncOn) {
+  const bootInfo = { ...(boot.sha ? { sha: boot.sha } : {}), ...(boot.date ? { date: boot.date } : {}) };
+  const sync = new ContentSync(ctx, { stateDir: contentStateDir, fetcher: new GitHubContentFetcher(config.contentRepo, process.env.GITHUB_APP_READ_TOKEN ?? null) }, bootInfo);
+  ctx.contentSync = sync;
+  void sync.sync(); // first boot: move to the latest main now if it is newer than what we booted from
+  const every = Math.max(30, Number(process.env.CONTENT_SYNC_INTERVAL_SECONDS ?? 150)) * 1000;
+  contentTimer = setInterval(() => sync.trigger(), every);
+}
 const exportDir = process.env.EXPORT_DIR;
 const exportTimer = exportDir ? setInterval(() => exportData(ctx, exportDir), 15 * 60_000) : null;
 
@@ -70,6 +87,7 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   console.log(`task api shutting down (${signal})`);
   clearInterval(sweepTimer);
+  if (contentTimer) clearInterval(contentTimer);
   if (exportTimer) clearInterval(exportTimer);
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   try {

@@ -7,6 +7,7 @@ import {
   deriveAll, deriveFollowUps, defaultContext, tokens, type DerivedLead, type FindingOutcome, type Link, type PinRef, type RepoContent,
 } from "@shrincs/checker";
 import type { Ctx } from "../context.ts";
+import { get } from "../db.ts";
 
 /** Kinds the MCP tools filter on. `node` covers the curated graph (SPC, CON, COD, IMP, QST, EXP, PRF, TVS, ADP). */
 export const ENTRY_KINDS = ["finding", "review", "decision", "lead", "follow-up", "graveyard", "coverage", "task", "node", "pin"] as const;
@@ -160,7 +161,8 @@ function build(ctx: Ctx, repo: RepoContent): Corpus {
       id: f.id, kind: "follow-up", type: "follow-up", path: f.source_path, created: f.created, updated: f.created, authors: f.credited, targets: f.targets,
       state: f.state, severity: f.severity_guess, links: [{ type: "derived-from", target: f.source }],
       text: { title: f.title, question: f.question, why: f.why },
-      facts: { source: f.source, suggested_kind: f.suggested_kind, promoted_to: f.promoted_to, points: 0 },
+      // ADR 0033: the open auto task (lead-research, claimable by anyone but the asker) and the asker credit.
+      facts: { source: f.source, suggested_kind: f.suggested_kind, promoted_to: f.promoted_to, points: 0, task: followUpTask(ctx, f.id), asker_credit_centipoints: Number((ctx.policy.points as Record<string, unknown>).follow_up_credit ?? 0) },
     }));
   }
   for (const g of repo.graveyard) {
@@ -257,4 +259,14 @@ export function score(e: Entry, q: Set<string>, raw: string): number {
     else if (e.tok.has(t)) s += 1;
   }
   return s;
+}
+
+/** ADR 0033: the synthetic lead-research task created for follow-up `id` on import, if any. */
+function followUpTask(ctx: Ctx, id: string): { id: string; state: string } | null {
+  try {
+    const t = get<{ id: string; base_state: string }>(ctx.db, "SELECT id, base_state FROM tasks WHERE synthetic = 1 AND kind = 'lead-research' AND subject = ?", id);
+    return t ? { id: t.id, state: t.base_state } : null;
+  } catch {
+    return null;
+  }
 }

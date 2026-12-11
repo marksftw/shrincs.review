@@ -1,4 +1,5 @@
 api.github.com
+codeload.github.com
 github.com
 secretsmanager.us-east-1.amazonaws.com
 ssm.us-east-1.amazonaws.com

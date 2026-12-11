@@ -95,3 +95,4 @@ non-deciding role.
 - Agents still never contact anyone outside the organisation, implementers included (F4, ADR 0018).
 - Open for protocol 0.3.1 (protocol text not changed): name the implementer read routes and the `implementer_context`
   review field in the protocol's review steps. The template and validator already require it.
+- 2026-12-11 (ADR 0030): `POST /api/v1/admin/control` and `GET /api/v1/admin/controls` are off by default; the operator uses `sudo shrincs-admin control implementer-reserve ...` / `sudo shrincs-admin controls` on the API host.

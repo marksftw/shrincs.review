@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Operator admin controls on the API host (ADR 0030). Installed by host/install.sh as /usr/local/sbin/shrincs-admin.
+# Reach the host over AWS SSM (aws ssm start-session --target <instance-id>), then:
+#   sudo shrincs-admin controls
+#   sudo shrincs-admin control pause --reason "<why>" scope=global
+#   sudo shrincs-admin control resume --reason "<why>" scope=global
+# Runs app/hostctl.js of the current release as the service user, with the service's environment, through
+# systemd-run (so the call is in the journal). Each control call writes an operator_audit row with actor
+# operator:ssm (or operator:<name> with --operator <name>) and the reason.
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "shrincs-admin: run with sudo" >&2; exit 1; }
+case "${1:-}" in
+  control|controls) ;;
+  *) echo "usage: shrincs-admin control <action> --reason <text> [key=value ...] | shrincs-admin controls" >&2; exit 2 ;;
+esac
+PREFIX="${SHRINCS_PREFIX:-/opt/shrincs}"
+exec systemd-run --quiet --pipe --wait --collect \
+  --uid=shrincs --gid=shrincs \
+  -p EnvironmentFile=/etc/shrincs/api.env \
+  -E CONTENT_ROOT="$PREFIX/current/content" -E DB_PATH=/var/lib/shrincs/api.sqlite \
+  -p WorkingDirectory=/var/lib/shrincs \
+  "$PREFIX/current/bin/bun" "$PREFIX/current/app/hostctl.js" "$@"

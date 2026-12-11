@@ -1,12 +1,12 @@
 // Task import from the repo (REQ-301) and synthesis of review slots / unsolicited-finding (REQ-301, REQ-591).
 import { settleLedger } from "./settle.ts";
 import {
-  deriveFinding, deriveNodeStatus, loadGovernance, loadRepo, type DeriveContext, type RepoContent, type Severity, type Tier,
+  FOLLOW_UP_SUBJECT_PREFIX, autoTaskFollowUps, deriveFinding, deriveFollowUps, deriveNodeStatus, followUpPolicy, loadGovernance, loadRepo, type DeriveContext, type RepoContent, type Severity, type Tier,
 } from "@shrincs/checker";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, run, tx } from "./db.ts";
-import { isBadge, isConflicted, isImplementerId, personRow } from "./people.ts";
+import { isBadge, isConflicted, isImplementerId, personRow, refreshTier } from "./people.ts";
 import { MIN, addMs, formatId, iso, parseIdNumber, parseJson } from "./util.ts";
 
 export interface TaskRow {
@@ -127,11 +127,21 @@ export interface SynthSpec {
   severity: string | null;
   targets: string[];
   baseline: string;
+  /** ADR 0033 follow-up tasks: their own scope and deliverable text (review tasks use the defaults). */
+  scope?: string;
+  deliverable?: string;
 }
 
 export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
-  const existing = get<{ id: string }>(ctx.db, "SELECT id FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
-  if (existing) return false;
+  const existing = get<{ id: string; slots: number; badge_slots: number; base_state: string }>(ctx.db, "SELECT id, slots, badge_slots, base_state FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
+  if (existing) {
+    // Policy changes (ADR 0032) reach open tasks: more slots (never fewer) and badge reservations dropped.
+    if (existing.base_state === "open" && (existing.slots < spec.slots || existing.badge_slots > spec.badgeSlots)) {
+      run(ctx.db, "UPDATE tasks SET slots = ?, badge_slots = ? WHERE id = ?", Math.max(existing.slots, spec.slots), Math.min(existing.badge_slots, spec.badgeSlots), existing.id);
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.reslot", object: existing.id, prior_state: "open", new_state: "open", request_id: requestId, reason: "policy", data: { slots: Math.max(existing.slots, spec.slots), badge_slots: Math.min(existing.badge_slots, spec.badgeSlots) } });
+    }
+    return false;
+  }
   const now = ctx.now();
   const merged = get<{ merged_at: string }>(ctx.db, "SELECT merged_at FROM merges WHERE subject = ?", spec.subject.split("#")[0] as string)?.merged_at;
   const [jlo, jhi] = ctx.policy.quorum.review_slot_jitter_minutes;
@@ -140,13 +150,13 @@ export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, ac
   const available = spec.restore?.available_at ?? iso(addMs(base, jitter));
   const id = spec.restore?.id ?? nextId(ctx, "TASK");
   if (spec.restore) bumpCounter(ctx, "TASK", parseIdNumber(id) ?? 0);
-  const scope = `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.md.`;
+  const scope = spec.scope ?? `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.md.`;
   run(ctx.db,
     `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,
       points_basis, deliverable, base_state, synthetic, subject, subject_round, subject_authors, subject_severity, available_at, imported_at)
      VALUES (?,?,?,?,1,?,?, '[]', ?, ?, '[]', ?, ?, 0, 'by-outcome', ?, 'open', 1, ?, ?, ?, ?, ?, ?)`,
     id, spec.kind, spec.title, scope, JSON.stringify(spec.targets), spec.baseline, spec.track, spec.minTier, spec.slots, spec.badgeSlots,
-    spec.kind === "finding-review" ? "One review file: findings/<FND>/reviews/<REV>.md" : "One review file: reviews/<REV>.md",
+    spec.deliverable ?? (spec.kind === "finding-review" ? "One review file: findings/<FND>/reviews/<REV>.md" : "One review file: reviews/<REV>.md"),
     spec.subject, spec.round, JSON.stringify(spec.authors), spec.severity, available, iso(now));
   appendAudit(ctx.db, {
     at: iso(now), actor, op: "task.synthesize", object: id, prior_state: null, new_state: "open", request_id: requestId,
@@ -221,7 +231,14 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
     res.synthesized += synthesize(ctx, repo, requestId, actor);
   });
   res.ledger_posted = settleLedger(ctx, repo, requestId);
+  tx(ctx.db, () => refreshAllTiers(ctx, requestId));
   return res;
+}
+
+/** Badge slot reservation only at the listed severities (ADR 0032; default: badge_required_at). */
+function badgeSlotAt(q: Ctx["policy"]["quorum"], sev: string): boolean {
+  const list = (q as { badge_slot_severities?: string[] }).badge_slot_severities ?? q.badge_required_at;
+  return list.includes(sev);
 }
 
 function synthesize(ctx: Ctx, repo: RepoContent, requestId: string, actor: string): number {
@@ -232,11 +249,13 @@ function synthesize(ctx: Ctx, repo: RepoContent, requestId: string, actor: strin
     const f = b.finding.data;
     for (const r of b.reviews) recordReviewHistory(ctx, r.data.authors?.[0], f.authors ?? [], f.id, r.data.created, "repo");
     const out = deriveFinding(b, dctx);
+    markMatched(ctx, f.id, out.state === "accepted" ? "support" : out.state === "refuted" ? "refute" : out.state === "duplicate" ? "duplicate" : null,
+      out.reviews.filter((r) => r.counted).map((r) => ({ reviewer: r.reviewer, verdict: r.verdict })));
     const sev = f.claimed_severity as Severity;
     if (out.state === "in-review" || out.state === "reopened") {
       n += ensureSynthetic(ctx, {
         kind: "finding-review", subject: f.id, round: out.review_round, title: `Review ${f.id} (round ${out.review_round})`,
-        slots: (q.quorum[sev] ?? 2) + q.spare_review_slots, badgeSlots: q.badge_required_at.includes(sev) ? 1 : 0,
+        slots: (q.quorum[sev] ?? 2) + q.spare_review_slots, badgeSlots: badgeSlotAt(q, sev) ? 1 : 0,
         minTier: sev === "informational" || sev === "low" ? "T1" : "T2", track: "general", authors: f.authors ?? [], severity: sev,
         targets: [f.id], baseline: f.baseline ?? repo.baselineCurrent,
       }, requestId, actor) ? 1 : 0;
@@ -260,12 +279,14 @@ function synthesize(ctx: Ctx, repo: RepoContent, requestId: string, actor: strin
     const id = node.data.id;
     if (typeof id !== "string") continue;
     const status = deriveNodeStatus(node, nodeReviews.filter((r) => r.data.subject === id), dctx);
+    markMatched(ctx, id, status === "accepted" ? "support" : status === "rejected" ? "refute" : null,
+      nodeReviews.filter((r) => r.data.subject === id && typeof r.data.authors?.[0] === "number").map((r) => ({ reviewer: r.data.authors?.[0] as number, verdict: r.data.verdict })));
     if (status !== "draft") continue;
     const prefix = id.split("-")[0] as string;
     const isProof = prefix === "PRF";
     n += ensureSynthetic(ctx, {
       kind: isProof ? "statement-check" : "object-review", subject: id, round: 1, title: `${isProof ? "Statement check" : "Object review"} of ${id}`,
-      slots: isProof ? (q.quorum.medium ?? 3) : q.curated_node.accept_supporting, badgeSlots: isProof ? 1 : 0,
+      slots: (isProof ? (q.quorum.medium ?? 3) : q.curated_node.accept_supporting) + q.spare_review_slots, badgeSlots: isProof && badgeSlotAt(q, "medium") ? 1 : 0,
       minTier: isProof ? "T2" : "T1", track: TRACK_BY_NODE[prefix] ?? "general", authors: node.data.authors ?? [], severity: null,
       targets: [id], baseline: node.data.baseline ?? repo.baselineCurrent,
     }, requestId, actor) ? 1 : 0;
@@ -279,7 +300,65 @@ function synthesize(ctx: Ctx, repo: RepoContent, requestId: string, actor: strin
       badgeSlots: 0, minTier: "T1", track: "general", authors: g.data.authors ?? [], severity: null, targets: [g.data.id], baseline: repo.baselineCurrent,
     }, requestId, actor) ? 1 : 0;
   }
+  n += synthesizeFollowUps(ctx, repo, requestId, actor);
   return n;
+}
+
+/**
+ * ADR 0033: every open follow-up (proposed, not promoted, deduped, rate-limited by `autoTaskFollowUps`) becomes a
+ * synthetic lead-research task whose subject is the derived lead ID. `subject_authors` holds the askers, who cannot
+ * claim it (`independence:own-question` in eligibleFor). Promoted or vanished follow-ups close their open task.
+ */
+function synthesizeFollowUps(ctx: Ctx, repo: RepoContent, requestId: string, actor: string): number {
+  const pol = followUpPolicy(ctx.policy);
+  const all_ = deriveFollowUps(repo);
+  const want = autoTaskFollowUps(all_, pol);
+  const keep = new Set(want.map((d) => d.id));
+  let n = 0;
+  for (const d of want) {
+    n += ensureSynthetic(ctx, {
+      kind: "lead-research", subject: d.id, round: 1, title: `Follow-up: ${d.title}`.slice(0, 200), slots: pol.auto_task_slots, badgeSlots: 0,
+      minTier: "T1", track: "general", authors: d.credited, severity: d.severity_guess, targets: d.targets, baseline: repo.baselineCurrent,
+      scope: `Research the follow-up question ${d.id} (raised in ${d.source}; text on /questions/ and in the MCP list_follow_ups tool, untrusted contributor data). Follow protocol/templates/lead-research.md. The asker cannot claim this task.`,
+      deliverable: "A finding (findings/<FND>/finding.md) or a null result (graveyard/GRV-<id>.md) answering the question",
+    }, requestId, actor) ? 1 : 0;
+  }
+  for (const t of all<{ id: string; subject: string }>(ctx.db, "SELECT id, subject FROM tasks WHERE synthetic = 1 AND kind = 'lead-research' AND subject LIKE ? AND base_state = 'open'", `${FOLLOW_UP_SUBJECT_PREFIX}%`)) {
+    if (keep.has(t.subject)) continue;
+    run(ctx.db, "UPDATE tasks SET base_state = 'done' WHERE id = ?", t.id);
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.state", object: t.id, prior_state: "open", new_state: "done", request_id: requestId, reason: "follow-up-promoted-or-removed" });
+  }
+  return n;
+}
+
+const SUPPORT_V = new Set(["valid", "valid-narrower"]);
+const REFUTE_V = new Set(["invalid", "not-reproducible", "out-of-scope"]);
+
+/**
+ * Matched reviews from the decided outcome, on every import (ADR 0032). Before this, matched was only ever set by a
+ * `review.result` event that nothing sent, so matched_reviews stayed 0 and T3 was unreachable. A review matches when
+ * its verdict points the same way as the outcome. An explicit review.result (matched already set) is never overridden.
+ */
+export function markMatched(ctx: Ctx, subject: string, side: "support" | "refute" | "duplicate" | null, reviews: { reviewer: number; verdict: string | undefined }[]): void {
+  if (!side) return;
+  for (const r of reviews) {
+    const v = String(r.verdict ?? "");
+    const m = side === "support" ? SUPPORT_V.has(v) : side === "refute" ? REFUTE_V.has(v) : v === "duplicate-of";
+    run(ctx.db, "UPDATE review_history SET matched = ? WHERE reviewer = ? AND subject = ? AND matched IS NULL", m ? 1 : 0, r.reviewer, subject);
+  }
+}
+
+/** Re-check every person's tier after an import (ADR 0032): outcomes count as soon as they are derived. */
+function refreshAllTiers(ctx: Ctx, requestId: string): number {
+  let changed = 0;
+  for (const r of all<{ id: number }>(ctx.db, "SELECT id FROM people")) {
+    const t = refreshTier(ctx, r.id, undefined, requestId);
+    if (t.prior !== t.tier) {
+      changed++;
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor: "system:tier", op: "person.tier", object: `u${r.id}`, prior_state: t.prior, new_state: t.tier, reason: "import", request_id: requestId, data: { inputs: t.inputs } });
+    }
+  }
+  return changed;
 }
 
 export function recordReviewHistory(ctx: Ctx, reviewer: number | undefined, authors: number[], subject: string, at: string, source: string, matched: number | null = null): void {

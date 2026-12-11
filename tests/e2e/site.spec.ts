@@ -378,7 +378,7 @@ test("follow-up questions from merged work show as proposed leads on questions, 
   await expect(page.locator("h1")).toHaveCount(1);
   await expect(page.locator("[data-state='proposed']")).toHaveCount(1);
   await expect(page.locator("[data-untrusted='true'][data-object-id='LEAD-auto-FND-000001-1']")).toHaveCount(3);
-  await expect(page.getByText("earns no points")).toBeVisible();
+  await expect(page.getByText("Raising it earns nothing")).toBeVisible();
 });
 
 test("follow-up text is escaped inside the untrusted envelope", async ({ page }) => {

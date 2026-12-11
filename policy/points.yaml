@@ -20,5 +20,8 @@ answer_accepted_badge: 400
 answer_daily_cap: 400
 question_promoted: 100
 lead_produced_finding: 300
+# ADR 0033: paid to the asker(s) of a follow-up when someone else's finding from its auto task is accepted. Not an
+# accepted output for tiers (event follow-up-credit is not in ACCEPTED_EVENTS).
+follow_up_credit: 50
 pair_cap_per_30d: 3
 probation_points_threshold: -1000

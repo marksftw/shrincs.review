@@ -349,3 +349,12 @@ describe("GitHub App manifests (03 §2.3 D)", () => {
     expect(m.public).toBe(false);
   });
 });
+
+describe("ci.yml: implementer context (session 11 operator step 5)", () => {
+  it("fetches the context index and passes --implementer-context= to validate in both jobs", () => {
+    const ci = readFileSync(join(import.meta.dirname, "..", "..", ".github", "workflows", "ci.yml"), "utf8");
+    expect(ci.match(/https:\/\/shrincs\.review\/api\/v1\/implementer\/context-index/g)?.length).toBe(2);
+    expect(ci.match(/IC_ARG=--implementer-context=\$RUNNER_TEMP\/implementer-context\.json/g)?.length).toBe(2);
+    expect(ci.match(/bun run validate \$\{IC_ARG:-\}/g)?.length).toBe(2);
+  });
+});

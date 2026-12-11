@@ -121,6 +121,11 @@ for u in "${UNITS[@]}"; do
   install -o root -g root -m 0644 "$DEST/host/systemd/$u" "$UNIT_DIR/$u"
 done
 
+# ---- operator admin CLI (ADR 0030): /usr/local/sbin/shrincs-admin -> current release's app/hostctl.js -------
+SBIN_DIR="${SHRINCS_SBIN_DIR:-/usr/local/sbin}"
+install -o root -g root -m 0755 "$DEST/host/shrincs-admin.sh" "$SBIN_DIR/shrincs-admin"
+log "installed $SBIN_DIR/shrincs-admin"
+
 # ---- activate (atomic symlink swap) --------------------------------------------------------------------
 PREV="$(readlink "$PREFIX/current" 2>/dev/null || true)"
 ln -sfn "releases/$VERSION" "$PREFIX/current.tmp"

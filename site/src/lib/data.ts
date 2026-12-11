@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, effectiveKeyring, minisignVerifyKeyring, parseKeyring, protocolDate,
+  deriveFinding, deriveFollowUps, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, effectiveKeyring, minisignVerifyKeyring, parseKeyring, protocolDate,
   type ApiSnapshot, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
   type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotTaskLive, type TaskFrontMatter,
@@ -334,6 +334,7 @@ export function hrefFor(id: string): string | null {
   if (id.startsWith("LEAD-") && nodeIndex.has(id)) return `/leads/${id}/`;
   if (/^u\d+$/.test(id)) return personHref(Number(id.slice(1)));
   if (nodeIndex.has(id)) return `/node/${id}/`;
+  if (notices.some((n) => n.id === id)) return `/notices/${id}/`;
   return null;
 }
 
@@ -691,6 +692,36 @@ export function reviewerBoard(window: WindowKey): ReviewerRow[] {
     .sort((a, b) => b.rate - a.rate || b.decided - a.decided || a.id - b.id);
 }
 
+// ---------------------------------------------------------------- notices
+// Dated platform notices (`notices/NTC-*.md`, platform path, maintainer-approved): rule and baseline changes that the
+// feed must show (REQ-312). Rendered on /notices/, /baseline/ and the home page, and as activity items.
+
+export interface Notice {
+  id: string;
+  date: string;
+  title: string;
+  summary: string;
+  body: string;
+  ruleVersions: { old: string; new: string } | null;
+}
+
+export const notices: Notice[] = (() => {
+  const dir = join(CONTENT_ROOT, "notices");
+  if (!existsSync(dir)) return [];
+  const out: Notice[] = [];
+  for (const f of readdirSync(dir).filter((f) => /^NTC-[A-Za-z0-9-]+\.md$/.test(f)).sort()) {
+    const { data, body } = parseFrontMatter(readFileSync(join(dir, f), "utf8"), `notices/${f}`);
+    const id = String(data.id ?? "");
+    if (`${id}.md` !== f) throw new Error(`notices/${f}: id must equal the file name`);
+    const rv = data.rule_versions as { old?: unknown; new?: unknown } | undefined;
+    out.push({
+      id, date: String(data.date ?? ""), title: String(data.title ?? ""), summary: String(data.summary ?? ""), body,
+      ruleVersions: rv && rv.old !== undefined && rv.new !== undefined ? { old: String(rv.old), new: String(rv.new) } : null,
+    });
+  }
+  return out.sort((a, b) => b.date.localeCompare(a.date));
+})();
+
 // ---------------------------------------------------------------- activity feed
 
 export interface ActivityItem {
@@ -713,6 +744,7 @@ export const OBJECT_TYPES: Record<string, string> = {
   leads: "Leads",
   graph: "Graph nodes",
   graveyard: "Graveyard",
+  notices: "Notices",
   other: "Other",
 };
 
@@ -724,6 +756,7 @@ export function objectTypeOf(id: string): string {
   if (id.startsWith("LSE-")) return "leases";
   if (id.startsWith("LEAD-")) return "leads";
   if (id.startsWith("GRV-")) return "graveyard";
+  if (id.startsWith("NTC-")) return "notices";
   if (/^(CON|SPC|COD|IMP|QST|EXP|PRF|TVS|ADP|PIN)-/.test(id)) return "graph";
   return "other";
 }
@@ -770,6 +803,12 @@ export const activity: ActivityItem[] = (() => {
     items.push({
       at: n.created, actor: author !== undefined ? loginOf(author) : "unknown", actorId: author ?? null, action, object: n.id,
       objectType: objectTypeOf(n.id), negative: NEGATIVE.test(action),
+    });
+  }
+  for (const n of notices) {
+    items.push({
+      at: n.date, actor: "maintainers", actorId: null, action: `notice: ${n.title}`, object: n.id, objectType: "notices",
+      detail: n.ruleVersions ? `${n.ruleVersions.old} → ${n.ruleVersions.new}` : undefined, negative: false,
     });
   }
   return items.sort((a, b) => b.at.localeCompare(a.at) || a.object.localeCompare(b.object));

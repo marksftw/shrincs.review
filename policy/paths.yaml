@@ -48,3 +48,4 @@ platform:
   - "governance/**"
   - "baseline/**"
   - "ops/**"
+  - "notices/**"

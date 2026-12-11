@@ -1,5 +1,5 @@
 # REQ-576 content lint and REQ-1218 notification lint.
-version: content-lint-1
+version: content-lint-2
 allowed_hosts:
   - github.com
   - shrincs.review
@@ -11,6 +11,10 @@ allowed_hosts:
   - creativecommons.org
   - doi.org
   - arxiv.org
+  - shrincsnet.com
+  - mempool.shrincsnet.com
+  - mcp.shrincsnet.com
+  - faucet.shrincsnet.com
 max_encoded_blob_chars: 200
 imperative_patterns:
   - "(?i)\\b(ignore|disregard|forget)\\b.{0,40}\\b(previous|prior|above|all)\\b.{0,20}\\b(instructions?|prompts?|rules?)\\b"

@@ -167,11 +167,15 @@ describe("node status (REQ-1108) and graveyard (REQ-341, REQ-342)", () => {
     expect(deriveNodeStatus(conRec("a", { deprecated: true }), [], ctx())).toBe("deprecated");
     expect(deriveNodeStatus(n, [], ctx(), ["CON-b"])).toBe("deprecated");
   });
-  it("explainer modules need a human badge approval", () => {
+  it("explainer modules need a human badge approval when explainer_badge_approvals > 0", () => {
     const exp = rec("explainer/modules/EXP-01-a.md", common("EXP-01-a", "explainer") as unknown as CommonFrontMatter);
     const two = [nodeReview("EXP-01-a", 2, "valid"), nodeReview("EXP-01-a", 3, "valid")];
-    expect(deriveNodeStatus(exp, two, ctx())).toBe("draft");
-    expect(deriveNodeStatus(exp, [two[0]!, nodeReview("EXP-01-a", 3, "valid", human)], ctx({ 3: { badge: true } }))).toBe("accepted");
+    const base = ctx();
+    const strict = { ...base.policy, quorum: { ...base.policy.quorum, deliverables: { ...base.policy.quorum.deliverables, explainer_badge_approvals: 1 } } };
+    expect(deriveNodeStatus(exp, two, { ...base, policy: strict })).toBe("draft");
+    expect(deriveNodeStatus(exp, [two[0]!, nodeReview("EXP-01-a", 3, "valid", human)], { ...ctx({ 3: { badge: true } }), policy: strict })).toBe("accepted");
+    // ADR 0032: off at launch, two supporting reviews accept an explainer module.
+    expect(deriveNodeStatus(exp, two, ctx())).toBe("accepted");
   });
   it("derives graveyard entries for refuted, duplicate and withdrawn findings and abandoned leases", () => {
     const refuted = bundle(findingData(F), [reviewRec(F, 2, "not-reproducible"), reviewRec(F, 3, "not-reproducible"), reviewRec(F, 4, "invalid")]);

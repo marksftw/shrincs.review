@@ -1,7 +1,9 @@
 // Follow-up questions raised to the swarm (ADR 0016). Pure functions over merged records + policy.
 // A deliverable may carry `follow_ups:` in its front matter. On merge each entry is a derived, proposed lead
 // `LEAD-auto-<record-id>-<n>`; triage turns it into a real `LEAD-` file (`from_follow_ups`) and a task.
-// Follow-ups earn no points: nothing here produces ledger drafts, and promoted leads must carry empty `asker_credit`.
+// Raising a follow-up earns nothing by itself and promoted leads must carry empty `asker_credit`. ADR 0033: on import
+// each open follow-up also becomes a task for others, and the asker earns a small credit (`follow_up_credit`) only when
+// someone else's finding from that task is accepted (API settlement; not an accepted output for tiers).
 import { envelope, newBoundary, type Envelope } from "./envelope.ts";
 import { parseFrontMatter } from "./frontmatter.ts";
 import { indexRepo } from "./graph.ts";
@@ -29,9 +31,43 @@ export interface FollowUpPolicy {
   similarity: number;
   /** Texts with fewer distinct tokens are compared by exact normalised equality only. */
   min_tokens: number;
+  /** ADR 0033: on import each open (proposed) follow-up becomes a synthetic lead-research task. */
+  auto_task: boolean;
+  /** ADR 0033: at most this many auto tasks per asker per UTC day (carrying record's `created`). */
+  auto_tasks_per_person_per_day: number;
+  /** ADR 0033: slots on each auto task. */
+  auto_task_slots: number;
 }
 
-export const DEFAULT_FOLLOW_UP_POLICY: FollowUpPolicy = { per_pr: 5, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3 };
+export const DEFAULT_FOLLOW_UP_POLICY: FollowUpPolicy = {
+  per_pr: 3, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3, auto_task: true, auto_tasks_per_person_per_day: 3, auto_task_slots: 1,
+};
+
+/** Synthetic-task subject prefix of a follow-up's auto task (ADR 0033): the subject is the derived lead ID. */
+export const FOLLOW_UP_SUBJECT_PREFIX = "LEAD-auto-";
+
+/**
+ * ADR 0033: which open follow-ups become tasks on import. Proposed (not promoted) only; dedupe by normalised question
+ * (first wins); at most `auto_tasks_per_person_per_day` per first asker per UTC day. Deterministic over the merged tree.
+ */
+export function autoTaskFollowUps(leads: DerivedLead[], p: FollowUpPolicy): DerivedLead[] {
+  if (!p.auto_task) return [];
+  const seen = new Set<string>();
+  const perDay = new Map<string, number>();
+  const out: DerivedLead[] = [];
+  for (const d of leads) {
+    if (d.state !== "proposed") continue;
+    const key = normaliseText(d.question) || normaliseText(d.title);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const day = `${d.credited[0] ?? "none"}|${d.created.slice(0, 10)}`;
+    const n = perDay.get(day) ?? 0;
+    if (n >= p.auto_tasks_per_person_per_day) continue;
+    perDay.set(day, n + 1);
+    out.push(d);
+  }
+  return out;
+}
 
 export function followUpPolicy(policy: Policy): FollowUpPolicy {
   const fu = (policy.rates as Record<string, unknown>).follow_ups as Partial<FollowUpPolicy> | undefined;

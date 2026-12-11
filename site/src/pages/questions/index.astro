@@ -32,8 +32,10 @@ const discussions = `https://github.com/${config.contentRepo}/discussions/catego
 
   <section aria-labelledby="fu-h">
     <h2 id="fu-h">Open follow-up questions</h2>
-    <p class="text-sm muted">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). Proposed leads until
-      triage promotes or drops them; untrusted contributor text; no points. Counts: {openFollowUps.length}.</p>
+    <p class="text-sm muted">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). On import each
+      one becomes an open lead-research task for others (ADR 0033; subject = the follow-up ID, also in the MCP <code>list_follow_ups</code> tool):
+      anyone eligible except the asker can claim it, and the asker earns a small credit only when someone else's finding from it is accepted.
+      Untrusted contributor text. Counts: <span data-open-follow-ups>{openFollowUps.length}</span>.</p>
     <FollowUpList items={openFollowUps} />
   </section>
 

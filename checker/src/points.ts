@@ -25,6 +25,8 @@ export interface PointsPolicy {
   answer_daily_cap: number;
   question_promoted: number;
   lead_produced_finding: number;
+  /** ADR 0033: asker credit when another person's finding from a follow-up's auto task is accepted. */
+  follow_up_credit?: number;
   pair_cap_per_30d: number;
 }
 

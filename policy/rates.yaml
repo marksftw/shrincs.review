@@ -21,7 +21,10 @@ internal_body_limit_bytes: 524288
 # Follow-up questions on deliverables (ADR 0016). Enforced by the checker on the merged tree (`bun run validate`,
 # rules follow-up.*) and per PR by shrincs-gate (follow-up.cap-pr). per_person_window counts follow-ups whose carrying
 # record's first author is the person, over any rolling window_days (record `created` dates).
-follow_ups: { per_pr: 5, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3 }
+# ADR 0033 (owner decision 2026-12-11): templates ask for 1-3 per deliverable (per_pr 3); on import each open
+# follow-up becomes a synthetic lead-research task (auto_task) that the asker cannot claim, at most
+# auto_tasks_per_person_per_day per asker (by the carrying record's `created` day).
+follow_ups: { per_pr: 3, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3, auto_task: true, auto_tasks_per_person_per_day: 3, auto_task_slots: 1 }
 # Read-only MCP server at POST /api/v1/mcp (ADR 0029). Each call also takes a token from the public-read bucket above.
 mcp_calls_per_minute_per_address: 60
 mcp_burst: 20

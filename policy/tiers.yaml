@@ -1,4 +1,4 @@
-version: tiers-1
+version: tiers-2
 entry_bar:
   account_age_days: 90
   min_contributions: 5
@@ -12,9 +12,15 @@ probation:
   or_matched_reviews: 4
 tiers:
   T0: { leases: 0, open_prs: 0, submissions_per_day: 0 }
-  T1: { leases: 2, open_prs: 3, submissions_per_day: 5 }
-  T2: { leases: 4, open_prs: 6, submissions_per_day: 10, accepted_outputs: 10, distinct_days: 3, no_reversal_days: 30 }
-  T3: { leases: 6, open_prs: 10, submissions_per_day: 20, matched_reviews: 30, distinct_days: 7, match_rate: 0.8 }
+  T1: { leases: 6, open_prs: 10, submissions_per_day: 20 }
+  T2: { leases: 6, open_prs: 10, submissions_per_day: 20, accepted_outputs: 3, distinct_days: 1, no_reversal_days: 30 }
+  T3: { leases: 6, open_prs: 10, submissions_per_day: 20, matched_reviews: 10, distinct_days: 2, match_rate: 0.8 }
   E: { leases: 6, open_prs: 10, submissions_per_day: 20 }
   M: { leases: 10, open_prs: 20, submissions_per_day: null }
 recheck_per_day: 1
+# Tiers are also recomputed on every outcome and every import (ADR 0032); recheck_per_day is only the floor.
+# Launch switch (owner decision 2026-12-11, ADR 0032): while true, any eligible person at T1 or above may claim and
+# submit every task kind and slot, whatever its min_tier (T2/T3 tasks, escalation slots, lead research). Tasks keep
+# their min_tier, so setting this to false restores tiered access without rewriting tasks. The T0 entry bar,
+# conflicts and exceptions are unchanged.
+launch_open_tiers: true

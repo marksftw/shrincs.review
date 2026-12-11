@@ -1,29 +1,30 @@
-version: leases-1
+version: leases-2
 heartbeat_interval_minutes: 10
 heartbeat_min_interval_minutes: 5
-expire_after_silence_minutes: 30
-max_extensions: 2
+expire_after_silence_minutes: 60
+max_extensions: 4
 extension_fraction_of_ttl: 0.5
 grace_minutes: 60
 heartbeat_checkpoint_minutes: 15
+# ttl_hours roughly doubled (ADR 0032, owner: deep work, take your time).
 ttl_hours:
-  area-review: 12
-  finding-review: 8
-  object-review: 4
-  reproduce: 6
-  refute-attempt: 8
-  crosstest-vectors: 12
-  crosstest-adapter: 24
-  model-section: 24
-  proof-recheck: 24
-  proof-new: 24
-  statement-check: 8
-  lead-research: 12
-  explainer-module: 24
-  graph-curation: 2
-  triage: 2
-  baseline-update: 6
-  unsolicited-finding: 2
+  area-review: 24
+  finding-review: 24
+  object-review: 12
+  reproduce: 12
+  refute-attempt: 16
+  crosstest-vectors: 24
+  crosstest-adapter: 48
+  model-section: 48
+  proof-recheck: 48
+  proof-new: 48
+  statement-check: 16
+  lead-research: 24
+  explainer-module: 48
+  graph-curation: 6
+  triage: 4
+  baseline-update: 12
+  unsolicited-finding: 4
 finding_producing_kinds: [area-review, lead-research, refute-attempt, unsolicited-finding]
 review_kinds: [finding-review, object-review, statement-check]
 extra_fnd_ids_per_lease: 4
@@ -40,4 +41,6 @@ hoarding:
   min_slots: 1
 premise_flag_releases: 3
 attention_block_hours: 24
+# Submissions made this soon after the claim are flagged (never blocked) so reviewers look harder (ADR 0032).
+quick_submission_flag_minutes: 5
 reassign_priority_bump: 0

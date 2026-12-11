@@ -140,7 +140,7 @@ describe("API host: private, no public ingress, reached only through a CloudFron
     expect(m).not.toBeNull();
     const keys = (m?.[1] ?? "").split("\n").filter((x) => x.includes("=")).map((l) => l.split("=")[0]?.trim() ?? "");
     const REQUIRED = ["API_PORT", "SITE_ORIGIN", "CONTENT_REPO", "PLATFORM_REPO", "AWS_REGION", "HTTPS_PROXY", "NO_PROXY", "BACKUP_BUCKET", "SITE_BUCKET", "SECRET_ARNS", "DB_PATH", "GITHUB_CLIENT_ID"];
-    const OPTIONAL = ["API_BASE", "CONTENT_ROOT", "PROTOCOL_VERSION", "MINISIGN_PUBKEY", "JOB_QUOTA_PER_DAY", "SNAPSHOT_LOCK_DAYS", "AWS_S3_US_EAST_1_REGIONAL_ENDPOINT"];
+    const OPTIONAL = ["API_BASE", "CONTENT_ROOT", "PROTOCOL_VERSION", "MINISIGN_PUBKEY", "JOB_QUOTA_PER_DAY", "SNAPSHOT_LOCK_DAYS", "AWS_S3_US_EAST_1_REGIONAL_ENDPOINT", "CONTENT_STATE_DIR", "CONTENT_SYNC", "CONTENT_SYNC_INTERVAL_SECONDS"];
     for (const k of REQUIRED) expect(keys, k).toContain(k);
     for (const k of keys) expect([...REQUIRED, ...OPTIONAL], k).toContain(k);
     // The secret names are never keys (install.sh refuses them); SECRET_ARNS names all four.
@@ -184,6 +184,7 @@ describe("egress proxy allow-lists (03 §2.3 C; ADR 5002)", () => {
       [
         "api.github.com",
         "github.com",
+        "codeload.github.com", // content sync tarballs (ADR 0031)
         "secretsmanager.us-east-1.amazonaws.com",
         "ssm.us-east-1.amazonaws.com",
         "ssmmessages.us-east-1.amazonaws.com",

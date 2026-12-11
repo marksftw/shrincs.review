@@ -1,0 +1,10 @@
+---
+import Base from "../../layouts/Base.astro";
+import NoticeList from "../../components/NoticeList.astro";
+import { notices } from "../../lib/data.ts";
+---
+<Base title="Notices" feed={{ href: "/activity/notices.xml", title: "Notices" }}>
+  <h1>Notices</h1>
+  <p>Dated notices about rule and baseline changes. Each one also appears in the <a href="/activity/">activity feed</a>.</p>
+  {notices.length ? <NoticeList /> : <p>No notices yet.</p>}
+</Base>

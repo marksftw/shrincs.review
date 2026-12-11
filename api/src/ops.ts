@@ -10,7 +10,7 @@ import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from ".
 import { standing } from "./onboarding.ts";
 import { effectiveTier, isBadge, isMaintainer, limits, personRow, publicImplementer, refreshTier, requirePerson, syncException, throughput, tierException } from "./people.ts";
 import { importRepo, recordReviewHistory } from "./tasks.ts";
-import { offerFor, reserve, verifyFixed } from "./implementers.ts";
+import { offerFor, operatorAudit, operatorAuditEntries, pendingRoster, reservations, reserve, verifyFixed } from "./implementers.ts";
 import { EMERGENCY_MAX_DAYS } from "./throughput.ts";
 import { ApiError, DAY, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
 
@@ -219,16 +219,30 @@ export function approveRunner(ctx: Ctx, person: number, pr: number, body: Record
 
 const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "redact", "flag-cluster", "suspend", "reimport", "throughput", "implementer-reserve", "verify-fixed"] as const;
 
-export function control(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+/** Operator actor names for the host CLI path (ADR 0030), e.g. `operator:ssm`. */
+export const OPERATOR_ACTOR_RE = /^operator:[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * The control actions behind POST /api/v1/admin/control. `actor` is the signed-in maintainer's person id (HTTP path)
+ * or an operator actor name such as `operator:ssm` (host CLI path, `hostctl control`; ADR 0030). Same validation on
+ * both paths. `verify-fixed` writes an implementer entry authored by a maintainer: on the operator path the body
+ * names that maintainer in `maintainer` (a person id on the maintainer roster).
+ */
+export function control(ctx: Ctx, actor: number | string, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  if (typeof actor === "string" && !OPERATOR_ACTOR_RE.test(actor)) throw new ApiError("invalid-input", "actor: operator:<name>");
   const reason = reasonOf(body);
   const action = body.action as (typeof CONTROL_ACTIONS)[number];
   if (!CONTROL_ACTIONS.includes(action)) throw new ApiError("invalid-input", `action must be one of ${CONTROL_ACTIONS.join(",")}`);
-  const by = `u${person}`;
+  const by = typeof actor === "number" ? `u${actor}` : actor;
   const now = iso(ctx.now());
   if (action === "reimport") return { action, ...importRepo(ctx, requestId, by) };
   // Private: stored in the API database and the operator audit only; never in the public log (ADR 0025).
   if (action === "implementer-reserve") return reserve(ctx, by, body, reason, requestId);
-  if (action === "verify-fixed") return verifyFixed(ctx, person, body, reason, requestId);
+  if (action === "verify-fixed") {
+    const author = typeof actor === "number" ? actor : body.maintainer;
+    if (typeof author !== "number" || !Number.isInteger(author) || !isMaintainer(ctx, author)) throw new ApiError("invalid-input", "maintainer: person id of a maintainer (operator path)");
+    return verifyFixed(ctx, author, body, reason, requestId);
+  }
   return tx(ctx.db, () => {
     const audit = (object: string, prior: string | null, next: string | null, data?: Record<string, unknown>) =>
       appendAudit(ctx.db, { at: now, actor: by, op: `control.${action}`, object, prior_state: prior, new_state: next, reason, request_id: requestId, data: data ?? null });
@@ -309,6 +323,37 @@ export function control(ctx: Ctx, person: number, body: Record<string, unknown>,
     }
     throw new ApiError("invalid-input", "action");
   });
+}
+
+/**
+ * Operator path (ADR 0030): the same control functions as POST /api/v1/admin/control, run on the API host by
+ * `hostctl control` over AWS SSM. Every call, accepted or refused by validation, leaves an operator_audit row whose
+ * actor is the operator path (e.g. `operator:ssm`) with the reason; accepted actions also write their usual audit.
+ */
+export function operatorControl(ctx: Ctx, actor: string, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  if (!OPERATOR_ACTOR_RE.test(actor)) throw new ApiError("invalid-input", "actor: operator:<name>");
+  const op = `operator.control.${typeof body.action === "string" && /^[a-z-]{1,32}$/.test(body.action) ? body.action : "invalid"}`;
+  const reason = typeof body.reason === "string" ? body.reason.slice(0, 2000) : null;
+  const params = Object.fromEntries(Object.entries(body).filter(([k]) => k !== "reason" && k !== "action"));
+  try {
+    const result = control(ctx, actor, body, requestId);
+    operatorAudit(ctx, actor, op, typeof body.scope === "string" ? body.scope : typeof body.person === "number" ? `u${body.person}` : String(body.object ?? body.finding ?? body.action), reason, { params, outcome: "ok" }, requestId);
+    return result;
+  } catch (e) {
+    const code = e instanceof ApiError ? e.category : "error";
+    operatorAudit(ctx, actor, op, String(body.action ?? "-"), reason, { params, outcome: "refused", error: code, detail: (e as Error).message.slice(0, 200) }, requestId);
+    throw e;
+  }
+}
+
+/** The controls listing behind GET /api/v1/admin/controls (and `hostctl controls`). Private data: never public. */
+export function listControls(ctx: Ctx): Record<string, unknown> {
+  return {
+    controls: all<{ scope: string; value: string; reason: string; by: string; at: string }>(ctx.db, "SELECT * FROM controls ORDER BY scope"),
+    implementer_reservations: reservations(ctx),
+    implementer_roster_pending: pendingRoster(ctx),
+    operator_audit: operatorAuditEntries(ctx),
+  };
 }
 
 // ---- internal (HMAC) ---------------------------------------------------------------------------------
@@ -410,6 +455,9 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
     }
     case "push": {
       if (ev.ref !== "refs/heads/main") return { ignored: true };
+      // ADR 0031: fetch the pushed commit of main, verify, import, swap. Without a sync (tests, dev) re-import in place.
+      const after = typeof ev.after === "string" && /^[0-9a-f]{40}$/.test(ev.after) ? ev.after : undefined;
+      if (ctx.contentSync) return { sync: ctx.contentSync.trigger(after) };
       return { reimported: importRepo(ctx, requestId, "internal:push") };
     }
     case "ledger.post": {

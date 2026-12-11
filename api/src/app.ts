@@ -12,15 +12,15 @@ import {
   attention, claimTask, extend, heartbeat, leasePublic, leaseRow, linkSubmission, nextTask, postNote, release, reserveIds, sweep, type LeaseRow,
 } from "./leases.ts";
 import {
-  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, recordDelivery, report, revoke, updateProfile,
+  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, listControls, handleEvent, me, myLedger, reassign, recordDelivery, report, revoke, updateProfile,
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
 import { personRow, syncException, throughput } from "./people.ts";
 import { handleMcp } from "./mcp/server.ts";
 import {
-  addAddressed, addAnswer, addContext, allEntries, contextIndex, operatorAuditEntries, parseScope, pendingRoster, proposeFocus, readIndex,
-  requestSecondLook, reservations, respond, snapshotSection, subjectView, watchItems, watchRss,
+  addAddressed, addAnswer, addContext, allEntries, contextIndex, parseScope, proposeFocus, readIndex,
+  requestSecondLook, respond, snapshotSection, subjectView, watchItems, watchRss,
 } from "./implementers.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
@@ -422,18 +422,17 @@ export function createApp(deps: Deps): App {
   app.post("/api/v1/admin/leases/:id/reassign", (c) => mutate(c, (a, b) => reassign(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true, orchestratorOk: true }));
   app.post("/api/v1/admin/leases/:id/revoke", (c) => mutate(c, (a, b) => revoke(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true }));
   app.post("/api/v1/admin/prs/:pr/approve-runner", (c) => mutate(c, (a, b) => approveRunner(ctx, a.person, Number(c.req.param("pr")), b, c.get("requestId")), { maintainer: true }));
-  app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
-  // The maintainer's own controls listing: the only response that contains implementer reservations (ADR 0025).
-  app.get("/api/v1/admin/controls", (c) => {
-    const a = requireAuth(c);
-    checkMaintainerFresh(ctx, a);
-    return c.json({
-      controls: all<{ scope: string; value: string; reason: string; by: string; at: string }>(ctx.db, "SELECT * FROM controls ORDER BY scope"),
-      implementer_reservations: reservations(ctx),
-      implementer_roster_pending: pendingRoster(ctx),
-      operator_audit: operatorAuditEntries(ctx),
-    }, 200, { "Cache-Control": "no-store" });
-  });
+  // Control routes are off unless ADMIN_HTTP_CONTROLS=1 (ADR 0030): not registered, so they answer the normal 404
+  // route-not-found. The operator path is `hostctl control` / `hostctl controls` on the API host.
+  if (ctx.config.adminHttpControls) {
+    app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
+    // The maintainer's own controls listing: the only response that contains implementer reservations (ADR 0025).
+    app.get("/api/v1/admin/controls", (c) => {
+      const a = requireAuth(c);
+      checkMaintainerFresh(ctx, a);
+      return c.json(listControls(ctx), 200, { "Cache-Control": "no-store" });
+    });
+  }
 
   // ---- internal (HMAC) -------------------------------------------------------------------------------
   // Rate-limit before any body read or signature check, so unsigned floods cost one map lookup each.

@@ -196,6 +196,7 @@ describe("server graceful shutdown", () => {
         API_PORT: String(port),
         HOST: "127.0.0.1",
         CONTENT_ROOT: REAL_ROOT,
+        CONTENT_SYNC: "0",
         DB_PATH: join(tmp, "api.sqlite"),
         GITHUB_CLIENT_ID: "x",
         GITHUB_CLIENT_SECRET: "x",

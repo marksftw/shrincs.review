@@ -24,6 +24,7 @@ Hono + SQLite (`node:sqlite`, WAL, `busy_timeout=5000`, `BEGIN IMMEDIATE` per mu
 | `DATABASE_PATH` | no | SQLite file (default `api/data/api.sqlite`) |
 | `EXPORT_DIR` | no | Where `api-manifest.json` + segments are written |
 | `SITE_ORIGIN`, `API_BASE`, `CONTENT_REPO`, `PROTOCOL_VERSION`, `MINISIGN_PUBKEY`, `JOB_QUOTA_PER_DAY`, `PORT`, `HOST` | no | Overrides |
+| `ADMIN_HTTP_CONTROLS` | no | `1` serves the HTTP control routes (default off, ADR 0030) |
 
 ## Routes
 
@@ -40,8 +41,14 @@ Contributor (Bearer token, `Idempotency-Key` on mutations): `GET /me`, `PUT /me/
 `/reports/prior-work`, `/reports/content-concern`.
 
 Maintainer (browser session ≤15 min, Origin + `X-CSRF-Token` for cookies): `POST /admin/leases/:id/reassign`
-(also orchestrator), `/admin/leases/:id/revoke`, `/admin/prs/:pr/approve-runner`, `/admin/control`
-(`pause|resume|mode|cap|suspend|flag-cluster|redact|reimport|throughput`, each with `reason`;
+(also orchestrator), `/admin/leases/:id/revoke`, `/admin/prs/:pr/approve-runner`. **`POST /admin/control` and `GET /admin/controls` are off
+by default** (ADR 0030): unless the host sets `ADMIN_HTTP_CONTROLS=1` they are not registered and answer the normal 404
+route-not-found. The operator runs the same actions on the API host over AWS SSM with
+`sudo shrincs-admin control <action> --reason "<why>" [key=value ...]` and reads the listing with
+`sudo shrincs-admin controls` (`infra/host/shrincs-admin.sh`, which runs `app/hostctl.js control|controls`; operator_audit
+actor `operator:ssm`). Actions
+(`pause|resume|mode|cap|suspend|flag-cluster|redact|reimport|throughput|implementer-reserve|verify-fixed`, each with `reason`;
+`verify-fixed` on the operator path also takes `maintainer=<person id>`;
 `throughput` takes `person`, `profile`, `days` 1-7 or 0 to clear: a temporary grant, ADR 0020). Tiers outside the
 computed rule come only from `governance/exceptions.yaml` (ADR 0019).
 

@@ -27,12 +27,12 @@ describe("shrincs-gate", () => {
     expect(d.conclusion).toBe("success");
     expect(d.intake?.finding_id).toBe("FND-000010");
   });
-  it("fails a PR carrying more than 5 follow-up questions (ADR 0016)", () => {
+  it("fails a PR carrying more than 3 follow-up questions (ADR 0016, 0033)", () => {
     const entry = "  - {title: t, question: q, why: w, targets: [SPC-root]}";
     const md = (n: number) => `---\nid: FND-000010\ncreated: 2026-12-10T12:00:00Z\nfollow_ups:\n${Array.from({ length: n }, () => entry).join("\n")}\n---\nbody\n`;
     const now = "2026-12-10T23:00:00Z";
-    expect(evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(5) } }), policy).conclusion).toBe("success");
-    const d = evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(6) } }), policy);
+    expect(evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(3) } }), policy).conclusion).toBe("success");
+    const d = evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(4) } }), policy);
     expect(d.conclusion).toBe("failure");
     expect(d.reasons).toContain("schema");
     expect(d.issues).toContainEqual({ path: "files", rule: "follow-up.cap-pr" });
@@ -60,8 +60,9 @@ describe("shrincs-gate", () => {
     expect(d.labels.add).toContain("hygiene:lease-unverified");
     expect(d.intake).toBeNull();
   });
-  it("closes over the open-PR limit", () => {
-    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 4, maintainer: false } }), policy).close).toBe("limit-open-prs");
+  it("closes over the open-PR limit (T1 = 10 at launch, ADR 0032)", () => {
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 10, maintainer: false } }), policy).close).not.toBe("limit-open-prs");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 11, maintainer: false } }), policy).close).toBe("limit-open-prs");
   });
   it("a throughput profile's open-PR limit raises, never lowers, the tier limit (ADR 0020)", () => {
     expect(evaluateGate(base({ author: { tier: "T1", open_prs: 4, maintainer: false, open_prs_limit: 20 } }), policy).close).not.toBe("limit-open-prs");

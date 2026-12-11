@@ -1,0 +1,16 @@
+---
+import type { GetStaticPaths } from "astro";
+import Base from "../../../layouts/Base.astro";
+import Md from "../../../components/Md.astro";
+import { notices } from "../../../lib/data.ts";
+
+export const getStaticPaths = (() => notices.map((n) => ({ params: { id: n.id } }))) satisfies GetStaticPaths;
+const n = notices.find((x) => x.id === Astro.params.id)!;
+---
+<Base title={n.title}>
+  <h1>{n.title}</h1>
+  <p><time datetime={n.date}>{n.date}</time>{n.ruleVersions && <> · rule versions: {n.ruleVersions.old} → {n.ruleVersions.new}</>} · <code>notices/{n.id}.md</code></p>
+  <p>{n.summary}</p>
+  <Md text={n.body} />
+  <p><a href="/notices/">All notices</a></p>
+</Base>

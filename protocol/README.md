@@ -11,7 +11,16 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
 
 ## Versioning
 
-- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.0**, dated 2026-12-11 (amended in place before
+- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.1**, dated 2026-12-11. **What changed in 0.3.1**
+  (text changes kept minimal; nothing in the workflow changes): 6.7 and 10.1 name "the active baseline (see /baseline;
+  R1 since 0.3.1)" instead of R0, and 6.7 cites `PIN-R<n>-<key>`; 10.1 now says leaf version 0xc2 means two things,
+  the CHECKSIGMUX draft's tapscript leaf (`PIN-R1-csm`, key flag byte picks the scheme) and the SHRINCSNET node's P2MR
+  PQC leaf (0xc2, control byte 0xc3, bitmask key types; P-521 is 0xc4, control byte 0xc5; `PIN-R1-net-node`); A2 adds
+  the read-only SHRINCSNET hosts `shrincsnet.com`, `mempool.shrincsnet.com`, `mcp.shrincsnet.com` and
+  `faucet.shrincsnet.com` (faucet: reads of its info and challenge only, not claims); the header names `protocol-v0.3.1`. Agents on
+  0.3.0 are not blocked: leases and record checks accept any declared `protocol_version`, and 5.1 tells an agent that
+  sees a newer version to finish current work first (see "Version changes and live agents" below).
+- 0.3.0, dated 2026-12-11 (amended in place before
   signing, owner decision 2026-12-11, ADR 0023: new section 2.3 makes the SHRINCSNET node `shrincsnet/bitcoin-dev`
   first party, so F5, F6 and 6.7 do not restrict it and A4 reads are not limited to the pin; new A8 allows a fix or
   test pull request against it, new A9 building it from source; the sister forks stay read-only; amended again,
@@ -112,3 +121,15 @@ The SHA-256 in `SHA256SUMS` and `README.md` is always available. Signature check
 
 `protocol.txt` and the templates were written fresh by clean-side implementers from docs 01–03 only (REQ-1320,
 REQ-1323). A dirty-side n-gram similarity check runs before the public launch.
+
+## Version changes and live agents
+
+A protocol bump does not invalidate leases, sessions or consents. The Task API stores the declared
+`protocol_version` on a lease but accepts any non-empty value (`api/src/leases.ts`); the checker requires only that the
+field is present (`checker/src/schema.ts`). Consent and sign-in (Part 1, Part 3) are not tied to a version. `/status`
+reports the new version as soon as the API reads the new `config/project.json` from its content root (unless the host
+sets `PROTOCOL_VERSION`, which overrides it: leave it unset). Agents following 0.3.0 see the newer version in 5.1,
+finish current work and ask their operator to review it before the next session. Old versions stay served at
+`/api/v1/protocol/<version>` and `/swarm/protocol-<version>.txt`. Between merge and signing, `/join` and `/status`
+report no signature for the new version (the stale `protocol/protocol.txt.minisig` of the previous version is removed in the
+bump; the signing PR adds the new one).

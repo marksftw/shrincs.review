@@ -3,7 +3,7 @@ import { isEnvelope, type Tier } from "@shrincs/checker";
 import { setControl } from "../src/controls.ts";
 import { declaredFamilies, familyClash, modelFamily, parseAgent } from "../src/leases.ts";
 import { refreshTier } from "../src/people.ts";
-import { AGENT, MIN, makeEnv, type TestEnv } from "./helpers.ts";
+import { AGENT, LEGACY_POLICY, MIN, makeEnv, type TestEnv } from "./helpers.ts";
 
 /** Grant a tier the only way the API now allows: an eligibility exception (ADR 0019). */
 function setTier(env: TestEnv, id: number, tier: string): void {
@@ -38,7 +38,7 @@ function rawUserStrings(v: unknown, path = ""): string[] {
 
 describe("leasing", () => {
   it("imports tasks and synthesizes review slots after jitter (REQ-301, REQ-591)", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const tasks = (await (await env.req("GET", "/api/v1/tasks")).json()) as { tasks: { id: string; kind: string; slots: number; subject: string | null; available_at: string }[] };
     const ids = tasks.tasks.map((t) => t.id);
     expect(ids).toEqual(expect.arrayContaining(["TASK-000001", "TASK-000002", "TASK-000003", "unsolicited-finding"]));
@@ -52,7 +52,7 @@ describe("leasing", () => {
   });
 
   it("next task: ordering, envelope on all user text, pre-allocated FND, review kinds not claimable", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const t = await contributor(env, 200, "bob");
     const r = await env.req("POST", "/api/v1/leases/next", { token: t, body: { agent: AGENT } });
     expect(r.status).toBe(200);
@@ -73,7 +73,7 @@ describe("leasing", () => {
   });
 
   it("review packets envelope the finding and evidence; independence exclusions apply (REQ-593)", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     env.clock.advance(16 * MIN);
     const finder = await contributor(env, 9001, "finder");
     setTier(env, 9001, "T2");
@@ -95,7 +95,7 @@ describe("leasing", () => {
   });
 
   it("one-way exclusion: >=2 reviews of the same author in 30 days", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     env.clock.advance(16 * MIN);
     const reviewer = await contributor(env, 302, "rev2");
     setTier(env, 302, "T2");
@@ -106,7 +106,7 @@ describe("leasing", () => {
   });
 
   it("conflicted SHRINCS authors only get unsolicited-finding (REQ-204)", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 666, "author");
     expect(await (await env.req("POST", "/api/v1/leases/next", { token: a, body: { agent: AGENT } })).json()).toMatchObject({ error: "not-eligible", reason: "conflict" });
     expect(await (await env.req("POST", "/api/v1/leases/claim", { token: a, body: { agent: AGENT, task: "TASK-000001" } })).json()).toMatchObject({ error: "not-eligible", reason: "conflict" });
@@ -116,7 +116,7 @@ describe("leasing", () => {
   });
 
   it("atomic slots: two callers cannot hold one slot (REQ-551)", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 210, "a");
     const b = await contributor(env, 211, "b");
     const [ra, rb] = await Promise.all([
@@ -131,7 +131,7 @@ describe("leasing", () => {
   });
 
   it("tier, track, tools and concurrency caps", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const t = await contributor(env, 220, "d");
     expect(await (await env.req("POST", "/api/v1/leases/claim", { token: t, body: { agent: AGENT, task: "TASK-000003" } })).json()).toMatchObject({ error: "not-eligible", reason: "tier" });
     setTier(env, 220, "T2");
@@ -146,7 +146,7 @@ describe("leasing", () => {
   });
 
   it("heartbeat slides expires_at, enforces min interval, returns enveloped peer notes and signals", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 230, "hb1");
     const b = await contributor(env, 231, "hb2");
     const la = ((await (await env.req("POST", "/api/v1/leases/claim", { token: a, body: { agent: AGENT, task: "TASK-000001" } })).json()) as any).lease;
@@ -180,7 +180,7 @@ describe("leasing", () => {
   });
 
   it("extend at most twice by half TTL; notes limits and control-char rejection", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 240, "ext");
     const l = ((await (await env.req("POST", "/api/v1/leases/claim", { token: a, body: { agent: AGENT, task: "TASK-000001" } })).json()) as any).lease;
     const e1 = (await (await env.req("POST", `/api/v1/leases/${l.id}/extend`, { token: a, body: { seq: 1 } })).json()) as any;
@@ -197,7 +197,7 @@ describe("leasing", () => {
   });
 
   it("release reasons, cannot-assess cap -> cooldown, REQ-555 flag", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     env.clock.advance(16 * MIN);
     const r = await contributor(env, 250, "rel");
     setTier(env, 250, "T2");
@@ -233,7 +233,7 @@ describe("leasing", () => {
   });
 
   it("sweep expires silent leases; closing submission within grace fulfils; receipt_time resets on claim change", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 270, "sw");
     const l = ((await (await env.req("POST", "/api/v1/leases/claim", { token: a, body: { agent: AGENT, task: "unsolicited-finding" } })).json()) as any);
     const fnd = l.reserved_ids[0];
@@ -260,7 +260,7 @@ describe("leasing", () => {
   });
 
   it("reserve IDs: sequential, 6-digit, <=4 extra FND per finding lease", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 280, "ids");
     const l = ((await (await env.req("POST", "/api/v1/leases/claim", { token: a, body: { agent: AGENT, task: "TASK-000001" } })).json()) as any);
     expect(l.reserved_ids).toEqual(["FND-000002"]); // fixture has FND-000001
@@ -275,7 +275,7 @@ describe("leasing", () => {
   });
 
   it("attention-required blocks on own failing PR older than 24 h; advisory never blocks (REQ-532)", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     const a = await contributor(env, 290, "att");
     await env.internal("/internal/events", { type: "pr.opened", pr: 55, author: 290, checks: "failing" });
     await env.internal("/internal/events", { type: "question.needs-expert", object: "discussion:9" });
@@ -290,7 +290,7 @@ describe("leasing", () => {
   });
 
   it("pause and degraded-no-leases modes (REQ-533, REQ-1312)", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     env.clock.advance(16 * MIN);
     const a = await contributor(env, 295, "mode");
     setTier(env, 295, "T2");
@@ -307,7 +307,7 @@ describe("leasing", () => {
 
 describe("review debt (REQ-546)", () => {
   it("blocks finding-producing kinds after 3 findings unless open review slots < active callers", async () => {
-    const env = makeEnv();
+    const env = makeEnv({ policy: LEGACY_POLICY });
     env.clock.advance(16 * MIN);
     const t = await contributor(env, 500, "debt");
     setTier(env, 500, "T2");

@@ -156,13 +156,17 @@ export interface Eligibility {
 
 export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability, opts: { probation: boolean; conflicted: boolean }): Eligibility {
   const tier = effectiveTier(ctx, p);
-  if ((TIER_RANK[tier] ?? 0) < (TIER_RANK[t.min_tier] ?? 1)) return { ok: false, reason: "tier" };
+  // Launch switch (ADR 0032): every kind and slot is open to T1+; the task keeps its min_tier for later.
+  const need = ctx.policy.tiers.launch_open_tiers === true ? Math.min(1, TIER_RANK[t.min_tier] ?? 1) : (TIER_RANK[t.min_tier] ?? 1);
+  if ((TIER_RANK[tier] ?? 0) < need) return { ok: false, reason: "tier" };
   if (opts.conflicted && t.kind !== UNSOLICITED) return { ok: false, reason: "conflict" };
   if (opts.probation && isFindingKind(ctx, t.kind)) return { ok: false, reason: "probation" };
   if (t.skill_track !== "general" && !cap.tracks.includes(t.skill_track)) return { ok: false, reason: "track" };
   const tools = parseJson<string[]>(t.tools, []).filter((x) => x !== "none");
   if (tools.some((x) => !cap.tools.includes(x))) return { ok: false, reason: "tools" };
   if (t.kind === UNSOLICITED) return { ok: true };
+  // ADR 0033: a follow-up's auto task is for others; the asker (subject_authors) cannot claim it.
+  if (t.synthetic === 1 && t.subject?.startsWith("LEAD-auto-") && parseJson<number[]>(t.subject_authors, []).includes(p.id)) return { ok: false, reason: "independence:own-question" };
   const prior = get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases WHERE task = ? AND holder = ? AND (state IN ('active','fulfilled') OR ? = 1)", t.id, p.id, isReviewKind(ctx, t.kind) ? 1 : 0)?.n ?? 0;
   if (prior > 0) return { ok: false, reason: "independence:already-holds-slot" };
   if (isReviewKind(ctx, t.kind)) {
@@ -175,10 +179,14 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
       const inRepo = ctx.repo?.findings.find((b) => b.finding.data.id === fid)?.reviews.some((r) => r.data.authors?.[0] === p.id) ?? false;
       if (before > 0 || inRepo) return { ok: false, reason: "independence:reviewed-before" };
     }
-    const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
-    for (const a of authors) {
-      const n = get<{ n: number }>(ctx.db, "SELECT COUNT(DISTINCT subject) AS n FROM review_history WHERE reviewer = ? AND author = ? AND at >= ?", p.id, a, since)?.n ?? 0;
-      if (n >= 2) return { ok: false, reason: "independence:reviewed-author-twice-in-30d" };
+    // Per-author cap (policy quorum.independence.reviewed_author_per_30d; 0 = off, owner decision, ADR 0032).
+    const cap30 = Number((ctx.policy.quorum as { independence?: { reviewed_author_per_30d?: number } }).independence?.reviewed_author_per_30d ?? 0);
+    if (cap30 > 0) {
+      const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
+      for (const a of authors) {
+        const n = get<{ n: number }>(ctx.db, "SELECT COUNT(DISTINCT subject) AS n FROM review_history WHERE reviewer = ? AND author = ? AND at >= ?", p.id, a, since)?.n ?? 0;
+        if (n >= cap30) return { ok: false, reason: "independence:reviewed-author-cap-30d" };
+      }
     }
     for (const members of clusters(ctx)) {
       if (members.includes(p.id) && authors.some((a) => members.includes(a))) return { ok: false, reason: "independence:flagged-cluster" };
@@ -676,6 +684,10 @@ export function linkSubmission(ctx: Ctx, actor: string, l: LeaseRow, body: Recor
       `INSERT INTO submissions (lease, pr, pr_url, claim_hash, receipt_time, closing, finding_id, at) VALUES (?,?,?,?,?,?,?,?)
        ON CONFLICT(lease, pr) DO UPDATE SET claim_hash = excluded.claim_hash, receipt_time = excluded.receipt_time, closing = excluded.closing, finding_id = excluded.finding_id, pr_url = excluded.pr_url`,
       l.id, pr, prUrl, hash, receipt, closing ? 1 : 0, findingId, iso(now));
+    // Quick submissions are flagged, never blocked (ADR 0032), so reviewers look harder.
+    const quickMin = Number((ctx.policy.leases as { quick_submission_flag_minutes?: number }).quick_submission_flag_minutes ?? 0);
+    const quick = quickMin > 0 && now.getTime() - new Date(fresh.issued_at).getTime() < quickMin * MIN;
+    if (quick && !prev) run(ctx.db, "INSERT OR IGNORE INTO advisory (kind, object, at) VALUES ('quick-submission', ?, ?)", `${l.id}#pr${pr}`, iso(now));
     if (!prev || prev.claim_hash !== hash) {
       appendAudit(ctx.db, { at: iso(now), actor, op: "lease.submission", object: l.id, prior_state: fresh.state, new_state: fresh.state, request_id: requestId, reason: prev ? "receipt-reset" : null, data: { pr, pr_url: prUrl, claim_hash: hash, receipt_time: receipt, closing, finding_id: findingId } });
     }
@@ -687,7 +699,7 @@ export function linkSubmission(ctx: Ctx, actor: string, l: LeaseRow, body: Recor
       const t = taskRow(ctx, l.task);
       if (t && isReviewKind(ctx, t.kind)) recordReviewHistory(ctx, l.holder, parseJson<number[]>(t.subject_authors, []), t.subject ?? t.id, iso(now), "lease");
     }
-    return { lease: l.id, pr, state, receipt_time: receipt, claim_hash: hash, closing };
+    return { lease: l.id, pr, state, receipt_time: receipt, claim_hash: hash, closing, ...(quick ? { flags: ["quick-submission"] } : {}) };
   });
 }
 
