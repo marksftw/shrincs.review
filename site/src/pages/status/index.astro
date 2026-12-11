@@ -37,9 +37,9 @@ const show = (v: unknown) => (v === null || v === undefined ? "not reported" : t
       <dt>SHA-256 reported by the API</dt><dd class="mono">{s.protocol.sha256 || "not reported"}</dd>
       <dt>minisign public key</dt><dd class="mono">{s.protocol.minisign_pubkey ?? config.minisignPubkey ?? "not published yet"}</dd>
       <dt>minisign signature on this site</dt><dd data-protocol-signature>{protocol.minisign.signed
-        ? <>verifies for version {protocol.version} (<span class="mono">{protocol.minisign.signaturePath}</span>)</>
+        ? <>verifies for version {protocol.version} (<span class="mono">{protocol.minisign.signaturePath}</span>), signed by key <span class="mono" data-signed-by>{protocol.minisign.signedBy}</span>{protocol.minisign.signedByStatus === "retired" && " (retired key)"}</>
         : <>none that verifies for version {protocol.version} in this build{protocol.minisign.lastSignedVersion && `; last signed version: ${protocol.minisign.lastSignedVersion}`}</>}</dd>
-      <dt>minisign signature reported by the API</dt><dd>{s.protocol.minisign_signed === undefined ? "not reported" : s.protocol.minisign_signed ? "verifies for the API's version" : `none that verifies for the API's version${s.protocol.last_signed_version ? `; last signed version: ${s.protocol.last_signed_version}` : ""}`}</dd>
+      <dt>minisign signature reported by the API</dt><dd>{s.protocol.minisign_signed === undefined ? "not reported" : s.protocol.minisign_signed ? `verifies for the API's version${s.protocol.minisign_key_id ? `, key ${s.protocol.minisign_key_id}` : ""}` : `none that verifies for the API's version${s.protocol.last_signed_version ? `; last signed version: ${s.protocol.last_signed_version}` : ""}`}</dd>
     </dl>
     {protocol.sha256 && s.protocol.sha256 && protocol.sha256 !== s.protocol.sha256 && <p class="ugc-block">The two hashes differ. Trust the tagged original in the repository.</p>}
   </section>

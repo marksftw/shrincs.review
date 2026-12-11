@@ -10,15 +10,15 @@ repo: "SHRINCS/bips"
 commit: "f399161242684e1133a0decfb80d6f14b090a1a9"
 object_format: "sha1"
 paths:
-  "bip-XXXX.md": "unverified"
-  "bip-XXXX/impl/shrincs.py": "unverified"
+  "bip-XXXX.md": "34ce7e825e2e23cf55670a3542eeffafefb51d43"
+  "bip-XXXX/impl/shrincs.py": "d3191bd48c69aeb15b4cf50162a72b026fd30c37"
 license: "CC0-1.0 OR MIT"
 family: "A"
 bip_window: "d0efccc"
 adapter: null
 constant_time_claim: false
 date_pinned: "2026-12-10"
-unverified: ["paths.bip-XXXX.md", "paths.bip-XXXX/impl/shrincs.py", "bip_window (short hash only in docs/02)"]
+unverified: ["bip_window (short hash only in docs/02)"]
 ---
 
 # PIN-R0-bip-snapshot: BIP-format snapshot of SHRINCS (not submitted)
@@ -38,8 +38,8 @@ Branch `shrincs-bip` of the `SHRINCS/bips` fork holds the draft laid out as a BI
 
 | Path | Blob or SHA-256 |
 |---|---|
-| `bip-XXXX.md` | unverified (docs/02 gives no hash) |
-| `bip-XXXX/impl/shrincs.py` | unverified (docs/02 gives no hash) |
+| `bip-XXXX.md` | `34ce7e825e2e23cf55670a3542eeffafefb51d43` |
+| `bip-XXXX/impl/shrincs.py` | `d3191bd48c69aeb15b4cf50162a72b026fd30c37` |
 
 ## Permalinks
 
@@ -57,4 +57,8 @@ Nothing from this repository is copied into shrincs.review (link-and-pin, C17, R
 
 > Quoted from `SHRINCS/bips` at commit `f399161242684e1133a0decfb80d6f14b090a1a9`, `bip-XXXX.md` lines `<a–b>`, https://github.com/SHRINCS/bips/blob/f399161242684e1133a0decfb80d6f14b090a1a9/bip-XXXX.md. Licensed as stated in that document: `CC0-1.0 OR MIT`. Not copied into this repository.
 
-Fields marked unverified: `paths.bip-XXXX.md`, `paths.bip-XXXX/impl/shrincs.py`, `bip_window (short hash only in docs/02)`. They need checking against upstream before any finding relies on them.
+Fields marked unverified: `bip_window (short hash only in docs/02)`. They need checking against upstream before any finding relies on them.
+
+## Correction (2026-12-11)
+
+Blob ids for `bip-XXXX.md`, `bip-XXXX/impl/shrincs.py` were `unverified` at the R0 cut. They are filled in from the operator's verified audit of this same commit (`/work/inputs/r1/AUDIT.md` F6 and `facts.json`, fetched for the R1 cut). This is a correction of facts about R0's own commit, not a rebaseline: the commit, role and every other field are unchanged. Records that already cited these blobs now check against the pin instead of being flagged `pin.blob-unverified`.

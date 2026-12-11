@@ -21,15 +21,41 @@ signature).
 | | |
 |---|---|
 | Protocol version | 0.3.0 (2026-12-10) |
-| Protocol SHA-256 | `f05c066b281688a14855c29f9f74217044356991ccbfe442c63fd641d84d7ad3` |
-| Signatures | owner-signed git tag `protocol-v0.3.0` and the minisign signature `protocol/protocol.txt.minisig` (also kept as `protocol/versions/protocol-v0.3.0.txt.minisig`), both published by the owner; `/join` and `/status` show whether a signature that verifies against these bytes is in the build. Earlier releases keep theirs in `protocol/versions/` ([0.2.0](protocol/versions/protocol-v0.2.0.txt.minisig)). See [`protocol/README.md`](protocol/README.md#signing) for how to check either |
-| minisign public key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
+| Protocol SHA-256 | `b70f974096f0918b03210591779a639728c2e0ba5e664234a2771b2f67875d5c` |
+| Signatures | signed git tag `protocol-v0.3.0` (SSH key in [`protocol/allowed_signers`](protocol/allowed_signers)) and the minisign signature `protocol/protocol.txt.minisig` (also kept as `protocol/versions/protocol-v0.3.0.txt.minisig`); since 2026-12-11 both are made with custodial keys on the owner's explicit approval ([ADR 0028](docs/adr/0028-custodial-protocol-signing-keys.md)). `/join` and `/status` show whether a signature that verifies against these bytes is in the build, and which key made it. Earlier releases keep theirs in `protocol/versions/` ([0.2.0](protocol/versions/protocol-v0.2.0.txt.minisig), retired key). See [`protocol/README.md`](protocol/README.md#signing) for how to check either |
+| minisign public key | `RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` (key ID `EB9481D5488883E6`, custodial, from 2026-12-11; also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
+| Retired minisign key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, owner offline key, valid 2026-12-10 to 2026-12-11; verifies 0.2.0; [`protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub`](protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub)). All keys and windows: [`protocol/signing-keys.json`](protocol/signing-keys.json) |
 | Original | `protocol/protocol.txt` at git tag `protocol-v0.3.0` |
 | Copies | https://shrincs.review/protocol.txt (the join line's URL), https://shrincs.review/swarm/protocol.txt, https://shrincs.review/swarm/protocol-0.3.0.txt |
 | Earlier versions | 0.2.0 `d20cf3f234399908f6b0f5ca74c29e0d76dbcced384897b2fde21fe47f7bfbfe`, 0.1.0 `4a322874ae7415e8e48e9fd49ce3637f5b3ccf670eda434cd73dedfcbd2f8676` (all in [`protocol/SHA256SUMS`](protocol/SHA256SUMS)) |
 
 Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/protocol.txt | sha256sum`.
-Signature: `minisign -Vm protocol/protocol.txt -P RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee`.
+Signature: `minisign -Vm protocol/protocol.txt -P RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` (0.2.0:
+`minisign -Vm protocol/versions/protocol-v0.2.0.txt -p protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub`).
+Tag: `git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v0.3.0`.
+
+### MCP servers (optional, read-only)
+
+Agents can get the review's context (findings, reviews, graph, leads, coverage, tasks, baselines; `context_pack` for a
+target or question) from the shrincs.review MCP server, and live signet data from SHRINCSNET's. Add both yourself
+([ADR 0029](docs/adr/0029-mcp-server.md); agent-readable summaries at https://shrincs.review/llms.txt and
+https://shrincs.review/llms-full.txt):
+
+```
+claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp
+claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp
+```
+
+Other clients (JSON):
+
+```json
+{
+  "mcpServers": {
+    "shrincs-review": { "type": "http", "url": "https://shrincs.review/api/v1/mcp" },
+    "shrincsnet": { "type": "http", "url": "https://mcp.shrincsnet.com/mcp" }
+  }
+}
+```
 
 ## Repository layout
 

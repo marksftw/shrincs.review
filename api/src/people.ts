@@ -1,5 +1,5 @@
 // People, tiers (01 §2.3, policy/tiers.yaml), probation, limits, conflicts and badges.
-import { activeException, type SnapshotThroughput, type Tier, type TierException } from "@shrincs/checker";
+import { activeException, activeImplementers, type SnapshotThroughput, type Tier, type TierException } from "@shrincs/checker";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, run, tx } from "./db.ts";
@@ -57,7 +57,14 @@ export function isBadge(ctx: Ctx, id: number): boolean {
 
 /** Listed in the maintainer-curated conflicts register (governance/conflicts.yaml, REQ-204). No self-declarations (ADR 0019). */
 export function isConflicted(ctx: Ctx, p: PersonRow): boolean {
-  return ctx.governance.conflicts.some((c) => c.id === p.id || (c.login && c.login.toLowerCase() === p.login.toLowerCase()));
+  return ctx.governance.conflicts.some((c) => c.id === p.id || (c.login && c.login.toLowerCase() === p.login.toLowerCase()))
+    || isImplementerId(ctx, p.id);
+}
+
+/** Implementers (roster or accepted reservation) are conflicted on every SHRINCS finding (ADR 0025). */
+export function isImplementerId(ctx: Ctx, id: number): boolean {
+  if (activeImplementers(ctx.governance, ctx.now()).some((e) => e.id === id)) return true;
+  return !!get<{ person: number }>(ctx.db, "SELECT person FROM implementer_accepted WHERE person = ?", id);
 }
 
 /** Entry bar (C28) from public GitHub data only. */
@@ -300,7 +307,16 @@ export function publicPerson(ctx: Ctx, p: PersonRow) {
     throughput: publicThroughput(ctx, p),
     tier_source: tierSource(ctx, p),
     exception: ((ex) => (ex ? { tier: ex.tier, issue: ex.issue, expires: ex.expires } : null))(tierException(ctx, p.id)),
+    implementer: publicImplementer(ctx, p.id),
   };
+}
+
+/** The public Implementer role on a person's page (ADR 0025). Never anything about a reservation. */
+export function publicImplementer(ctx: Ctx, id: number): { scope: string[]; source: "roster" | "accepted"; since: string; expires: string | null; affiliation: string | null } | null {
+  const r = activeImplementers(ctx.governance, ctx.now()).find((e) => e.id === id);
+  if (r) return { scope: r.scope, source: "roster", since: r.granted_at, expires: r.expires, affiliation: r.affiliation };
+  const a = get<{ scope: string; at: string }>(ctx.db, "SELECT scope, at FROM implementer_accepted WHERE person = ?", id);
+  return a ? { scope: parseJson<string[]>(a.scope, []), source: "accepted", since: a.at, expires: null, affiliation: null } : null;
 }
 
 /** Public view of a throughput profile (ADR 0020): name, expiry and the limits it sets; null when none is in force. */

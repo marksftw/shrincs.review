@@ -15,7 +15,8 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
   signing, owner decision 2026-12-11, ADR 0023: new section 2.3 makes the SHRINCSNET node `shrincsnet/bitcoin-dev`
   first party, so F5, F6 and 6.7 do not restrict it and A4 reads are not limited to the pin; new A8 allows a fix or
   test pull request against it, new A9 building it from source; the sister forks stay read-only; amended again,
-  ADR 0024: 6.5 adds the optional `subagents` list to the agent declaration). 0.3.0
+  ADR 0024: 6.5 adds the optional `subagents` list to the agent declaration; amended a third time, ADR 0028: steps 2
+  and 3 of the verification name the custodial key `EB9481D5488883E6`). 0.3.0
   (owner decisions 2026-12-10) replaces the long sign-up conversation with a short consent (ADR 0019): before any
   sign-in the agent says in a few sentences what shrincs.review is, that work is public under the operator's GitHub
   name and that the operator pays for their own agent, and asks whether to take part and in which mode (automatic =
@@ -41,40 +42,71 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
 
 Each release has two independent integrity marks. Check whichever exist; this text stays true in both states.
 
-1. **Git tag `protocol-v<version>`, signed by the owner.** Created by the owner with `bun run sign-protocol` (below) on the
-   owner's machine, on the commit that carries the release. Check it with `git tag -v protocol-v0.3.0` (needs the owner's public key in your
-   allowed-signers file) or look for "Verified" on the tag on GitHub. Whether a tag exists, and how it is signed,
-   is visible on GitHub; this file does not record it.
-2. **minisign signature** (03 §2.3 A, Q-I16). The owner signs `protocol.txt` offline and publishes
-   `protocol.txt.minisig` next to it and the public key on `/join` and in `/api/v1/status`
-   (`protocol.minisign_pubkey`). The key is in [`shrincs-protocol.pub`](shrincs-protocol.pub) (key ID
-   `C1DA24EE77117EA2`) and in `config/project.json`. Each release's signature is also kept as
-   `versions/protocol-v<version>.txt.minisig`. Check it with
-   `minisign -Vm protocol/protocol.txt -p protocol/shrincs-protocol.pub`.
+1. **Git tag `protocol-v<version>`, SSH-signed.** Created with `bun run sign-protocol` (below) on the commit that
+   carries the release. Check it with
+   `git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v<version>` (the repo's
+   [`allowed_signers`](allowed_signers) lists the tag-signing key) or look for "Verified" on the tag on GitHub.
+   Whether a tag exists, and how it is signed, is visible on GitHub; this file does not record it.
+2. **minisign signature** (03 §2.3 A, Q-I16), published as `protocol.txt.minisig` next to the text, with the public
+   key on `/join` and in `/api/v1/status` (`protocol.minisign_pubkey`; `protocol.minisign_key_id` names the key that
+   signed). The current key is in [`shrincs-protocol.pub`](shrincs-protocol.pub) (key ID `EB9481D5488883E6`) and in
+   `config/project.json`. Each release's signature is also kept as `versions/protocol-v<version>.txt.minisig`. Check
+   it with `minisign -Vm protocol/protocol.txt -p protocol/shrincs-protocol.pub`.
+
+### Keys and rotation (ADR 0028)
+
+All keys and their validity windows are in [`signing-keys.json`](signing-keys.json). A version's signature counts
+only under the key it names, and only if the version's `Date:` lies inside that key's window (inclusive). `/join`,
+`/status` and the API apply this rule and report which key signed.
+
+| Key | Custody | Valid | Verifies |
+|---|---|---|---|
+| minisign `EB9481D5488883E6` ([`shrincs-protocol.pub`](shrincs-protocol.pub)) | custodial: AWS SSM SecureString `/shrincs/protocol-signing/minisign-secret` (us-east-1, KMS) | from 2026-12-11 | releases signed from 2026-12-11 |
+| SSH `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOr9JvclQU2SUVslgVDMDJQ1CygV7bS2NGKxiGo4odoi` ([`allowed_signers`](allowed_signers)) | custodial: `/shrincs/protocol-signing/tag-ssh-secret` | from 2026-12-11 | `protocol-v*` tags |
+| minisign `C1DA24EE77117EA2` ([`retired/`](retired/shrincs-protocol-C1DA24EE77117EA2.pub)), **retired** | owner, offline | 2026-12-10 to 2026-12-11 | 0.2.0 (`minisign -Vm versions/protocol-v0.2.0.txt -p retired/shrincs-protocol-C1DA24EE77117EA2.pub`) |
+
+**Rotation notice (2026-12-11).** On the owner's decision the protocol signing keys moved from the owner's offline
+keys to custodial keys held in the project's AWS account. Every read of either secret is logged by CloudTrail, and
+the operator signs only when the owner explicitly says "sign <version>". What a signature now attests: **the
+project's own infrastructure signed this text with the owner's approval** — not that the owner signed it on an
+offline machine. The retired key still verifies 0.2.0 and nothing dated after 2026-12-11. The protocol texts
+of 0.1.0 and 0.2.0 are unchanged; 0.3.0 was amended in place before its first signature (owner decision 2026-12-11, ADR 0028)
+so that its verification steps name the custodial key ID `EB9481D5488883E6` and say the project's infrastructure
+signs on the owner's instruction.
+
+### Signing a release (custodial flow)
+
+Only after the owner has explicitly said "sign <version>", and after the release PR (version file, `SHA256SUMS`,
+`README.md` hash) is merged to `main`, the operator runs, on their own machine (never CI):
+
+```sh
+scripts/maintainer/sign-protocol-custodial.sh <version> --dry-run   # fetches nothing, prints every step
+scripts/maintainer/sign-protocol-custodial.sh <version>
+```
+
+It refuses under CI, refuses a working directory that is not a tmpfs (`SIGN_TMPFS`, default `$XDG_RUNTIME_DIR` or
+`/dev/shm`), and refuses a version whose text names a different minisign key ID (override:
+`--accept-text-key-mismatch`, owner decision only). It then:
+
+1. fetches both secrets with `aws ssm get-parameter --with-decryption` into 0600 files in a fresh tmpfs directory
+   (nothing is printed; only parameter names and paths are logged);
+2. runs `bun run sign-protocol <version> --key <tmpfs>/minisign.key` with git configured for that process only
+   (`GIT_CONFIG_*`: `gpg.format=ssh`, `user.signingkey=<tmpfs>/tag-ssh.key`,
+   `gpg.ssh.allowedSignersFile=protocol/allowed_signers`);
+3. shreds the files and removes the directory on every exit path.
+
+`bun run sign-protocol` itself is unchanged: it fetches `main` and refuses unless `versions/protocol-v<version>.txt`
+(and `protocol.txt`, when it is that version) at `origin/main` match `SHA256SUMS` and the `README.md` hash. It then
+creates the SSH-signed annotated tag `protocol-v<version>` on that commit, runs `minisign -S` on the version file,
+checks both signatures locally (`git verify-tag`, `minisign -V -p protocol/shrincs-protocol.pub`), pushes only the
+tag, and opens a `m/protocol-sign-v<x-y-z>` PR adding `versions/protocol-v<version>.txt.minisig` (and
+`protocol.txt.minisig`, the same file, when `protocol.txt` is that version). Without an authenticated `gh` it prints
+the PR command instead. Re-running skips each step already done. If the custodial minisign key has a password,
+minisign asks for it on the terminal. Exit codes: 0 done, 1 a command or check failed, 2 usage, 3 refused (CI),
+4 precondition (hash mismatch, git signing config, missing files, key-ID guard, not tmpfs).
 
 The SHA-256 in `SHA256SUMS` and `README.md` is always available. Signature checking is recommended but optional, so
 `git`, `gh` and `curl` alone suffice (C29).
-
-Owner step at release time, on the owner's own machine (never CI or a server; ADR 0017), after the release PR
-(version file, `SHA256SUMS`, `README.md` hash) is merged to `main`:
-
-```sh
-bun run sign-protocol <version> --key <path-to-minisign-secret-key>   # or set MINISIGN_SECRET_KEY_PATH
-bun run sign-protocol <version> --key <path> --dry-run                 # print every command, change nothing
-```
-
-The script fetches `main` and refuses unless `versions/protocol-v<version>.txt` (and `protocol.txt`, when it is that
-version) at `origin/main` match `SHA256SUMS` and the `README.md` hash. It then creates the SSH-signed annotated tag
-`protocol-v<version>` on that commit, runs `minisign -S` on the version file (minisign asks for the key password
-itself; the script never opens the key), checks both signatures locally (`git verify-tag`, `minisign -V -p
-protocol/shrincs-protocol.pub`), pushes only the tag, and opens a `m/protocol-sign-v<x-y-z>` PR adding
-`versions/protocol-v<version>.txt.minisig` (and `protocol.txt.minisig`, the same file, when `protocol.txt` is that
-version). Without an authenticated `gh` it prints the PR command instead. Re-running skips each step already done.
-
-Prerequisites: `git config gpg.format ssh`, `user.signingkey` set to the SSH signing key, and
-`gpg.ssh.allowedSignersFile` pointing at a file with the line `<owner-email> <ssh-public-key>`; `minisign` on `PATH`.
-Exit codes: 0 done, 1 a command or check failed, 2 usage, 3 refused (CI), 4 precondition (hash mismatch, git
-signing config, missing files).
 
 ## Clean room
 

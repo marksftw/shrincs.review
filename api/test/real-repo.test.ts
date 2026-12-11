@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { minisignVerify } from "@shrincs/checker";
+import { minisignVerifyKeyring, parseKeyring, protocolDate } from "@shrincs/checker";
 import { setControl } from "../src/controls.ts";
 import { refreshTier } from "../src/people.ts";
 import { AGENT, REAL_ROOT, makeEnv } from "./helpers.ts";
@@ -27,13 +27,19 @@ describe("task API on the real repo", () => {
 
   it("serves a minisign signature only when it verifies against the served bytes", async () => {
     const minisignPubkey = (JSON.parse(readFileSync(join(REAL_ROOT, "config", "project.json"), "utf8")) as { minisignPubkey: string }).minisignPubkey;
-    const env = makeEnv({ root: REAL_ROOT, config: { minisignPubkey } });
-    const v2 = (await (await env.req("GET", "/api/v1/protocol/0.2.0")).json()) as { minisign_signature: string | null };
+    const minisignKeys = parseKeyring(readFileSync(join(REAL_ROOT, "protocol", "signing-keys.json"), "utf8"));
+    // The current key alone does not verify 0.2.0 (ADR 0028: it was signed by the retired key).
+    const curOnly = makeEnv({ root: REAL_ROOT, config: { minisignPubkey } });
+    expect(((await (await curOnly.req("GET", "/api/v1/protocol/0.2.0")).json()) as { minisign_signature: string | null }).minisign_signature).toBeNull();
+    const env = makeEnv({ root: REAL_ROOT, config: { minisignPubkey, minisignKeys } });
+    const v2 = (await (await env.req("GET", "/api/v1/protocol/0.2.0")).json()) as { minisign_signature: string | null; minisign_key_id: string | null };
     expect(v2.minisign_signature).toBe(readFileSync(join(REAL_ROOT, "protocol", "versions", "protocol-v0.2.0.txt.minisig"), "utf8"));
+    expect(v2.minisign_key_id).toBe("C1DA24EE77117EA2");
     const cur = (await (await env.req("GET", "/api/v1/protocol/latest")).json()) as { version: string; minisign_signature: string | null };
     const status = (await (await env.req("GET", "/api/v1/status")).json()) as { protocol: { minisign_signed: boolean; last_signed_version: string | null } };
     const curSig = join(REAL_ROOT, "protocol", "versions", `protocol-v${cur.version}.txt.minisig`);
-    const signed = existsSync(curSig) && minisignVerify(readFileSync(join(REAL_ROOT, "protocol", "protocol.txt")), readFileSync(curSig, "utf8"), minisignPubkey).ok;
+    const curBytes = readFileSync(join(REAL_ROOT, "protocol", "protocol.txt"));
+    const signed = existsSync(curSig) && minisignVerifyKeyring(curBytes, readFileSync(curSig, "utf8"), minisignKeys, protocolDate(curBytes.toString("utf8"))).ok;
     expect(cur.minisign_signature !== null).toBe(signed);
     expect(status.protocol.minisign_signed).toBe(signed);
     expect(status.protocol.last_signed_version).toBe(signed ? cur.version : "0.2.0");

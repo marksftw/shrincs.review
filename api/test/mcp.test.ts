@@ -1,0 +1,316 @@
+// MCP server (ADR 0029): handshake, tools, limits, envelopes, private-field scan, rate limit, bad requests.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { isEnvelope } from "@shrincs/checker";
+import { all, run } from "../src/db.ts";
+import { corpus } from "../src/mcp/corpus.ts";
+import { TOOLS } from "../src/mcp/tools.ts";
+import { mcpChecks } from "../../scripts/smoke/checks.ts";
+import { FIXTURE, REAL_ROOT, makeEnv, type TestEnv } from "./helpers.ts";
+
+const H = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-06-18" };
+let seq = 0;
+
+/** Each call from its own documentation-range address unless `fixedAddress` (the rate-limit test). */
+async function rpcRaw(env: TestEnv, method: string, params?: unknown, headers: Record<string, string> = H, fixedAddress = false) {
+  ++seq;
+  const h = fixedAddress ? headers : { ...headers, "x-forwarded-for": `10.${(seq >> 16) & 255}.${(seq >> 8) & 255}.${seq & 255}` };
+  const r = await env.req("POST", "/api/v1/mcp", { body: { jsonrpc: "2.0", id: seq, method, ...(params === undefined ? {} : { params }) }, key: null, headers: h });
+  return { status: r.status, headers: r.headers, json: (await r.json()) as { result?: Record<string, unknown>; error?: { code: number; message: string } } };
+}
+async function call(env: TestEnv, name: string, args: Record<string, unknown> = {}) {
+  const r = await rpcRaw(env, "tools/call", { name, arguments: args });
+  if (r.json.error) return { error: r.json.error, raw: JSON.stringify(r.json) };
+  const content = (r.json.result as { content: { type: string; text: string }[] }).content;
+  return { data: JSON.parse(content[0]?.text ?? "null") as Record<string, unknown>, raw: content[0]?.text ?? "" };
+}
+
+const EXPECTED_TOOLS = [
+  "status", "search", "get", "graph_neighbors", "list_findings", "list_leads", "list_follow_ups", "list_tasks", "coverage", "baseline",
+  "context_pack", "duplicate_check", "validate_draft", "protocol", "testing_guide",
+];
+
+/** One representative call per tool (real repo), reused by the envelope and private-field scans. */
+const CALLS: [string, Record<string, unknown>][] = [
+  ["status", {}],
+  ["search", { query: "stateless key budget" }],
+  ["search", { query: "counter rollback backup" }],
+  ["get", { id: "FND-000004" }],
+  ["get", { id: "COV-LSE-000003" }],
+  ["get", { id: "PIN-R1-net-node" }],
+  ["get", { id: "TASK-000301" }],
+  ["graph_neighbors", { id: "IMP-bip-impl", depth: 2 }],
+  ["list_findings", {}],
+  ["list_leads", {}],
+  ["list_follow_ups", {}],
+  ["list_tasks", {}],
+  ["coverage", { target: "IMP-bip-impl" }],
+  ["coverage", { target: "PIN-R1-bip-impl:impl/shrincs.py" }],
+  ["baseline", { include_paths: true }],
+  ["context_pack", { target: "IMP-bip-impl" }],
+  ["context_pack", { question: "two signatures from one counter after a backup restore" }],
+  ["context_pack", { target: "PIN-R1-net-node" }],
+  ["duplicate_check", { title: "One seed under two FXMSS structures yields keys that share the stateless key" }],
+  ["validate_draft", { path: "findings/FND-000004/finding.md", content: readFileSync(join(REAL_ROOT, "findings/FND-000004/finding.md"), "utf8") }],
+  ["protocol", { max_chars: 5000 }],
+  ["testing_guide", {}],
+];
+
+function walk(v: unknown, f: (key: string, value: unknown, parent: Record<string, unknown> | null) => void, key = "", parent: Record<string, unknown> | null = null): void {
+  f(key, v, parent);
+  if (Array.isArray(v)) v.forEach((x) => walk(x, f, key, parent));
+  else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, f, k, v as Record<string, unknown>);
+}
+
+describe("MCP transport and handshake", () => {
+  it("initialize returns server info, capabilities and instructions; tools/list has every tool with a strict schema", async () => {
+    const env = makeEnv({ root: REAL_ROOT });
+    const init = await rpcRaw(env, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(init.status).toBe(200);
+    const r = init.json.result as { protocolVersion: string; serverInfo: { name: string }; capabilities: Record<string, unknown>; instructions: string };
+    expect(r.protocolVersion).toBe("2025-06-18");
+    expect(r.serverInfo.name).toBe("shrincs-review");
+    expect(Object.keys(r.capabilities).sort()).toEqual(["prompts", "resources", "tools"]);
+    expect(r.instructions).toMatch(/cannot write anything/);
+    expect(init.headers.get("mcp-session-id")).toBeNull(); // stateless
+    expect((await rpcRaw(env, "ping")).json.result).toEqual({});
+    const tools = (await rpcRaw(env, "tools/list")).json.result as { tools: { name: string; description: string; inputSchema: { additionalProperties: boolean }; annotations: { readOnlyHint: boolean } }[] };
+    expect(tools.tools.map((t) => t.name)).toEqual(EXPECTED_TOOLS);
+    for (const t of tools.tools) {
+      expect(t.description.length).toBeGreaterThan(40);
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      expect(t.annotations.readOnlyHint).toBe(true);
+    }
+    expect(CALLS.map(([n]) => n).filter((n, i, a) => a.indexOf(n) === i).sort()).toEqual([...EXPECTED_TOOLS].sort());
+  });
+
+  it("GET, DELETE and PUT are 405 with Allow: POST; bad JSON is a parse error; missing Accept is refused", async () => {
+    const env = makeEnv();
+    for (const m of ["GET", "DELETE", "PUT"]) {
+      const r = await env.req(m, "/api/v1/mcp", { headers: H, key: null });
+      expect(r.status).toBe(405);
+      expect(r.headers.get("allow")).toBe("POST");
+      expect(((await r.json()) as { jsonrpc: string }).jsonrpc).toBe("2.0");
+    }
+    const bad = await env.req("POST", "/api/v1/mcp", { body: "{not json", key: null, headers: H });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: { code: number } }).error.code).toBe(-32700);
+    const noAccept = await rpcRaw(env, "ping", undefined, { "content-type": "application/json" });
+    expect(noAccept.status).toBe(406);
+    const unknown = await rpcRaw(env, "tools/frobnicate");
+    expect(unknown.json.error?.code).toBe(-32601);
+    const big = await env.req("POST", "/api/v1/mcp", { body: { jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(140_000) } }, key: null, headers: H });
+    expect(big.status).toBe(413);
+  });
+
+  it("errors are JSON-RPC errors without stack traces", async () => {
+    const env = makeEnv({ root: REAL_ROOT });
+    for (const [name, args] of [["get", { id: "FND-999999" }], ["search", { query: "x", bogus: 1 }], ["search", { query: 5 }], ["nope", {}], ["list_findings", { limit: 101 }], ["get", { id: "../etc/passwd" }]] as const) {
+      const r = await call(env, name, args as Record<string, unknown>);
+      expect(r.error?.code).toBe(-32602);
+      expect(r.raw).not.toMatch(/\bat \S+:\d+|node_modules|\.ts:\d+/);
+    }
+  });
+});
+
+describe("MCP tools on the real repo", () => {
+  const env = makeEnv({ root: REAL_ROOT });
+
+  it("every representative call succeeds and stays under the size cap", async () => {
+    for (const [name, args] of CALLS) {
+      const r = await call(env, name, args);
+      expect(r.error, `${name} ${JSON.stringify(args).slice(0, 80)}: ${r.error?.message}`).toBeUndefined();
+      expect(Buffer.byteLength(r.raw)).toBeLessThanOrEqual(200_000);
+    }
+  });
+
+  it("status, baseline and the as-deployed lane", async () => {
+    const s = (await call(env, "status")).data as { protocol: { version: string }; baseline: { current: string }; counts: Record<string, number> };
+    expect(s.protocol.version).toBe("0.3.0");
+    expect(s.baseline.current).toBe("R1");
+    expect(s.counts.finding).toBeGreaterThan(0);
+    const b = (await call(env, "baseline", { lane: "as-deployed" })).data as { pins: { id: string; as_deployed: { spec_commit: string | null; commits_behind_canonical: number | null } }[]; spec_version_map: { chain: unknown[] } };
+    const node = b.pins.find((p) => p.id === "PIN-R1-net-node");
+    expect(node?.as_deployed.spec_commit).toBe("f6ec72bce4835a4b881a759c464c34c1aeb6d7a8");
+    expect(node?.as_deployed.commits_behind_canonical).toBe(77);
+    expect(b.spec_version_map.chain.length).toBe(4);
+    expect((await call(env, "baseline", { baseline: "R9" })).error?.code).toBe(-32602);
+  });
+
+  it("context_pack bundles spec, prior work, gaps and as-deployed drift", async () => {
+    const p = (await call(env, "context_pack", { target: "PIN-R1-net-node" })).data as { as_deployed: { pin: string; spec_commit: string; commits_behind_canonical: number }[] };
+    expect(p.as_deployed[0]).toMatchObject({ pin: "PIN-R1-net-node", commits_behind_canonical: 77 });
+    const q = (await call(env, "context_pack", { question: "seed shared stateless key budget FXMSS structures", per_section: 3 })).data as Record<string, { total: number; items: { id: string }[] }> & { coverage_gaps: unknown[]; notes: string[] };
+    expect(q.prior_findings?.items.map((x) => x.id)).toContain("FND-000004");
+    for (const k of ["spec_and_code", "prior_findings", "prior_reviews", "null_results", "open_leads", "open_follow_ups", "open_tasks"]) expect((q[k] as { items: unknown[] }).items.length).toBeLessThanOrEqual(3);
+    expect(q.notes.join(" ")).toMatch(/duplicate_check/);
+    expect((await call(env, "context_pack", {})).error?.code).toBe(-32602);
+  });
+
+  it("coverage counts earlier-baseline work on the same pin key and reports the current-baseline gap", async () => {
+    const c = (await call(env, "coverage", { target: "PIN-R1-bip-impl:impl/shrincs.py" })).data as { reviewed_total: number; by_task_kind: Record<string, number>; gaps: { what: string }[] };
+    expect(c.reviewed_total).toBeGreaterThan(0);
+    expect(Object.keys(c.by_task_kind).length).toBeGreaterThan(0);
+    expect(c.gaps.map((g) => g.what)).toContain("no-current-baseline-coverage");
+  });
+
+  it("pagination, caps and limits", async () => {
+    const first = (await call(env, "list_tasks", { limit: 5 })).data as { tasks: { id: string; eligible_tiers: string[]; min_tier: string }[]; next_cursor: string; total: number };
+    expect(first.tasks.length).toBe(5);
+    expect(first.tasks[0]?.eligible_tiers[0]).toBe(first.tasks[0]?.min_tier);
+    const second = (await call(env, "list_tasks", { limit: 5, cursor: first.next_cursor })).data as { tasks: { id: string }[] };
+    expect(second.tasks[0]?.id).not.toBe(first.tasks[0]?.id);
+    expect((await call(env, "list_tasks", { cursor: "zzz" })).error?.code).toBe(-32602);
+    const g = (await call(env, "graph_neighbors", { id: "SPC-shrincs-md", depth: 3, max_nodes: 10 })).data as { nodes: unknown[]; truncated: boolean };
+    expect(g.nodes.length).toBe(10);
+    expect(g.truncated).toBe(true);
+    const doc = (await call(env, "get", { id: "FND-000004", body_max: 100 })).data as { body_next_offset: number | null; body_chars: number };
+    expect(doc.body_next_offset).toBe(100);
+    const proto = (await call(env, "protocol", { max_chars: 1000 })).data as { text: string; next_offset: number; sha256: string };
+    expect(proto.text.length).toBe(1000);
+    expect(proto.next_offset).toBe(1000);
+    expect((await call(env, "validate_draft", { path: "leads/LEAD-000001.md", content: "x".repeat(70_000) })).error?.code).toBe(-32602);
+  });
+
+  it("duplicate_check uses the ADR 0016 rule", async () => {
+    const d = (await call(env, "duplicate_check", { title: "One seed under two FXMSS structures yields keys that share the stateless key" })).data as { duplicate: boolean; nearest: { id: string; duplicate: boolean }[] };
+    expect(d.duplicate).toBe(true);
+    expect(d.nearest[0]).toMatchObject({ id: "FND-000004", duplicate: true });
+    const n = (await call(env, "duplicate_check", { title: "Completely unrelated orbital mechanics of teapots" })).data as { duplicate: boolean };
+    expect(n.duplicate).toBe(false);
+  });
+
+  it("resources and prompts", async () => {
+    const list = (await rpcRaw(env, "resources/list")).json.result as { resources: { uri: string }[] };
+    expect(list.resources.map((r) => r.uri)).toEqual(["shrincs://protocol", "shrincs://agents-md", "shrincs://baseline/current"]);
+    const tpl = (await rpcRaw(env, "resources/templates/list")).json.result as { resourceTemplates: { uriTemplate: string }[] };
+    expect(tpl.resourceTemplates[0]?.uriTemplate).toBe("shrincs://record/{id}");
+    const proto = (await rpcRaw(env, "resources/read", { uri: "shrincs://protocol" })).json.result as { contents: { text: string }[] };
+    expect(proto.contents[0]?.text).toBe(readFileSync(join(REAL_ROOT, "protocol/protocol.txt"), "utf8"));
+    const rec = (await rpcRaw(env, "resources/read", { uri: "shrincs://record/FND-000004" })).json.result as { contents: { text: string }[] };
+    expect(JSON.parse(rec.contents[0]?.text ?? "{}").id).toBe("FND-000004");
+    expect((await rpcRaw(env, "resources/read", { uri: "file:///etc/passwd" })).json.error?.code).toBe(-32602);
+    const prompts = (await rpcRaw(env, "prompts/list")).json.result as { prompts: { name: string }[] };
+    expect(prompts.prompts.map((p) => p.name)).toEqual(["investigate-lead", "review-finding", "find-gaps"]);
+    const rf = (await rpcRaw(env, "prompts/get", { name: "review-finding", arguments: { finding_id: "FND-000004" } })).json.result as { messages: { content: { text: string } }[] };
+    expect(rf.messages[0]?.content.text).toMatch(/Judge independently \(7\.2\)/);
+    expect(rf.messages[0]?.content.text).toMatch(/"prior_findings"/);
+    expect((await rpcRaw(env, "prompts/get", { name: "review-finding", arguments: { finding_id: "TASK-000116" } })).json.error?.code).toBe(-32602);
+    const fg = (await rpcRaw(env, "prompts/get", { name: "find-gaps", arguments: { target: "IMP-bip-impl" } })).json.result as { messages: unknown[] };
+    expect(fg.messages.length).toBe(1);
+  });
+
+  it("testing_guide carries the AGENTS.md section and both servers", async () => {
+    const t = (await call(env, "testing_guide")).data as { guide: string; testing_rules: string; servers: Record<string, { url: string }> };
+    expect(t.guide).toMatch(/^## 7\. Testing on SHRINCSNET/);
+    expect(t.guide).not.toMatch(/## 8\./);
+    expect(t.testing_rules).toMatch(/TESTING RULES/);
+    expect(t.servers.shrincsnet?.url).toBe("https://mcp.shrincsnet.com/mcp");
+    expect(t.servers["shrincs-review"]?.url).toBe("https://shrincs.review/api/v1/mcp");
+  });
+
+  it("contributor text is always inside an untrusted envelope", async () => {
+    const c = corpus(env.ctx);
+    const texts = new Set<string>();
+    for (const e of c.entries.values()) if (!e.trusted) for (const v of Object.values(e.text)) if (v && v.length >= 12) texts.add(v);
+    let checked = 0;
+    for (const [name, args] of CALLS) {
+      if (name === "validate_draft" || name === "protocol" || name === "testing_guide") continue;
+      const r = await call(env, name, args);
+      walk(r.data, (key, v, parent) => {
+        if (typeof v !== "string") return;
+        if (texts.has(v)) throw new Error(`${name}: raw contributor text at ${key}: ${v.slice(0, 60)}`);
+        if (["summary", "claim", "body", "hypothesis", "question", "why", "note"].includes(key) && parent && typeof parent.kind === "string" && parent.kind !== "pin") {
+          throw new Error(`${name}: ${key} is a raw string`);
+        }
+        if (key === "content" && parent && isEnvelope(parent)) checked++;
+      });
+    }
+    expect(checked).toBeGreaterThan(100);
+  });
+});
+
+describe("MCP serves public data only", () => {
+  it("no private field or value reaches any tool, resource or prompt output", async () => {
+    const env = makeEnv({ root: FIXTURE });
+    const token = await env.signIn(4242, "privacy-probe");
+    run(env.ctx.db, "UPDATE people SET tier_inputs = ? WHERE id = 4242", JSON.stringify({ secret: "SENTINEL-TIER-INPUTS" }));
+    run(env.ctx.db, `INSERT INTO intake (id, pr, pr_url, title, claim, body, finding_type, claimed_severity, author, author_login, received_at, state, redaction)
+      VALUES ('FND-000777', 7, 'https://github.com/x/y/pull/7', 'SENTINEL-INTAKE-TITLE', 'SENTINEL-INTAKE-CLAIM', 'SENTINEL-INTAKE-BODY', 'sec', 'low', 4242, 'privacy-probe', '2026-12-10T00:00:00Z', 'intake', 'SENTINEL-REDACTION')`);
+    const outputs: string[] = [];
+    const fixtureCalls: [string, Record<string, unknown>][] = [
+      ["status", {}], ["search", { query: "counter rollback backup restore" }], ["search", { query: "SENTINEL" }], ["get", { id: "FND-000001" }], ["get", { id: "TASK-000001" }],
+      ["graph_neighbors", { id: "FND-000001", depth: 3 }], ["list_findings", {}], ["list_leads", {}], ["list_follow_ups", {}], ["list_tasks", { state: "any" }],
+      ["coverage", { target: "SPC-state" }].filter(Boolean) as [string, Record<string, unknown>], ["baseline", { include_paths: true }],
+      ["context_pack", { target: "FND-000001" }], ["context_pack", { question: "privacy probe sentinel intake" }], ["duplicate_check", { title: "SENTINEL-INTAKE-TITLE" }],
+      ["validate_draft", { path: "findings/FND-000001/finding.md", content: readFileSync(join(FIXTURE, "findings/FND-000001/finding.md"), "utf8") }],
+      ["protocol", {}], ["testing_guide", {}],
+    ];
+    for (const [name, args] of fixtureCalls) outputs.push((await call(env, name, args)).raw);
+    for (const m of ["resources/list", "resources/templates/list", "prompts/list"]) outputs.push(JSON.stringify((await rpcRaw(env, m)).json));
+    for (const uri of ["shrincs://protocol", "shrincs://baseline/current", "shrincs://record/FND-000001", "shrincs://record/FND-000777"]) outputs.push(JSON.stringify((await rpcRaw(env, "resources/read", { uri })).json));
+    outputs.push(JSON.stringify((await rpcRaw(env, "prompts/get", { name: "review-finding", arguments: { finding_id: "FND-000001" } })).json));
+    const all_ = outputs.join("\n");
+    expect(all_.length).toBeGreaterThan(10_000);
+    for (const bad of [token, "SENTINEL-TIER-INPUTS", "SENTINEL-INTAKE", "SENTINEL-REDACTION", env.hmacKey]) expect(all_).not.toContain(bad);
+    for (const key of ["tier_inputs", "access_hash", "refresh_hash", "addr_hash", "access_token", "refresh_token", "employers", "funders", "author_ties", "redaction", "tier_checked_at"]) {
+      expect(all_).not.toContain(`"${key}"`);
+      expect(all_).not.toContain(`\\"${key}\\"`);
+    }
+  });
+
+  it("validate_draft has no side effects and reports issues", async () => {
+    const env = makeEnv({ root: FIXTURE });
+    const tables = ["audit", "intake", "tasks", "leases", "notes", "ledger", "people", "idempotency"];
+    const counts = () => tables.map((t) => all<{ n: number }>(env.ctx.db, `SELECT COUNT(*) AS n FROM ${t}`)[0]?.n);
+    const before = counts();
+    const repoBefore = corpus(env.ctx).entries.size;
+    const draft = "---\nid: LEAD-000123\ntype: lead\ntitle: x\n---\nbody";
+    const r = (await call(env, "validate_draft", { path: "leads/LEAD-000123.md", content: draft })).data as { ok: boolean; errors: number; issues: { rule: string }[]; side_effects: string };
+    expect(r.ok).toBe(false);
+    expect(r.errors).toBeGreaterThan(0);
+    expect(r.issues.some((i) => i.rule.startsWith("schema."))).toBe(true);
+    const malformed = (await call(env, "validate_draft", { path: "leads/LEAD-000124.md", content: "no front matter" })).data as { issues: { rule: string }[] };
+    expect(malformed.issues[0]?.rule).toBe("frontmatter.malformed");
+    const ok = (await call(env, "validate_draft", { path: "findings/FND-000004/finding.md", content: readFileSync(join(REAL_ROOT, "findings/FND-000004/finding.md"), "utf8") })).data as { kind: string; ok: boolean; issues: { rule: string; level: string }[] };
+    expect(ok.kind).toBe("finding");
+    expect(ok.issues.filter((i) => i.level === "error")).toEqual([]);
+    expect((await call(env, "validate_draft", { path: "README.md", content: draft })).error?.code).toBe(-32602);
+    expect(counts()).toEqual(before);
+    expect(corpus(env.ctx).entries.size).toBe(repoBefore);
+    expect(existsSync(join(FIXTURE, "leads", "LEAD-000123.md"))).toBe(false);
+  });
+
+  it("the dedicated mcp bucket rate-limits per address with a JSON-RPC error and Retry-After", async () => {
+    const env = makeEnv({ root: FIXTURE });
+    const burst = Number((env.ctx.policy.rates as unknown as Record<string, number>).mcp_burst);
+    expect(burst).toBeGreaterThan(0);
+    for (let i = 0; i < burst; i++) expect((await rpcRaw(env, "ping", undefined, H, true)).status).toBe(200);
+    const limited = await rpcRaw(env, "ping", undefined, H, true);
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toMatch(/^\d+$/);
+    expect(limited.json.error?.message).toMatch(/mcp-calls-per-address/);
+    // A different address has its own bucket.
+    const other = await env.req("POST", "/api/v1/mcp", { body: { jsonrpc: "2.0", id: 1, method: "ping" }, key: null, headers: { ...H, "x-forwarded-for": "198.51.100.9" } });
+    expect(other.status).toBe(200);
+    env.clock.advance(60_000);
+    expect((await rpcRaw(env, "ping", undefined, H, true)).status).toBe(200);
+  });
+});
+
+describe("tool registry", () => {
+  it("every tool's schema rejects unknown arguments", () => {
+    for (const t of TOOLS) expect(t.inputSchema.additionalProperties).toBe(false);
+  });
+});
+
+describe("post-deploy smoke against the real app", () => {
+  it("scripts/smoke mcpChecks pass against the API's MCP route", async () => {
+    const env = makeEnv({ root: REAL_ROOT });
+    const f = ((url: string, init?: RequestInit) => env.app.request(new URL(url).pathname, init)) as unknown as typeof fetch;
+    const r = await mcpChecks({ base: "https://shrincs.review", fetch: f });
+    expect(r.filter((c) => !c.ok)).toEqual([]);
+    expect(r.map((c) => c.name)).toEqual(["MCP initialize", "MCP tools/call status", "GET /api/v1/mcp"]);
+  });
+});

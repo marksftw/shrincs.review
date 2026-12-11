@@ -1,0 +1,31 @@
+---
+// One implementer entry (ADR 0025): label, version and "superseded by" chain, author, date, link and the body. The body
+// is an untrusted envelope: only the text between its markers is shown, escaped, never as HTML or Markdown.
+import UntrustedText from "./UntrustedText.astro";
+import Person from "./Person.astro";
+import { envelopeText, loginOf } from "../lib/data.ts";
+import type { SnapshotImplementerEntry } from "@shrincs/checker";
+
+interface Props { e: SnapshotImplementerEntry; all: SnapshotImplementerEntry[] }
+const { e, all } = Astro.props;
+const byId = new Map(all.map((x) => [x.id, x]));
+/** Newer versions after this entry, oldest first. */
+const chain: string[] = [];
+for (let next = e.superseded_by; next && !chain.includes(next); next = byId.get(next)?.superseded_by ?? null) chain.push(next);
+const label = e.kind === "verified-fixed" ? "Maintainer" : "Implementer";
+const text = envelopeText(e.body);
+const link = e.link && e.link.startsWith("https://") ? e.link : null;
+---
+<li class={`card my-2${e.superseded_by ? " opacity-80" : ""}`} id={e.id} data-implementer-entry={e.id} data-kind={e.kind} data-superseded={e.superseded_by ? "true" : "false"}>
+  <p class="m-0 text-sm">
+    <span class="tag tag-state" data-entry-label>{label}</span>
+    <span class="mono">{e.id}</span>, version {e.version}{e.supersedes && <> (replaces <a href={`#${e.supersedes}`} class="mono">{e.supersedes}</a>)</>}
+    {chain.length > 0 && <> <strong data-superseded-by>superseded by {chain.map((c, i) => <>{i > 0 && " → "}<a href={`#${c}`} class="mono">{c}</a></>)}</strong></>}
+    · by <Person id={e.author} /> · <time datetime={e.at}>{e.at.slice(0, 10)}</time>
+    {link && <> · <a href={link} rel="ugc nofollow noopener" data-entry-link>link</a></>}
+    {!link && e.link && <> · <span class="mono">{e.link}</span></>}
+  </p>
+  {text === null
+    ? <p class="muted text-sm m-0">Text not shown: the envelope is not well formed.</p>
+    : <UntrustedText plain text={text} objectId={e.id} authorId={e.author} label={label} by={loginOf(e.author)} />}
+</li>

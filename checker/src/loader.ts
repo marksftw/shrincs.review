@@ -65,6 +65,7 @@ export function loadGovernance(root: string): GovernanceRoster {
     exceptions: readYaml(join(g, "exceptions.yaml"), { exceptions: [] as GovernanceRoster["exceptions"] }).exceptions ?? [],
     conflicts: readYaml(join(g, "conflicts.yaml"), { conflicts: [] as GovernanceRoster["conflicts"] }).conflicts ?? [],
     throughput: readYaml(join(g, "throughput.yaml"), { throughput: [] as NonNullable<GovernanceRoster["throughput"]> }).throughput ?? [],
+    implementers: readYaml(join(g, "implementers.yaml"), { implementers: [] as NonNullable<GovernanceRoster["implementers"]> }).implementers ?? [],
   };
 }
 

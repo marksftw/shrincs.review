@@ -900,9 +900,295 @@ trailer audit); owner re-reads 0.3.0 (new 2.3/A8/A9) before `bun run sign-protoc
   scope, `*.shrincsnet.com` hosts and signet testing actions).
 - Open PROPOSED ADRs unchanged; new 0022, 0023 ACCEPTED.
 
+## Session 10 (2026-12-11, read-only MCP server and agent-readable site context)
+
+Next checkpoint tag: `ckpt-22`. Kickoff: session 10 (items 1–3). Budget $35 / 120 min. Sits on `ckpt-21`; its own PR
+after session 9b's.
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:30 | Start from `ckpt-21` (d704c23). Official MCP SDK `@modelcontextprotocol/sdk` 1.32.2 installs from the registry and has a web-standard Streamable HTTP transport: used, pinned exactly (zod 4.1.12). |
+| ~00:35 | Infra check: `/api/*` behaviour already allows POST, uses CachingDisabled and the all-viewer-headers origin request policy. No infra change. |
+| ~00:47 | item1 `294083d`: `api/src/mcp/` (corpus over `ctx.repo`, views with envelopes, 15 tools, resources, prompts), route `POST /api/v1/mcp`, `rates-4` mcp bucket, ADR 0024, 17 tests. |
+| ~00:50 | item2 `a1ba89e`: `/llms.txt`, `/llms-full.txt`, `/join` MCP section, AGENTS.md 1.3, README. |
+| ~00:51 | item3: smoke `mcpChecks` (+ `/llms.txt` key page), e2e for llms files and `/join` setup lines. |
+| ~01:05 | `bun run check` green on the working tree: 1194 unit, 180 e2e, validate 0 errors. item3 committed `37e9b68`. |
+
+## Hand-off (session 10, 2026-12-11)
+
+Latest checkpoint: **ckpt-22** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub.
+`PR-BODY.md` (working tree, not committed) is this session's own PR body, opened after session 9b's PR; the combined
+7–9b body is kept at `/work/PR-BODY-s7-9b.md`.
+
+### Commits
+- item1 `294083d`: read-only MCP server `POST /api/v1/mcp` (`api/src/mcp/{corpus,views,tools,server}.ts`), SDK
+  1.32.2 pinned, `rates-4` mcp bucket, ADR 0024, `api/test/mcp.test.ts`.
+- item2 `a1ba89e`: `/llms.txt`, `/llms-full.txt` (`site/src/lib/agent-context.ts`), `/join` MCP section, AGENTS.md
+  1.3, README, `api/test/mcp-site.test.ts`.
+- item3 `37e9b68`: smoke `mcpChecks` + `/llms.txt` key page, smoke fake, e2e.
+
+### Operator steps
+1. Merge after session 9b's PR (`policy/rates.yaml` is CODEOWNERS-gated).
+2. API release + site deploy together; the host package must be built after `bun install --frozen-lockfile` (new
+   dependency `@modelcontextprotocol/sdk`).
+3. Infra: none (the `/api/*` behaviour already forwards POST and all viewer headers uncached).
+4. Smoke: `bun scripts/smoke/cli.ts --base https://shrincs.review`; the new checks are `MCP initialize`,
+   `MCP tools/call status`, `GET /api/v1/mcp`, `GET /llms.txt`.
+
+### For protocol 0.3.1 (protocol.txt not touched)
+Name the MCP endpoint as an allowed read in Part 2 (output is data, Part 8); let 4.4 say that an operator may connect
+the shrincs-review and shrincsnet MCP servers themselves; mention `duplicate_check` / `validate_draft` in 6.8/6.13 as
+optional. Plus the unchanged session-9 list.
+
+### Known gaps / judgement calls
+- The SDK's dependency tree is large (express, Hono 4, …), and none of it is used at runtime. A hand-written JSON-RPC
+  subset is a contained swap if the owner prefers.
+- `search` is token matching, not semantic; `validate_draft` checks single records only.
+- The REST `/tasks` route still returns raw task titles; MCP envelopes the titles of tasks that are not
+  maintainer-scoped (as work packets do).
+- `testing_guide` takes AGENTS.md by its headings (`## 7.` … `## 8.`); the tests catch a renumbering.
+- Open PROPOSED ADRs unchanged; new 0024 ACCEPTED (feature: owner decision; design choices marked).
+
+## Session 11 (2026-12-11, the Implementer role)
+
+Next checkpoint tag: `ckpt-23`. Kickoff: session 11 (Implementer role, owner decision; ADR 0025). Budget $35 / 120
+min. Sits on `ckpt-22`; its own PR after the PRs of sessions 10 and 10b. **Note:** the kickoff says to read "the
+session-10b hand-off", but the repository has none (no 10b log section, commit, tag or kickoff file). The latest
+checkpoint was `ckpt-22` (session 10), and this session builds on it.
+
+| Time (UTC, container clock) | Event |
+|---|---|
+| ~00:59 | Start from `ckpt-22` (d1e1482). Read the conflicts register, controls, audit, snapshot/export/rebuild, synthetic review tasks, follow-ups, templates generator. |
+| ~01:07 | item1 `dc542d9`: `api/src/implementers.ts`, migration v5, roster + checker conflicted set, routes, reservations + private operator audit, `/me` offer, snapshot, rebuild replay, ADR 0025, 15 tests. |
+| ~01:08 | item2 `99c2430`: templates (generator) + `{{implementer_context}}`, schema field, rule `review.implementer-context`, CLI `--implementer-context=`, work packet. Site work handed to a worktree agent. |
+| ~01:10 | item4 `4cecb1e`: GOVERNANCE "Implementers", CONFLICTS, CONTRIBUTING, AGENTS.md 1.4. |
+| ~01:11 | item5 `46bb9ef`: rebuild restores second-look rounds and the IMN counter (found in self-review). |
+| ~01:12 | item6 `8f8d755`: MCP `get` carries the implementer section. |
+| ~01:13 | item7 `2acf6fe`: `governance.implementer-deciding-role`; item8 `1af3b24`: typing fix for item2's test (tsc caught it). |
+| ~01:13 | item3 `32a7bd3` (site, from the worktree agent's `7f81fad`, cherry-picked; title corrected because the account offer was not built). |
+| ~01:20 | `bun run check` green on the working tree: 1215 unit, 186 e2e, validate 0 errors. Checkpoint commit + fresh-clone verify → `ckpt-23`. |
+
+**Process slip:** this session committed directly on `build/2026-12-10` instead of on `integration` and then
+fast-forwarding. Nothing was rewritten, and the checkpoint is still verified in a fresh clone before tagging.
+`integration` is fast-forwarded to the same commit.
+
+## Hand-off (session 11, 2026-12-11)
+
+Latest checkpoint: **ckpt-23** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub.
+`PR-BODY.md` (working tree, not committed) is this session's PR body, opened after the session 10 and 10b PRs. The
+session-10 body is at `/work/PR-BODY-s10.md`.
+
+### Commits (one per item, three trailers each)
+- item1 `dc542d9`: Implementer API (`api/src/implementers.ts`), migration v5 (`implementer_entries`,
+  `implementer_accepted`, `implementer_reservations`, `operator_audit`), `governance/implementers.yaml` + checker
+  validation, conflicted set at the API (`isConflicted`, derive ctx) and checker (`defaultContext`), controls
+  `implementer-reserve` and `verify-fixed`, `GET /api/v1/admin/controls`, `/me` offer + accept/decline, snapshot
+  `implementer`, rebuild replay, ADR 0025, `api/test/implementers.test.ts`.
+- item2 `99c2430`: review templates (via `scripts/seed/generate-templates.ts`) + `{{implementer_context}}`, schema
+  `implementer_context`, rule `review.implementer-context`, CLI `--implementer-context=<file>`, work packet field.
+- item3 `32a7bd3`: site: finding-page Implementer section and fix-status track, people-page role, leads priority
+  proposals, e2e.
+- item4 `4cecb1e`: GOVERNANCE "Implementers", CONFLICTS, CONTRIBUTING, AGENTS.md 1.4.
+- item5 `46bb9ef`: rebuild restores second-look rounds and the IMN counter.
+- item6 `8f8d755`: MCP `get` includes the implementer section.
+- item7 `2acf6fe`: `governance.implementer-deciding-role` (no maintainer or badge holder on the roster).
+- item8 `1af3b24`: typing fix for item2's test.
+
+### Operator: entering reservations after deploy (exact call)
+Reservations are a **maintainer control**, so they need a **fresh maintainer browser session** (role `maintainer` is
+only issued on browser sign-in for an ID in `governance/maintainers.yaml`, and only for 15 minutes after
+`authenticated_at`, `maintainerFreshMinutes`). Steps:
+
+1. In a browser, open `https://shrincs.review/auth/github/login` and approve. The callback page returns JSON with
+   `csrf_token` and sets the `__Host-shrincs_session` cookie (HttpOnly, sent automatically by the browser).
+2. Within 15 minutes, on a `https://shrincs.review` tab, open the developer console and run:
+
+```js
+await (await fetch("/api/v1/admin/control", {
+  method: "POST",
+  credentials: "same-origin",                      // sends __Host-shrincs_session
+  headers: {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "<csrf_token from step 1>",     // Origin is set by the browser to https://shrincs.review
+    "Idempotency-Key": crypto.randomUUID(),         // required, 8-200 chars
+  },
+  body: JSON.stringify({
+    action: "implementer-reserve",
+    person: 12345678,                               // the person's GitHub numeric ID (not the login)
+    scope: ["bip", "bip-impl"],                     // baseline pin keys: [a-z0-9-], 1-20 entries
+    note: "private note, max 1000 chars",           // stored only in the API DB and operator audit
+    reason: "owner decision",                       // required, >= 3 chars; operator audit only
+  }),
+})).json();
+// → { "action": "implementer-reserve", "person": 12345678, "scope": [...], "note": "...", "reserved": true }
+```
+
+   - Request shape: `POST /api/v1/admin/control`, JSON `{action: "implementer-reserve", person: <int>, scope:
+     <string[]>, note?: <string>, reason: <string>}`. Calling it again replaces the scope and note. To remove one:
+     `{action: "implementer-reserve", person: <int>, unreserve: true, reason: "..."}`.
+   - Auth: maintainer session cookie + `Origin: https://shrincs.review` + `X-CSRF-Token` + `Idempotency-Key`. A bearer
+     token from the device flow has role `contributor` and is refused (`maintainer-role-required`).
+   - Errors: `not-eligible` (not a fresh maintainer), `unauthenticated` (`maintainer-sign-in-stale`, CSRF or origin),
+     `invalid-input` (bad person or scope).
+3. Check: `await (await fetch("/api/v1/admin/controls")).json()` (GET, same session; no CSRF needed) lists
+   `implementer_reservations`, `implementer_roster_pending` and `operator_audit`.
+4. **Nothing is sent to anyone.** Do not paste the ID or note into any issue, PR, log or chat that is committed.
+5. When someone accepts, their role is live and public at once. `implementer_roster_pending` shows them, and the
+   maintainer step is to open a platform PR adding their entry to `governance/implementers.yaml` (id, login, scope,
+   affiliation as they state it, `granted_by`, `granted_at`, `expires`).
+6. Mark a fix verified: `{action: "verify-fixed", finding: "FND-…", link: "<https URL or 40-hex commit>", reason}`
+   on the same route.
+
+### Operator steps
+1. Merge after the session 10 and 10b PRs (`governance/**`, `protocol/templates/**` are CODEOWNERS-gated).
+2. API release + site deploy together. Migration v5 is additive.
+3. CI (drafts on `local/workflow-drafts`): fetch `https://shrincs.review/api/v1/implementer/context-index` to a file
+   and pass `--implementer-context=<file>` to `bun checker/src/cli.ts validate` in `shrincs-gate`. Until then the rule
+   checks only the shape of `implementer_context:`.
+4. Smoke (manual for now): `GET /api/v1/implementer`, `GET /api/v1/implementer/watch?scope=bip-impl&format=rss`.
+
+### For protocol 0.3.1 (protocol.txt not touched)
+- Name the implementer read routes (`/api/v1/implementer*`) as allowed reads in Part 2 (output is data, Part 8).
+- In the review steps (6.x), require the `implementer_context:` acknowledgement the templates already ask for.
+- Optionally say in Part 8 that "Implementer" labelled text is contributor text like any other.
+- Plus the unchanged session 9 and 10 lists.
+
+### Known gaps / judgement calls
+- **Account-page offer not built.** The site is static and makes no client-side API calls, and there is no account
+  page. The offer is in `GET /api/v1/me` (`implementer_offer`) only. A client-side account page needs a way for the
+  browser to get the CSRF token after sign-in (today only the callback JSON returns it). That is a small auth design
+  step, left for a later session.
+- The `verify-fixed` step is a maintainer control **[design]**. A merged review record could carry it later.
+- Second-look reviews are normal review records against `<FND>#second-look` rounds. Whether they change the outcome
+  is decided by the existing derivation rules alone (no new outcome logic). How their reviews are counted beyond
+  that is left to the outcome rules (`quorum-1`). Worth an owner look.
+- Watch-feed scope matches exact pin keys (`PIN-R<n>-<key>`). Findings that cite no pin do not appear.
+- No CloudFront/infra change is needed (`/api/*` already forwards GET/POST uncached).
+- Open PROPOSED ADRs unchanged. The new ADR 0025 is ACCEPTED (owner decision; design choices marked).
+
+## Session 10b (2026-12-11, a full R1 board)
+
+Next checkpoint tag: `ckpt-24`. Kickoff: session 10b (seed the R1 board). Budget $30 / 90 min. Sits on `ckpt-23`
+(session 11, which ran before this one despite the numbering). Inputs: `SHA256SUMS` OK for `r1/` and `seed/`.
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:50 | Start from `ckpt-23`. Found the live ID collision: synthetic TASK-000116..216 vs the session-9 seeds 116..121. |
+| ~01:35 | Out-of-repo generator `/work/tmp-s10b/gen.py` (difflib section map R0→R1, `classify.py`, live progress) wrote the board. Validate 0 errors. |
+| ~01:41 | Eight item commits on `integration` (5ef4946 … d9129a9). |
+
+## Hand-off (session 10b, 2026-12-11)
+
+`PR-BODY.md` (working tree, not committed) has the counts and the operator steps. The session-11 body is at
+`/work/PR-BODY-s11.md`.
+
+### Commits
+- item1 `5ef4946`: 52 re-pins in place; 19 successors; seeds moved to TASK-000301..305; TASK-000121 removed; ADR 0026;
+  tests (`baseline-r1`, `seed`, `mcp`).
+- item2 `53b76b0`: 58 delta tasks (TASK-000306..363).
+- item3 `e9a3750`: 37 as-deployed tasks and 11 drift tasks.
+- item4 `301d451`: 3 differential and 18 negative-vector tasks.
+- item5 `d03d129`: 7 regtest tasks.
+- item6 `3f0ab49`: 20 questions.
+- item7 `aa7c259`: 6 finding re-checks.
+- item8 `d9129a9`: 12 graph-curation tasks.
+
+### Known gaps / judgement calls
+- "Unchanged" is computed by difflib over whitespace-normalised lines. A range counts as unchanged only if every line
+  maps and the range stays contiguous. Whole-file pins (`impl/shrincs.py`, `docs/state.md`) did not decide the
+  outcome; re-pinned tasks say whether those files changed.
+- Delta tasks are grouped by the R1 leaf heading where each hunk starts. The new "Computation Faults" text therefore
+  sits in the "On Signing Fallibility" task, whose range covers it.
+- The node line ranges for the interpreter, validation, policy and RPCs are bands around the P2MR changes, taken from
+  a grep. They are not exact function bounds.
+- Node drift tasks are split by R1 topic. Upstream commit lists were not in the inputs, so they could not be split by
+  commit.
+- No `leads/` files: the questions are tasks (ADR 0026).
+- Open PROPOSED ADRs unchanged; new ADR 0026 is ACCEPTED (owner request; design choices marked).
+
+## Session 12 (2026-12-11, main green, then custodial protocol signing keys)
+
+Next checkpoint tag: `ckpt-25`. Kickoff: session 12 (budget $15 / 50 min). Sits on `ckpt-24` (session 10b).
+Inputs: `main-latest.bundle` sha256 `6d338f2e…d8d2f` matches `main-latest.sha256`; `main` = `5d81ae3`.
+
+| Time (UTC) | Event |
+|---|---|
+| ~02:05 | Start from `ckpt-24`. Merged `main` (5d81ae3) on `integration` (`f4bf5b6`). 36 conflicts; every conflicted file on `main` equals `ckpt-21`, so ours kept. |
+| ~02:09 | Found the merge re-added TASK-000116..121 (byte-identical to `ckpt-21`); removed (`322b560`). |
+| ~02:10 | A1 `21e663c`, A2 `f63c1dd` + `ba7637e` (renamed variable: github-hygiene bans `github_actions_app_id`). |
+| ~02:25 | Found: protocol 0.3.0 text names key ID C1DA24EE77117EA2 and "The owner signs" (kickoff assumed it did not). Texts left unchanged; guard added to the custodial script. |
+| ~02:35 | B1 `0805bb4` trust roots, B2 `d769355` script + flow, B3 `6398885` notice/ADR 0028. First fresh-clone verify failed (tsc on the test env list; /join e2e wanted the literal `git tag -v` text); both fixed in follow-up commits. |
+
+## Hand-off (session 12, 2026-12-11)
+
+`PR-BODY.md` (working tree, not committed) covers sessions 10, 11, 10b and 12 together. Per-session bodies:
+`/work/PR-BODY-s10.md`, `/work/PR-BODY-s11.md`, `/work/PR-BODY-s10b.md`.
+
+### Commits (on `integration`, then `build/2026-12-10`)
+- `f4bf5b6` Merge main (5d81ae3); `322b560` A0: drop re-added seeds TASK-000116..121.
+- `21e663c` A1: R0 blobs filled (`PIN-R0-bip`, `-csm`, `-libshrincs`, `-bip-snapshot`; corrections recorded in each
+  pin); `seed.test.ts` follows the validator (`unverified` = flag, not failure); audit paging in implementers test.
+- `f63c1dd`, `ba7637e` A2: ADR 0027 (PROPOSED), `require_ci_merge_group` (default false), static test.
+- B1 `0805bb4`: keyring (`protocol/signing-keys.json`, `protocol/retired/`, `protocol/allowed_signers`), checker
+  `minisignVerifyKeyring`, API `minisign_key_id`, `/join` + `/status`, README, config, tests.
+- B2 `d769355`: `scripts/maintainer/sign-protocol-custodial.sh` + stubbed test; `protocol/README.md`, launch.md step 3, ADR 0017.
+- B3 `6398885`: ADR 0028 (ACCEPTED, owner decision), GOVERNANCE.md notice.
+
+### Operator steps
+1. Check the live TASK counter < 301 before merging (10b).
+2. Merge the PR (`PR-BODY.md`). API release + site deploy together.
+3. **Set `MINISIGN_PUBKEY=RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` on the API host** (or unset: the
+   config default is the same). The API now also reads `protocol/signing-keys.json` from the content root.
+4. **Run the custodial sign** only when the owner says "sign <version>":
+   `scripts/maintainer/sign-protocol-custodial.sh <version> --dry-run`, then without. Merge the `.minisig` PR; rebuild
+   the site. **For 0.3.0 the script refuses**: the 0.3.0 text names the retired key. Owner chooses (ADR 0028): sign
+   0.3.0 with the retired offline key (window covers 2026-12-11), release 0.3.1 naming `EB9481D5488883E6`, or
+   `--accept-text-key-mismatch`.
+5. Optional, ADR 0027 accepted: `require_ci_merge_group = true` in the enable_github tfvars; plan shows one extra
+   `required_check` on `M-main`.
+
+### Known gaps / judgement calls
+- Key validity is by the version's `Date:` header (inclusive windows), not by signing time [design choice].
+- `ci_merge_group_integration_id` 15368 (GitHub Actions) is UNVERIFIED.
+- The custodial script was tested with stubs only; first real use: `--dry-run`. If the custodial minisign key has a
+  password, minisign prompts for it.
+- Not done: an IAM policy limiting `ssm:GetParameter` on the two parameters, and a CloudTrail alert on their reads.
+- `sign-protocol` core's CI-refusal message still says "owner's offline key" (cosmetic).
+- Open PROPOSED ADRs: unchanged, plus 0027. New ACCEPTED: 0028.
 ## Agent subagents (2026-12-10, `m/agent-subagents`, ADR 0024)
 
 Protocol 0.3.0 amended in place again, still unsigned and untagged (ADR 0023 precedent): 6.5 adds the optional
 `agent.subagents` list. **New 0.3.0 hash `f05c066b281688a14855c29f9f74217044356991ccbfe442c63fd641d84d7ad3`**
 (replaces `534b4710…115f` above). The owner signs 0.3.0 only after this lands; once 0.3.0 is signed, any further
 change goes to 0.3.1.
+
+## Session 12b (2026-12-11, merge main 8439071; protocol 0.3.0 names the custodial key)
+
+Next checkpoint tag: `ckpt-26`. Kickoff: session 12b ($8 / 25 min). Sits on `ckpt-25`.
+Inputs: `main-latest.bundle` sha256 `5c86a665…1cc8` matches `main-latest.sha256`; `main` = `8439071` (ref
+`refs/remotes/origin/main` inside the bundle; the bundle's `main` head is the older `136adba`).
+
+| Time (UTC) | Event |
+|---|---|
+| ~02:25 | Merged `main` on `integration` (`f74e16e`). Conflicts README.md (session 12 key rows kept, main's hash) and BUILD-LOG.md (both kept). MCP ADR 0024 → 0029, references updated. Check green. |
+| ~02:33 | Protocol 0.3.0 steps 2-3 amended: custodial key `EB9481D5488883E6`, signed by the project's infrastructure on the owner's instruction. New hash `b70f9740…5d5c`. Custodial script guard passes for 0.3.0; tests use a synthetic 0.2.9 text for the mismatch path. |
+
+## Hand-off (session 12b, 2026-12-11)
+
+Checkpoint **ckpt-26** = `a346e46` (fresh-clone verify passed). This hand-off commit sits after the tag (log only).
+`PR-BODY.md` (working tree, not committed) now covers sessions 10, 11, 10b, 12 and 12b.
+
+### Commits
+- `f74e16e` Merge main (8439071, PR #243 subagents). ADR 0024 (MCP, session 10) → `docs/adr/0029-mcp-server.md`.
+- `a346e46` Protocol 0.3.0 steps 2-3 name custodial key `EB9481D5488883E6`; **0.3.0 hash
+  `b70f974096f0918b03210591779a639728c2e0ba5e664234a2771b2f67875d5c`**; ADR 0028 records the amend-not-0.3.1 decision;
+  custodial script guard passes for 0.3.0.
+
+### Operator steps (changes from session 12)
+- Step 4: for 0.3.0 the custodial script no longer refuses; run `sign-protocol-custodial.sh 0.3.0 --dry-run`, then
+  without, only when the owner says "sign 0.3.0". The retired key must not sign the amended text.
+- Other steps unchanged.
+
+### Known gaps
+- Historical log entries and ADR 0028's option list still mention ADR 0024 / the retired-key 0.3.0 text as they were.
+- Session-12 gaps unchanged (IAM/CloudTrail, unverified integration ID, stub-only script tests).

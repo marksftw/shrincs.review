@@ -1,0 +1,11 @@
+# Implementer roster (ADR 0025, GOVERNANCE.md "Implementers").
+# People working on SHRINCS and its implementations (BIP authors; implementers in shrincsnet/bitcoin-dev, BDK,
+# wallets and libraries). They get rich context and voice through add-only API routes, and no keys to the kingdom:
+# no GitHub write or triage role, no quorum, no deciding role, no effect on points. They are treated as conflicted on
+# every SHRINCS finding (excluded from quorum and review slots).
+# Changed only by a maintainer-approved platform PR (CODEOWNERS /governance/**).
+# Each entry: id (GitHub numeric id), login, scope (baseline pin keys, e.g. bip, bip-impl, net-node, net-wallet),
+# affiliation (as the person states it publicly), granted_by, granted_at (YYYY-MM-DD), expires (YYYY-MM-DD).
+# Private reservations are NOT recorded here or anywhere in the repository (ADR 0025): they live only in the API
+# database until the person accepts.
+implementers: []

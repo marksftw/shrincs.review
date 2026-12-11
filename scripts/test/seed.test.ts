@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadRepo } from "../../checker/src/loader.ts";
-import { minisignKeyId, minisignVerify } from "../../checker/src/minisign.ts";
+import { minisignKeyId, minisignVerify, minisignVerifyKeyring, parseKeyring, protocolDate } from "../../checker/src/minisign.ts";
 import { TASK_KINDS } from "../../checker/src/model.ts";
 import { pinFile } from "../seed/generate-baseline.ts";
 import { allNodes } from "../seed/generate-graph.ts";
@@ -53,7 +53,12 @@ describe("graph seed", () => {
       for (const ref of n.data.pins ?? []) {
         const pin = pinById.get(ref.pin);
         expect(pin, ref.pin).toBeDefined();
-        if (ref.blob) expect(pin?.paths[ref.path]).toBe(ref.blob);
+        // Same rule as the validator (checker/src/pins.ts): a path the pin records as `unverified` is only
+        // flagged (pin.blob-unverified), not an error, so it must not fail this test either.
+        const paths = pin?.paths ?? {};
+        const dir = Object.keys(paths).find((k) => k.endsWith("/") && ref.path.startsWith(k));
+        const recorded = paths[ref.path] ?? (dir ? paths[dir] : undefined);
+        if (ref.blob && recorded !== "unverified") expect(recorded, `${n.data.id} ${ref.pin} ${ref.path}`).toBe(ref.blob);
         expect(ref.permalink).toContain(`/${pin?.commit}/`);
       }
     }
@@ -73,11 +78,13 @@ describe("Day-1 seed task pack", () => {
     ids.forEach((id, i) => expect(id).toBe(`TASK-${String(i + 1).padStart(6, "0")}`));
     for (const t of tasks) expect(t.path).toBe(`tasks/${t.data.id}.md`);
   });
-  it("targets exist, pins exist in baseline/R0, links are about the targets", () => {
+  // Session 10b (ADR 0026): unchanged seed tasks are re-pinned in place to R1; the rest stay on R0.
+  it("targets exist, pins exist in their baseline, links are about the targets", () => {
     for (const t of tasks) {
       expect(t.data.targets.length).toBeGreaterThan(0);
-      for (const target of t.data.targets) expect(nodeIds.has(target), `${t.data.id} target ${target}`).toBe(true);
-      expect(t.data.baseline).toBe("R0");
+      for (const target of t.data.targets) expect(nodeIds.has(target) || pinById.has(target), `${t.data.id} target ${target}`).toBe(true);
+      expect(["R0", "R1"]).toContain(t.data.baseline);
+      for (const ref of t.data.pins ?? []) expect(String(ref.pin).startsWith(`PIN-${t.data.baseline}-`), `${t.data.id} ${ref.pin}`).toBe(true);
       expect((t.data.pins ?? []).length).toBeGreaterThan(0);
       for (const ref of t.data.pins ?? []) expect(pinById.has(ref.pin), ref.pin).toBe(true);
       expect((t.data.links ?? []).map((l) => l.target).sort()).toEqual([...t.data.targets].sort());
@@ -85,7 +92,7 @@ describe("Day-1 seed task pack", () => {
     }
   });
   it("covers the launch-scope areas and newcomer curation", () => {
-    const all = tasks.flatMap((t) => t.data.targets);
+    const all = tasks.flatMap((t) => t.data.targets).map((x) => x.replace(/^PIN-R1-/, "PIN-R0-"));
     for (const id of ["SPC-checksigmux-0xc2", "SPC-docs-state-md", "CON-qrom", "CON-buff-security", "IMP-bip-impl", "IMP-impl-appliedpqc", "IMP-impl-yuvadm", "IMP-libshrincs", "PIN-R0-sa-lean-1", "PIN-R0-sa-lean-2"]) expect(all).toContain(id);
     expect(tasks.filter((t) => t.data.skill_track === "general" && t.data.kind === "graph-curation").length).toBeGreaterThanOrEqual(30);
   });
@@ -115,7 +122,7 @@ describe("protocol", () => {
   });
   it("the protocol states its own integrity checks and short mirror", () => {
     const head = readFileSync(join(root, "protocol/protocol.txt"), "utf8").split("PART 0.")[0]!;
-    for (const s of [`git tag protocol-v${VERSION}`, "https://shrincs.review/protocol.txt", "protocol/SHA256SUMS", "README.md", "C1DA24EE77117EA2", "protocol/shrincs-protocol.pub", "protocol/protocol.txt.minisig", `git tag -v protocol-v${VERSION}`]) {
+    for (const s of [`git tag protocol-v${VERSION}`, "https://shrincs.review/protocol.txt", "protocol/SHA256SUMS", "README.md", "EB9481D5488883E6", "protocol/shrincs-protocol.pub", "protocol/protocol.txt.minisig", `git tag -v protocol-v${VERSION}`]) {
       expect(head, s).toContain(s);
     }
   });
@@ -138,25 +145,28 @@ describe("protocol", () => {
     // Part structure stays stable (other changes merge into named parts).
     expect([...text.matchAll(/^PART (\d+)\./gm)].map((m) => Number(m[1]))).toEqual([...Array(14).keys()]);
   });
-  it("the committed key is the owner's (key ID, README, config)", () => {
+  it("the committed key is the current custodial key (key ID, README, config; ADR 0028)", () => {
     const pub = Buffer.from(pubLine, "base64");
     expect(pub.length).toBe(42);
     expect(pub.subarray(0, 2).toString("latin1")).toBe("Ed");
-    expect(minisignKeyId(pubLine)).toBe("C1DA24EE77117EA2");
+    expect(minisignKeyId(pubLine)).toBe("EB9481D5488883E6");
     // The same key is published in README.md and config/project.json (feeds /api/v1/status and the site).
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(pubLine);
     expect(JSON.parse(readFileSync(join(root, "config/project.json"), "utf8")).minisignPubkey).toBe(pubLine);
   });
-  it("protocol-v0.2.0's minisign signature verifies against its versioned file with the committed key", () => {
+  const retiredLine = readFileSync(join(root, "protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub"), "utf8").trim().split("\n")[1]!;
+  const keyring = parseKeyring(readFileSync(join(root, "protocol/signing-keys.json"), "utf8"));
+  it("protocol-v0.2.0's minisign signature verifies against its versioned file with the retired key", () => {
     const msg = readFileSync(join(versionsDir, "protocol-v0.2.0.txt"));
     const sig = readFileSync(join(versionsDir, "protocol-v0.2.0.txt.minisig"), "utf8");
-    const r = minisignVerify(msg, sig, pubLine);
+    const r = minisignVerify(msg, sig, retiredLine);
     expect(r).toMatchObject({ ok: true, keyId: "C1DA24EE77117EA2" });
+    expect(minisignVerify(msg, sig, pubLine)).toMatchObject({ ok: false, reason: "key-id-mismatch" }); // not the new key
     expect(r.trustedComment).toContain("file:protocol.txt");
-    expect(minisignVerify(Buffer.concat([msg, Buffer.from("x")]), sig, pubLine)).toMatchObject({ ok: false, reason: "signature-mismatch" });
-    expect(minisignVerify(readFileSync(join(root, "protocol/protocol.txt")), sig, pubLine).ok).toBe(false); // the current bytes differ
+    expect(minisignVerify(Buffer.concat([msg, Buffer.from("x")]), sig, retiredLine)).toMatchObject({ ok: false, reason: "signature-mismatch" });
+    expect(minisignVerify(readFileSync(join(root, "protocol/protocol.txt")), sig, retiredLine).ok).toBe(false); // the current bytes differ
     const lines = sig.split("\n");
-    expect(minisignVerify(msg, [lines[0], lines[1], `${lines[2]}x`, lines[3]].join("\n"), pubLine)).toMatchObject({ ok: false, reason: "trusted-comment-mismatch" });
+    expect(minisignVerify(msg, [lines[0], lines[1], `${lines[2]}x`, lines[3]].join("\n"), retiredLine)).toMatchObject({ ok: false, reason: "trusted-comment-mismatch" });
     expect(minisignVerify(msg, sig, null).ok).toBe(false);
     expect(minisignVerify(msg, sig, "RWfixtureFixtureFixtureFixtureFixtureFixtureFixture").ok).toBe(false);
   });
@@ -165,7 +175,11 @@ describe("protocol", () => {
     const curSig = join(root, "protocol/protocol.txt.minisig");
     if (existsSync(curSig)) pairs.push([join(root, "protocol/protocol.txt"), curSig]);
     expect(pairs.length).toBeGreaterThanOrEqual(1);
-    for (const [file, sig] of pairs) expect(minisignVerify(readFileSync(file), readFileSync(sig, "utf8"), pubLine).ok, sig).toBe(true);
+    // Each against the key valid for its version (ADR 0028).
+    for (const [file, sig] of pairs) {
+      const bytes = readFileSync(file);
+      expect(minisignVerifyKeyring(bytes, readFileSync(sig, "utf8"), keyring, protocolDate(bytes.toString("utf8"))).ok, sig).toBe(true);
+    }
     // The current version's signature, once the owner publishes it, is the same file in both places.
     const cur = join(versionsDir, `protocol-v${VERSION}.txt.minisig`);
     if (existsSync(cur) || existsSync(curSig)) expect(readFileSync(cur).equals(readFileSync(curSig))).toBe(true);

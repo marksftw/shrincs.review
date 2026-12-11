@@ -1,14 +1,15 @@
 // ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deriveFollowUps, followUpViews, minisignVerify, renderMarkdown, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { deriveFollowUps, effectiveKeyring, followUpViews, minisignVerifyKeyring, protocolDate, renderMarkdown, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
 import { allAudit, auditTail, suppressed, verifyChain, type AuditEntry } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { mode, pauses } from "./controls.ts";
 import { all, run, tx } from "./db.ts";
 import { leasePublic, type LeaseRow } from "./leases.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
-import { importRepo, taskPublic, type TaskRow } from "./tasks.ts";
+import { bumpCounter, importRepo, taskPublic, type TaskRow } from "./tasks.ts";
+import { restoreSecondLook, snapshotSection } from "./implementers.ts";
 import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
 /**
@@ -16,7 +17,10 @@ import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
  * these exact bytes with the configured key (so a signature left over from an earlier text is never served as this
  * version's). The current version also accepts its per-release copy `versions/protocol-v<v>.txt.minisig`.
  */
-export function protocolInfo(ctx: Ctx, version: string): { version: string; text: string; sha256: string; minisign_signature: string | null; url: string } | null {
+const keyring = (ctx: Ctx) => effectiveKeyring(ctx.config.minisignKeys ?? [], ctx.config.minisignPubkey);
+const verifies = (ctx: Ctx, bytes: Buffer, sig: string) => minisignVerifyKeyring(bytes, sig, keyring(ctx), protocolDate(bytes.toString("utf8")));
+
+export function protocolInfo(ctx: Ctx, version: string): { version: string; text: string; sha256: string; minisign_signature: string | null; minisign_key_id: string | null; url: string } | null {
   const current = version === "latest" || version === ctx.config.protocolVersion;
   if (!/^[0-9A-Za-z.-]+$/.test(version)) return null;
   const v = current ? ctx.config.protocolVersion : version;
@@ -27,8 +31,8 @@ export function protocolInfo(ctx: Ctx, version: string): { version: string; text
     const bytes = readFileSync(abs);
     const text = bytes.toString("utf8");
     const sigPaths = [`${abs}.minisig`, ...(current ? [join(ctx.repoRoot, "protocol", "versions", `protocol-v${v}.txt.minisig`)] : [])];
-    const sig = sigPaths.filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8")).find((s) => minisignVerify(bytes, s, ctx.config.minisignPubkey).ok) ?? null;
-    return { version: v, text, sha256: sha256(text), minisign_signature: sig, url: `https://github.com/${ctx.config.contentRepo}/blob/protocol-v${v}/protocol/protocol.txt` };
+    const checked = sigPaths.filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8")).map((s) => ({ s, r: verifies(ctx, bytes, s) })).find((x) => x.r.ok) ?? null;
+    return { version: v, text, sha256: sha256(text), minisign_signature: checked?.s ?? null, minisign_key_id: checked?.r.signedBy ?? null, url: `https://github.com/${ctx.config.contentRepo}/blob/protocol-v${v}/protocol/protocol.txt` };
   }
   return null;
 }
@@ -40,7 +44,7 @@ export function lastSignedProtocolVersion(ctx: Ctx): string | null {
   const signed = readdirSync(dir)
     .map((f) => /^protocol-v(\d+)\.(\d+)\.(\d+)\.txt\.minisig$/.exec(f))
     .filter((m): m is RegExpExecArray => !!m && existsSync(join(dir, m[0].slice(0, -".minisig".length))))
-    .filter((m) => minisignVerify(readFileSync(join(dir, m[0].slice(0, -".minisig".length))), readFileSync(join(dir, m[0]), "utf8"), ctx.config.minisignPubkey).ok)
+    .filter((m) => verifies(ctx, readFileSync(join(dir, m[0].slice(0, -".minisig".length))), readFileSync(join(dir, m[0]), "utf8")).ok)
     .map((m) => [Number(m[1]), Number(m[2]), Number(m[3])] as const)
     .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
   return signed[0] ? signed[0].join(".") : null;
@@ -58,7 +62,7 @@ export function statusObject(ctx: Ctx): ApiSnapshot["status"] {
     ],
     mode: m,
     pauses: pauses(ctx),
-    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "", minisign_signed: !!proto?.minisign_signature, last_signed_version: lastSignedProtocolVersion(ctx) },
+    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "", minisign_signed: !!proto?.minisign_signature, minisign_key_id: proto?.minisign_key_id ?? null, last_signed_version: lastSignedProtocolVersion(ctx) },
     limits: { tiers: ctx.policy.tiers.tiers, rates: ctx.policy.rates, leases: { ttl_hours: ctx.policy.leases.ttl_hours, max_extensions: ctx.policy.leases.max_extensions, grace_minutes: ctx.policy.leases.grace_minutes, hoarding: ctx.policy.leases.hoarding } },
     budget: { github_api: {}, llm_month_usd: 0, llm_cap_usd: 1000, job_hours_today: 0, job_hours_cap: 40 },
     repo: { size_mb: null, commits_per_day: null, open_prs: all<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM prs WHERE state = 'open'")[0]?.n ?? 0 },
@@ -105,6 +109,7 @@ export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
     intake: intakeItems(ctx),
     orchestrator_runs: all<{ data: string }>(ctx.db, "SELECT data FROM orchestrator_runs ORDER BY at").map((r) => JSON.parse(r.data) as ApiSnapshot["orchestrator_runs"][number]),
     follow_ups: followUpItems(ctx),
+    implementer: snapshotSection(ctx) as unknown as ApiSnapshot["implementer"],
   };
 }
 
@@ -170,6 +175,14 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
       const s = (k: string): string | null => (d[k] === undefined || d[k] === null ? null : String(d[k]));
       switch (e.op) {
         case "task.synthesize":
+          if (String(d.subject ?? "").endsWith("#second-look")) {
+            suppressed.add(db); // the entry itself is being replayed; do not log it again
+            try {
+              restoreSecondLook(ctx, e.object, d);
+            } finally {
+              suppressed.delete(db);
+            }
+          }
           if (d.available_at) run(db, "UPDATE tasks SET available_at = ? WHERE id = ?", s("available_at"), e.object);
           break;
         case "lease.issue":
@@ -221,7 +234,20 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
           if (d.login) run(db, "UPDATE people SET login = ? WHERE id = ?", s("login"), id);
           break;
         }
-        case "person.profile":
+        case "implementer.accept":
+          run(db, "INSERT OR REPLACE INTO implementer_accepted (person, scope, at) VALUES (?,?,?)", Number(e.object.slice(1)), JSON.stringify(d.scope ?? []), e.at);
+          break;
+        case "implementer.context":
+        case "implementer.addressed":
+        case "implementer.second-look":
+        case "implementer.focus":
+        case "implementer.answer":
+        case "implementer.verified-fixed":
+          run(db, "INSERT OR IGNORE INTO implementer_entries (id, kind, subject, author, version, supersedes, category, body, link, round_task, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            e.object, s("kind"), s("subject"), Number(d.author), Number(d.version ?? 1), s("supersedes"), s("category"), s("body") ?? "", s("link"), s("round_task"), e.at);
+          bumpCounter(ctx, "IMN", parseIdNumber(e.object) ?? 0);
+          break;
+                case "person.profile":
           // Older entries also carried employers/funders/author ties; those are ignored (ADR 0019).
           run(db, "UPDATE people SET capability = ? WHERE id = ?", JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
           break;

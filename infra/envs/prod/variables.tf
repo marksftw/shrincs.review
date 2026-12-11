@@ -115,6 +115,12 @@ variable "enable_orchestrator" {
   default = false
 }
 
+variable "require_ci_merge_group" {
+  description = "ADR 0027 (PROPOSED): make ci-merge-group a required check on Ruleset M (enable_github sessions). Default off."
+  type        = bool
+  default     = false
+}
+
 variable "enable_github" {
   description = "Apply modules/github (rulesets, labels) by hand with the offline admin App."
   type        = bool

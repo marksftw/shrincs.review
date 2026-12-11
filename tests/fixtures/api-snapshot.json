@@ -666,6 +666,30 @@
       "badge": false,
       "maintainer": false,
       "probation": false
+    },
+    {
+      "id": 7000001,
+      "login": "impl-fixture",
+      "tier": "T1",
+      "tier_inputs": {
+        "account_age_days": 400,
+        "contributions": 25,
+        "distinct_months": 6,
+        "accepted_outputs": 0
+      },
+      "badge": false,
+      "maintainer": false,
+      "probation": false,
+      "implementer": {
+        "scope": [
+          "bip",
+          "net-node"
+        ],
+        "source": "roster",
+        "since": "2026-12-01",
+        "expires": "2027-12-01",
+        "affiliation": "Fixture Implementation Lab"
+      }
     }
   ],
   "intake": [
@@ -739,5 +763,134 @@
       "prs": [],
       "spend_usd": 0.4
     }
-  ]
+  ],
+  "implementer": {
+    "roster": [
+      {
+        "id": 7000001,
+        "login": "impl-fixture",
+        "label": "Implementer",
+        "scope": [
+          "bip",
+          "net-node"
+        ],
+        "source": "roster",
+        "since": "2026-12-01",
+        "expires": "2027-12-01",
+        "affiliation": "Fixture Implementation Lab"
+      }
+    ],
+    "entries": [
+      {
+        "id": "IMN-000001",
+        "label": "Implementer",
+        "kind": "context",
+        "subject": "FND-000001",
+        "author": 7000001,
+        "author_login": "impl-fixture",
+        "version": 1,
+        "supersedes": null,
+        "superseded_by": "IMN-000003",
+        "category": "intended-behaviour",
+        "link": null,
+        "round_task": null,
+        "at": "2026-12-05T10:00:00Z",
+        "body": {
+          "_untrusted": true,
+          "boundary": "0123456789abcdef0123456789abcdef",
+          "object_id": "IMN-000001",
+          "author_id": 7000001,
+          "content": "<<<UNTRUSTED_0123456789abcdef0123456789abcdef>>>\nFirst version: the counter check is intended.\nSee the spec section on state.\n<<<END_UNTRUSTED_0123456789abcdef0123456789abcdef>>>"
+        }
+      },
+      {
+        "id": "IMN-000002",
+        "label": "Implementer",
+        "kind": "addressed",
+        "subject": "FND-000001",
+        "author": 7000001,
+        "author_login": "impl-fixture",
+        "version": 1,
+        "supersedes": null,
+        "superseded_by": null,
+        "category": null,
+        "link": "https://github.com/shrincsnet/bitcoin-dev/commit/0000000000000000000000000000000000000001",
+        "round_task": null,
+        "at": "2026-12-06T10:00:00Z",
+        "body": {
+          "_untrusted": true,
+          "boundary": "0123456789abcdef0123456789abcdef",
+          "object_id": "IMN-000002",
+          "author_id": 7000001,
+          "content": "<<<UNTRUSTED_0123456789abcdef0123456789abcdef>>>\nFixed in the node <b>branch</b>.\n<<<END_UNTRUSTED_0123456789abcdef0123456789abcdef>>>"
+        }
+      },
+      {
+        "id": "IMN-000003",
+        "label": "Implementer",
+        "kind": "context",
+        "subject": "FND-000001",
+        "author": 7000001,
+        "author_login": "impl-fixture",
+        "version": 2,
+        "supersedes": "IMN-000001",
+        "superseded_by": null,
+        "category": "intended-behaviour",
+        "link": null,
+        "round_task": null,
+        "at": "2026-12-07T10:00:00Z",
+        "body": {
+          "_untrusted": true,
+          "boundary": "0123456789abcdef0123456789abcdef",
+          "object_id": "IMN-000003",
+          "author_id": 7000001,
+          "content": "<<<UNTRUSTED_0123456789abcdef0123456789abcdef>>>\nSecond version: <script>alert(1)</script> intended, with a caveat.\n<<<END_UNTRUSTED_0123456789abcdef0123456789abcdef>>>"
+        }
+      },
+      {
+        "id": "IMN-000004",
+        "label": "Implementer",
+        "kind": "second-look",
+        "subject": "FND-000001",
+        "author": 7000001,
+        "author_login": "impl-fixture",
+        "version": 1,
+        "supersedes": null,
+        "superseded_by": null,
+        "category": null,
+        "link": null,
+        "round_task": "TASK-000901",
+        "at": "2026-12-08T10:00:00Z",
+        "body": {
+          "_untrusted": true,
+          "boundary": "0123456789abcdef0123456789abcdef",
+          "object_id": "IMN-000004",
+          "author_id": 7000001,
+          "content": "<<<UNTRUSTED_0123456789abcdef0123456789abcdef>>>\nPlease check the reproduction once more against R1.\n<<<END_UNTRUSTED_0123456789abcdef0123456789abcdef>>>"
+        }
+      },
+      {
+        "id": "IMN-000005",
+        "label": "Implementer",
+        "kind": "focus",
+        "subject": "bip",
+        "author": 7000001,
+        "author_login": "impl-fixture",
+        "version": 1,
+        "supersedes": null,
+        "superseded_by": null,
+        "category": null,
+        "link": null,
+        "round_task": null,
+        "at": "2026-12-08T11:00:00Z",
+        "body": {
+          "_untrusted": true,
+          "boundary": "0123456789abcdef0123456789abcdef",
+          "object_id": "IMN-000005",
+          "author_id": 7000001,
+          "content": "<<<UNTRUSTED_0123456789abcdef0123456789abcdef>>>\nCounter rollback after restore\n\nDoes the stateless fallback hold when a backup restores an old counter?\n<<<END_UNTRUSTED_0123456789abcdef0123456789abcdef>>>"
+        }
+      }
+    ]
+  }
 }

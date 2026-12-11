@@ -170,6 +170,12 @@ const REVIEW: Record<string, FieldSpec> = {
   reproduction_logs: opt(array(URL)),
   reviewer_confidence: req(prob),
   human_confirmed: opt(bool),
+  // ADR 0025: every implementer context entry on the subject, acknowledged (reviewers may disagree, not ignore).
+  implementer_context: opt(array(object({
+    id: req(pattern(/^IMN-\d{6}$/, "an IMN-NNNNNN implementer context ID")),
+    response: req(oneOf(["agree", "disagree", "partly"])),
+    note: req(str),
+  }, { closed: true }))),
   ...FOLLOW_UPS,
 };
 

@@ -1,3 +1,4 @@
+import type { MinisignKey } from "@shrincs/checker";
 import { loadGovernance, loadPolicy, type GovernanceRoster, type Policy, type RepoContent } from "@shrincs/checker";
 import type { Db } from "./db.ts";
 import type { GitHubClient } from "./github.ts";
@@ -17,6 +18,8 @@ export interface ApiConfig {
   /** Lifetime of an orchestrator per-run credential. */
   orchestratorRunMinutes: number;
   minisignPubkey: string | null;
+  /** Protocol signing keys from protocol/signing-keys.json (ADR 0028); minisignPubkey is added if missing. */
+  minisignKeys: MinisignKey[];
 }
 
 export interface ApiSecrets {
@@ -74,6 +77,7 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
     maintainerFreshMinutes: 15,
     orchestratorRunMinutes: 60,
     minisignPubkey: null,
+    minisignKeys: [],
     ...over,
   };
 }

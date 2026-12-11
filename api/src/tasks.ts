@@ -6,7 +6,7 @@ import {
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, run, tx } from "./db.ts";
-import { isBadge } from "./people.ts";
+import { isBadge, isConflicted, isImplementerId, personRow } from "./people.ts";
 import { MIN, addMs, formatId, iso, parseIdNumber, parseJson } from "./util.ts";
 
 export interface TaskRow {
@@ -73,7 +73,7 @@ export function nextId(ctx: Ctx, prefix: string): string {
   return formatId(prefix, n);
 }
 
-function bumpCounter(ctx: Ctx, prefix: string, used: number): void {
+export function bumpCounter(ctx: Ctx, prefix: string, used: number): void {
   const row = get<{ next: number }>(ctx.db, "SELECT next FROM counters WHERE prefix = ?", prefix);
   if (!row) run(ctx.db, "INSERT INTO counters (prefix, next) VALUES (?, ?)", prefix, used + 1);
   else if (row.next <= used) run(ctx.db, "UPDATE counters SET next = ? WHERE prefix = ?", used + 1, prefix);
@@ -102,7 +102,8 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
     now: ctx.now(),
     people: (id: number) => {
       const p = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", id);
-      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id) };
+      const row = personRow(ctx, id);
+      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id), conflicted: row ? isConflicted(ctx, row) : isImplementerId(ctx, id) };
     },
     activeReviewLeases: (fid: string) =>
       get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE t.subject = ? AND l.state = 'active'", fid)?.n ?? 0,
@@ -111,7 +112,9 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
 
 const TRACK_BY_NODE: Record<string, string> = { PRF: "formal-methods", TVS: "engineering", ADP: "engineering", EXP: "writing" };
 
-interface SynthSpec {
+export interface SynthSpec {
+  /** Rebuild only: restore this exact task ID (and availability) instead of drawing the next one. */
+  restore?: { id: string; available_at: string };
   kind: string;
   subject: string;
   round: number;
@@ -126,7 +129,7 @@ interface SynthSpec {
   baseline: string;
 }
 
-function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
+export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
   const existing = get<{ id: string }>(ctx.db, "SELECT id FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
   if (existing) return false;
   const now = ctx.now();
@@ -134,8 +137,9 @@ function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: st
   const [jlo, jhi] = ctx.policy.quorum.review_slot_jitter_minutes;
   const jitter = (jlo + ctx.random() * (jhi - jlo)) * MIN;
   const base = merged ? new Date(merged) : now;
-  const available = iso(addMs(base, jitter));
-  const id = nextId(ctx, "TASK");
+  const available = spec.restore?.available_at ?? iso(addMs(base, jitter));
+  const id = spec.restore?.id ?? nextId(ctx, "TASK");
+  if (spec.restore) bumpCounter(ctx, "TASK", parseIdNumber(id) ?? 0);
   const scope = `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.md.`;
   run(ctx.db,
     `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,

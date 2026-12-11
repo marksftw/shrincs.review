@@ -1,5 +1,6 @@
 // Repo-wide validation: schemas, IDs, pins, typed links, cycles, required links, content and quote lints.
 // Used by the CLI (REQ-565) and by the hygiene gate on a PR's merged tree.
+import { checkImplementerContext, type ImplementerContextIndex } from "./implementer-context.ts";
 import { validateFollowUps } from "./follow-ups.ts";
 import { activeException, validateGovernance } from "./governance.ts";
 import { validateThroughput } from "./throughput.ts";
@@ -39,7 +40,7 @@ export function recordsWithKinds(repo: RepoContent): [RecordKind, RecordFile<unk
 }
 
 /** All checks over loaded content. Pure apart from `checkBaselineCurrent`'s directory probe. */
-export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
+export function validateContent(repo: RepoContent, policy: Policy, opts: { implementerContext?: ImplementerContextIndex } = {}): Issue[] {
   const issues: Issue[] = [];
   const pins = repo.pins.map((p) => p.data);
   const quotes = policy.quotes as unknown as QuotesPolicy;
@@ -78,6 +79,7 @@ export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
   issues.push(...checkCycles(links, policy, index));
   issues.push(...checkRequiredLinks(index, links));
   issues.push(...validateFollowUps(repo, policy));
+  issues.push(...checkImplementerContext(repo, opts.implementerContext));
   return issues;
 }
 
@@ -107,10 +109,10 @@ export function checkSubagentsDescribed(repo: RepoContent): Issue[] {
 }
 
 /** Load policy and repo from disk and validate. Malformed files are reported, not thrown. */
-export function validateRepo(root: string): { repo: RepoContent; issues: Issue[] } {
+export function validateRepo(root: string, opts: { implementerContext?: ImplementerContextIndex } = {}): { repo: RepoContent; issues: Issue[] } {
   const issues: Issue[] = [];
   const policy = loadPolicy(root);
   const repo = loadRepo(root, issues);
-  issues.push(...validateContent(repo, policy));
+  issues.push(...validateContent(repo, policy, opts));
   return { repo, issues };
 }

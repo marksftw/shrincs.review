@@ -80,6 +80,15 @@ resource "github_repository_ruleset" "main" {
         context        = var.required_check
         integration_id = var.bot_app_id
       }
+      # ADR 0027 (PROPOSED): optionally make the merge-queue batch verification binding, so a batch that fails
+      # `bun run test` cannot land. Off by default (ADR 5092 behaviour). Trade-off: a red `main` stalls the queue.
+      dynamic "required_check" {
+        for_each = var.require_ci_merge_group ? [1] : []
+        content {
+          context        = var.ci_merge_group_check
+          integration_id = var.ci_merge_group_integration_id
+        }
+      }
     }
 
     merge_queue {

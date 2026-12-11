@@ -47,3 +47,12 @@ Option 1. `bun run sign-protocol <version> [--key <path>] [--dry-run]` (`scripts
 - The script trusts the owner's local `git`, `minisign` and `gh`; tests stub all three
   (`scripts/test/sign-protocol.test.ts`). Pushing the tag needs the `maintainers` bypass of tag ruleset
   `T1-protected-tags-protocol`.
+
+## Update (2026-12-11, owner decision, ADR 0028)
+The owner found offline signing too cumbersome. The keys are now custodial (AWS SSM SecureString parameters
+`/shrincs/protocol-signing/minisign-secret` and `/shrincs/protocol-signing/tag-ssh-secret`, us-east-1, KMS-encrypted,
+every read in CloudTrail). The one command stays `bun run sign-protocol <v> --key <path>`; the operator wraps it with
+`scripts/maintainer/sign-protocol-custodial.sh <v>` (fetch into a tmpfs, git set to the SSH key and
+`protocol/allowed_signers`, run, shred), and only after the owner explicitly says "sign <v>". The "owner's own machine"
+and "offline" parts of this decision are superseded; the CI refusal stays (in both scripts).
+

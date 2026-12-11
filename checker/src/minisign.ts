@@ -48,3 +48,77 @@ export function minisignVerify(message: Uint8Array | string, signatureFile: stri
   }
   return res(true, "verified", keyId, trusted);
 }
+
+// ---------------------------------------------------------------- keyring (ADR 0028, key rotation 2026-12-11)
+
+/** One protocol signing key from `protocol/signing-keys.json`. Dates are UTC `YYYY-MM-DD`, inclusive. */
+export interface MinisignKey {
+  keyId: string;
+  pubkey: string;
+  status: "current" | "retired";
+  validFrom: string | null;
+  validUntil: string | null;
+  file?: string;
+}
+
+export interface KeyringResult extends MinisignResult {
+  /** Key ID the signature names (upper-case hex), when the signature file parses. */
+  signedBy: string | null;
+  keyStatus: "current" | "retired" | null;
+}
+
+/** Parse `protocol/signing-keys.json`. Entries whose key does not parse, or whose key_id disagrees with it, are dropped. */
+export function parseKeyring(json: string): MinisignKey[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  const keys = (raw as { keys?: unknown })?.keys;
+  if (!Array.isArray(keys)) return [];
+  const date = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+  return keys.flatMap((k: any): MinisignKey[] => {
+    const keyId = typeof k?.pubkey === "string" ? minisignKeyId(k.pubkey) : null;
+    if (!keyId || keyId !== k.key_id || (k.status !== "current" && k.status !== "retired")) return [];
+    return [{ keyId, pubkey: k.pubkey.trim(), status: k.status, validFrom: date(k.valid_from), validUntil: date(k.valid_until), ...(typeof k.file === "string" ? { file: k.file } : {}) }];
+  });
+}
+
+/** Key ID named inside a .minisig file (upper-case hex), or null. */
+export function minisignSignatureKeyId(signatureFile: string): string | null {
+  const sig = Buffer.from(signatureFile.replace(/\r\n/g, "\n").split("\n")[1] ?? "", "base64");
+  return sig.length === 74 ? Buffer.from(sig.subarray(2, 10)).reverse().toString("hex").toUpperCase() : null;
+}
+
+/** The `Date: YYYY-MM-DD` header of a protocol text, or null. */
+export function protocolDate(text: string): string | null {
+  return /^Date:\s*(\d{4}-\d{2}-\d{2})\s*$/m.exec(text.split("\n").slice(0, 12).join("\n"))?.[1] ?? null;
+}
+
+/**
+ * Verify a protocol version's signature against the key valid for it: the keyring key the signature names, if the
+ * version's date lies inside that key's window. An unknown key, or a key outside its window, never verifies.
+ */
+export function minisignVerifyKeyring(message: Uint8Array | string, signatureFile: string, keys: readonly MinisignKey[], versionDate: string | null): KeyringResult {
+  const signedBy = minisignSignatureKeyId(signatureFile);
+  const out = (r: MinisignResult, status: KeyringResult["keyStatus"] = null): KeyringResult => ({ ...r, signedBy, keyStatus: status });
+  if (!signedBy) return out({ ok: false, keyId: null, trustedComment: null, reason: "bad-signature-file" });
+  const key = keys.find((k) => k.keyId === signedBy);
+  if (!key) return out({ ok: false, keyId: null, trustedComment: null, reason: "unknown-key" });
+  if (!versionDate || (key.validFrom && versionDate < key.validFrom) || (key.validUntil && versionDate > key.validUntil)) {
+    return out({ ok: false, keyId: key.keyId, trustedComment: null, reason: "key-not-valid-for-version" }, key.status);
+  }
+  return out(minisignVerify(message, signatureFile, key.pubkey), key.status);
+}
+
+/**
+ * The keyring in effect: the repo's keys, plus a configured current key (e.g. MINISIGN_PUBKEY) if the repo lacks it.
+ * A configured key not in the repo gets an open window and status "current".
+ */
+export function effectiveKeyring(repoKeys: readonly MinisignKey[], configured: string | null | undefined): MinisignKey[] {
+  const keys = [...repoKeys];
+  const id = configured ? minisignKeyId(configured) : null;
+  if (configured && id && !keys.some((k) => k.keyId === id)) keys.unshift({ keyId: id, pubkey: configured.trim(), status: "current", validFrom: null, validUntil: null });
+  return keys;
+}

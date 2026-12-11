@@ -168,6 +168,13 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
   if (isReviewKind(ctx, t.kind)) {
     const authors = parseJson<number[]>(t.subject_authors, []);
     if (authors.includes(p.id)) return { ok: false, reason: "independence:own-work" };
+    // A second look needs new reviewers (ADR 0025): nobody who already reviewed this finding, in any round.
+    if (t.subject?.endsWith("#second-look")) {
+      const fid = t.subject.slice(0, -"#second-look".length);
+      const before = get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM review_history WHERE reviewer = ? AND (subject = ? OR subject LIKE ?)", p.id, fid, `${fid}#%`)?.n ?? 0;
+      const inRepo = ctx.repo?.findings.find((b) => b.finding.data.id === fid)?.reviews.some((r) => r.data.authors?.[0] === p.id) ?? false;
+      if (before > 0 || inRepo) return { ok: false, reason: "independence:reviewed-before" };
+    }
     const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
     for (const a of authors) {
       const n = get<{ n: number }>(ctx.db, "SELECT COUNT(DISTINCT subject) AS n FROM review_history WHERE reviewer = ? AND author = ? AND at >= ?", p.id, a, since)?.n ?? 0;
@@ -442,6 +449,13 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
         subject.object = { id: sid, path: node.path, authors: node.data.authors, title: envelope(String(node.data.title ?? ""), sid, author, boundary), body: envelope(node.body, sid, author, boundary) };
       }
     }
+  }
+  if (t.subject) {
+    // ADR 0025: implementer context on the subject, enveloped and labelled; the review must acknowledge each entry.
+    const sid = t.subject.split("#")[0] as string;
+    subject.implementer_context = all<{ id: string; category: string; version: number; supersedes: string | null; author: number; body: string; link: string | null; at: string }>(ctx.db,
+      "SELECT * FROM implementer_entries WHERE subject = ? AND kind = 'context' ORDER BY at, id", sid)
+      .map((e) => ({ id: e.id, label: "Implementer", category: e.category, version: e.version, supersedes: e.supersedes, link: e.link, at: e.at, body: envelope(e.body, e.id, e.author, boundary) }));
   }
   const reserved = all<{ id: string }>(ctx.db, "SELECT id FROM lease_ids WHERE lease = ? ORDER BY id", l.id).map((r) => r.id);
   return {

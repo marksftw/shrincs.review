@@ -25,6 +25,25 @@ variable "required_check" {
   default     = "shrincs-gate"
 }
 
+variable "require_ci_merge_group" {
+  description = "ADR 0027 (PROPOSED): also require `ci-merge-group` on Ruleset M. Default false keeps ADR 5092 (informational)."
+  type        = bool
+  default     = false
+}
+
+variable "ci_merge_group_check" {
+  description = "Check name of the merge-queue batch job in .github/workflows/ci.yml (job name = check name)."
+  type        = string
+  default     = "ci-merge-group"
+}
+
+variable "ci_merge_group_integration_id" {
+  description = "Integration ID of GitHub Actions for the ci-merge-group required check (15368, UNVERIFIED; null = any source)."
+  type        = number
+  default     = 15368
+  nullable    = true
+}
+
 variable "merge_queue" {
   description = "Merge queue (01 REQ-751: up to 50 PRs or every 15 minutes, squash only)."
   type = object({

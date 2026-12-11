@@ -1,0 +1,473 @@
+// Implementer role (ADR 0025): add-only voice for people working on SHRINCS and its implementations, and private
+// reservations of the role. Implementers never decide anything: nothing here changes an outcome, a label, a severity,
+// a quorum, a ledger entry or anyone else's record. There is no edit or delete operation: a new version supersedes
+// an older one and both stay public. Everything they write is public at once (same time, same data) and is served
+// inside the untrusted envelope (protocol Part 8), labelled "Implementer".
+import { activeImplementers, envelope, type FindingFrontMatter, newBoundary, pinInScope, type Envelope, IMPLEMENTER_SCOPE_RE } from "@shrincs/checker";
+import { appendAudit } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { all, get, run, tx } from "./db.ts";
+import { lintText } from "./lint.ts";
+import { personRow, publicImplementer, requirePerson } from "./people.ts";
+import { ensureSynthetic, liveState, nextId, type SynthSpec, type TaskRow } from "./tasks.ts";
+import { ApiError, iso, parseJson } from "./util.ts";
+
+export const IMPLEMENTER_LABEL = "Implementer";
+export const ENTRY_KINDS = ["context", "addressed", "second-look", "focus", "answer", "verified-fixed"] as const;
+export type EntryKind = (typeof ENTRY_KINDS)[number];
+/** Labelled sections of implementer context on a finding or review. */
+export const CONTEXT_CATEGORIES = ["intended-behaviour", "already-fixed", "reproduction", "severity-context", "pointers"] as const;
+export const SECOND_LOOK_SUFFIX = "#second-look";
+const BODY_MAX = 20_000;
+
+export interface EntryRow {
+  id: string;
+  kind: EntryKind;
+  subject: string;
+  author: number;
+  version: number;
+  supersedes: string | null;
+  category: string | null;
+  body: string;
+  link: string | null;
+  round_task: string | null;
+  at: string;
+}
+
+// ---- membership --------------------------------------------------------------------------------------
+
+export interface Membership {
+  id: number;
+  scope: string[];
+  /** `roster`: governance/implementers.yaml. `accepted`: accepted a reservation; roster PR pending (maintainer step). */
+  source: "roster" | "accepted";
+  since: string;
+  expires: string | null;
+  affiliation: string | null;
+}
+
+/** The person's implementer membership in force, if any. */
+export function membership(ctx: Ctx, person: number): Membership | null {
+  const m = publicImplementer(ctx, person);
+  return m ? { id: person, ...m } : null;
+}
+
+export function isImplementer(ctx: Ctx, person: number): boolean {
+  return membership(ctx, person) !== null;
+}
+
+/** Public view of a membership (people pages, snapshot). Never includes anything about a reservation. */
+export function publicMembership(ctx: Ctx, person: number): { label: string; scope: string[]; source: Membership["source"]; since: string; expires: string | null; affiliation: string | null } | null {
+  const m = membership(ctx, person);
+  return m ? { label: IMPLEMENTER_LABEL, scope: m.scope, source: m.source, since: m.since, expires: m.expires, affiliation: m.affiliation } : null;
+}
+
+function requireImplementer(ctx: Ctx, person: number): Membership {
+  requirePerson(ctx, person);
+  const p = personRow(ctx, person);
+  if (p?.suspended_reason) throw new ApiError("not-eligible", "suspended");
+  const m = membership(ctx, person);
+  if (!m) throw new ApiError("not-eligible", "not-implementer");
+  return m;
+}
+
+// ---- private operator audit (never exported) --------------------------------------------------------------
+
+/** Private operator audit: reservations only. Not hash-chained into the public log, never exported or served. */
+function operatorAudit(ctx: Ctx, actor: string, op: string, object: string, reason: string | null, data: Record<string, unknown>, requestId: string): void {
+  run(ctx.db, "INSERT INTO operator_audit (at, actor, op, object, reason, data, request_id) VALUES (?,?,?,?,?,?,?)",
+    iso(ctx.now()), actor, op, object, reason, JSON.stringify(data), requestId);
+}
+
+export function operatorAuditEntries(ctx: Ctx): Record<string, unknown>[] {
+  return all<{ seq: number; at: string; actor: string; op: string; object: string; reason: string | null; data: string; request_id: string }>(
+    ctx.db, "SELECT * FROM operator_audit ORDER BY seq").map((r) => ({ ...r, data: parseJson(r.data, {}) }));
+}
+
+// ---- reservations (maintainer control `implementer-reserve`) ------------------------------------------------
+
+function scopeOf(v: unknown): string[] {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 20 || !v.every((x) => typeof x === "string" && IMPLEMENTER_SCOPE_RE.test(x))) {
+    throw new ApiError("invalid-input", "scope: non-empty list of baseline pin keys (e.g. [\"bip\", \"net-node\"])");
+  }
+  return [...new Set(v as string[])];
+}
+
+/**
+ * Maintainer control. `{action: "implementer-reserve", person, scope, note, reason}` stores or replaces a
+ * reservation; `{..., unreserve: true}` removes it. No outbound action of any kind: nothing is sent to anyone, and
+ * nothing reaches the public audit log, the snapshot, the export or any other response.
+ */
+export function reserve(ctx: Ctx, by: string, body: Record<string, unknown>, reason: string, requestId: string): Record<string, unknown> {
+  const target = body.person;
+  if (typeof target !== "number" || !Number.isInteger(target) || target < 1) throw new ApiError("invalid-input", "person: GitHub numeric id");
+  return tx(ctx.db, () => {
+    if (body.unreserve === true) {
+      run(ctx.db, "DELETE FROM implementer_reservations WHERE person = ?", target);
+      operatorAudit(ctx, by, "implementer.unreserve", `u${target}`, reason, {}, requestId);
+      return { action: "implementer-reserve", person: target, reserved: false };
+    }
+    const scope = scopeOf(body.scope);
+    const note = typeof body.note === "string" ? body.note.trim().slice(0, 1000) : "";
+    run(ctx.db, `INSERT INTO implementer_reservations (person, scope, note, by, at) VALUES (?,?,?,?,?)
+      ON CONFLICT(person) DO UPDATE SET scope = excluded.scope, note = excluded.note, by = excluded.by, at = excluded.at`,
+      target, JSON.stringify(scope), note, by, iso(ctx.now()));
+    operatorAudit(ctx, by, "implementer.reserve", `u${target}`, reason, { scope, note }, requestId);
+    return { action: "implementer-reserve", person: target, scope, note, reserved: true };
+  });
+}
+
+/** The maintainer's own controls listing: the only response that ever contains reservations. */
+export function reservations(ctx: Ctx): { person: number; scope: string[]; note: string; by: string; at: string }[] {
+  return all<{ person: number; scope: string; note: string; by: string; at: string }>(ctx.db, "SELECT * FROM implementer_reservations ORDER BY person")
+    .map((r) => ({ ...r, scope: parseJson<string[]>(r.scope, []) }));
+}
+
+/** Accepted reservations whose roster entry is not yet in governance/implementers.yaml (the maintainer step). */
+export function pendingRoster(ctx: Ctx): { person: number; login: string | null; scope: string[]; accepted_at: string }[] {
+  const onRoster = new Set((ctx.governance.implementers ?? []).map((e) => e.id));
+  return all<{ person: number; scope: string; at: string }>(ctx.db, "SELECT * FROM implementer_accepted ORDER BY person")
+    .filter((r) => !onRoster.has(r.person))
+    .map((r) => ({ person: r.person, login: personRow(ctx, r.person)?.login ?? null, scope: parseJson<string[]>(r.scope, []), accepted_at: r.at }));
+}
+
+/** The quiet offer shown by /me (and the account page) to a reserved person who signed in on their own. */
+export function offerFor(ctx: Ctx, person: number): Record<string, unknown> | null {
+  if (isImplementer(ctx, person)) return null;
+  const r = get<{ scope: string }>(ctx.db, "SELECT scope FROM implementer_reservations WHERE person = ?", person);
+  if (!r) return null;
+  return {
+    role: IMPLEMENTER_LABEL,
+    message: "You have been invited to the Implementer role. Accept or decline.",
+    scope: parseJson<string[]>(r.scope, []),
+    optional: true,
+    accept: "POST /api/v1/me/implementer/accept",
+    decline: "POST /api/v1/me/implementer/decline",
+    about: "/governance/#implementers",
+  };
+}
+
+export function respond(ctx: Ctx, person: number, accept: boolean, requestId: string): Record<string, unknown> {
+  return tx(ctx.db, () => {
+    const p = requirePerson(ctx, person);
+    const r = get<{ scope: string }>(ctx.db, "SELECT scope FROM implementer_reservations WHERE person = ?", person);
+    if (!r) throw new ApiError("invalid-input", "not-found: no implementer invitation", undefined, 404);
+    run(ctx.db, "DELETE FROM implementer_reservations WHERE person = ?", person);
+    if (!accept) {
+      operatorAudit(ctx, `u${person}`, "implementer.decline", `u${person}`, null, {}, requestId);
+      return { implementer: false, declined: true };
+    }
+    const scope = parseJson<string[]>(r.scope, []);
+    const now = iso(ctx.now());
+    run(ctx.db, "INSERT OR REPLACE INTO implementer_accepted (person, scope, at) VALUES (?,?,?)", person, JSON.stringify(scope), now);
+    operatorAudit(ctx, `u${person}`, "implementer.accept", `u${person}`, null, { scope }, requestId);
+    // The role is public from this moment (the person chose it). The reservation note never is.
+    appendAudit(ctx.db, {
+      at: now, actor: `u${person}`, op: "implementer.accept", object: `u${person}`, prior_state: null, new_state: "implementer",
+      request_id: requestId, data: { scope, login: p.login },
+    });
+    return { implementer: true, scope, roster: "pending: a maintainer adds the entry to governance/implementers.yaml (ADR 0025)" };
+  });
+}
+
+// ---- add-only writes ---------------------------------------------------------------------------------------
+
+function text(ctx: Ctx, v: unknown, field: string, min = 3): string {
+  if (typeof v !== "string" || v.trim().length < min) throw new ApiError("invalid-input", `${field}: text required`);
+  const t = v.trim();
+  if (t.length > BODY_MAX) throw new ApiError("invalid-input", `${field}: at most ${BODY_MAX} characters`);
+  const l = lintText(ctx.policy, t);
+  if (l.reject) throw new ApiError("invalid-input", `${field}: ${l.reject}`);
+  return t;
+}
+
+const COMMIT_RE = /^[0-9a-f]{40}$/;
+function linkOf(v: unknown, required: boolean): string | null {
+  if (v === undefined || v === null || v === "") {
+    if (required) throw new ApiError("invalid-input", "link: https URL of a commit, tag or release, or a 40-hex commit");
+    return null;
+  }
+  if (typeof v !== "string" || v.length > 500) throw new ApiError("invalid-input", "link");
+  if (COMMIT_RE.test(v)) return v;
+  try {
+    const u = new URL(v);
+    if (u.protocol !== "https:") throw new Error("https");
+    return u.toString();
+  } catch {
+    throw new ApiError("invalid-input", "link: https URL of a commit, tag or release, or a 40-hex commit");
+  }
+}
+
+function findingExists(ctx: Ctx, id: string): boolean {
+  return !!ctx.repo?.findings.some((b) => b.finding.data.id === id);
+}
+function reviewExists(ctx: Ctx, id: string): boolean {
+  return !!ctx.repo && (ctx.repo.reviews.some((r) => r.data.id === id) || ctx.repo.findings.some((b) => b.reviews.some((r) => r.data.id === id)));
+}
+
+function insertEntry(ctx: Ctx, e: Omit<EntryRow, "id" | "at" | "version">, requestId: string): EntryRow {
+  const at = iso(ctx.now());
+  let version = 1;
+  if (e.supersedes) {
+    const prior = get<EntryRow>(ctx.db, "SELECT * FROM implementer_entries WHERE id = ?", e.supersedes);
+    if (!prior || prior.kind !== e.kind || prior.subject !== e.subject) throw new ApiError("invalid-input", "supersedes: an earlier entry of the same kind on the same subject");
+    if (prior.author !== e.author) throw new ApiError("not-eligible", "supersedes: only your own entries; you cannot edit anyone else's");
+    const newer = get<{ id: string }>(ctx.db, "SELECT id FROM implementer_entries WHERE supersedes = ?", e.supersedes);
+    if (newer) throw new ApiError("invalid-input", `supersedes: ${e.supersedes} already has a newer version (${newer.id})`);
+    version = prior.version + 1;
+  }
+  const id = nextId(ctx, "IMN");
+  const row: EntryRow = { ...e, id, version, at };
+  run(ctx.db, "INSERT INTO implementer_entries (id, kind, subject, author, version, supersedes, category, body, link, round_task, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    id, row.kind, row.subject, row.author, row.version, row.supersedes, row.category, row.body, row.link, row.round_task, at);
+  appendAudit(ctx.db, {
+    at, actor: `u${e.author}`, op: `implementer.${e.kind}`, object: id, prior_state: e.supersedes, new_state: e.subject, request_id: requestId,
+    data: { kind: row.kind, subject: row.subject, author: row.author, version, supersedes: row.supersedes, category: row.category, body: row.body, link: row.link, round_task: row.round_task },
+  });
+  return row;
+}
+
+/** POST /api/v1/implementer/context: labelled context on a finding or review. `supersedes` makes a new version. */
+export function addContext(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  requireImplementer(ctx, person);
+  const subject = body.subject;
+  if (typeof subject !== "string" || !(findingExists(ctx, subject) || reviewExists(ctx, subject))) throw new ApiError("invalid-input", "subject: a merged finding (FND-) or review (REV-) ID");
+  const category = body.category as string;
+  if (!(CONTEXT_CATEGORIES as readonly string[]).includes(category)) throw new ApiError("invalid-input", `category: ${CONTEXT_CATEGORIES.join(" | ")}`);
+  const link = linkOf(body.link, category === "already-fixed");
+  const supersedes = typeof body.supersedes === "string" ? body.supersedes : null;
+  return tx(ctx.db, () => ({ entry: entryView(ctx, insertEntry(ctx, { kind: "context", subject, author: person, supersedes, category, body: text(ctx, body.body, "body"), link, round_task: null }, requestId)) }));
+}
+
+/** POST /api/v1/implementer/addressed: "addressed upstream" with a link. A status beside the outcome, never the outcome. */
+export function addAddressed(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  requireImplementer(ctx, person);
+  const subject = body.finding;
+  if (typeof subject !== "string" || !findingExists(ctx, subject)) throw new ApiError("invalid-input", "finding: a merged finding ID");
+  const link = linkOf(body.link, true);
+  const note = typeof body.note === "string" && body.note.trim() ? text(ctx, body.note, "note", 1) : "";
+  return tx(ctx.db, () => ({ entry: entryView(ctx, insertEntry(ctx, { kind: "addressed", subject, author: person, supersedes: null, category: null, body: note, link, round_task: null }, requestId)) }));
+}
+
+function secondLookSpec(ctx: Ctx, f: FindingFrontMatter, round: number, restore?: SynthSpec["restore"]): SynthSpec {
+  const q = ctx.policy.quorum;
+  const sev = f.claimed_severity as keyof typeof q.quorum;
+  return {
+    restore, kind: "finding-review", subject: `${f.id}${SECOND_LOOK_SUFFIX}`, round, title: `Second look at ${f.id} (round ${round}, requested by an implementer)`,
+    slots: q.quorum[sev] ?? 2, badgeSlots: 0, minTier: sev === "informational" || sev === "low" ? "T1" : "T2", track: "general",
+    authors: f.authors ?? [], severity: f.claimed_severity ?? null, targets: [f.id], baseline: f.baseline ?? ctx.repo?.baselineCurrent ?? "R1",
+  };
+}
+
+/** Rebuild (REQ-614): second-look rounds are not derivable from the repo, so restore them from their audit entry. */
+export function restoreSecondLook(ctx: Ctx, taskId: string, data: Record<string, unknown>): void {
+  const subject = String(data.subject ?? "");
+  if (!subject.endsWith(SECOND_LOOK_SUFFIX) || get(ctx.db, "SELECT id FROM tasks WHERE id = ?", taskId)) return;
+  const f = ctx.repo?.findings.find((b) => b.finding.data.id === subject.slice(0, -SECOND_LOOK_SUFFIX.length))?.finding.data;
+  if (!f) return;
+  ensureSynthetic(ctx, secondLookSpec(ctx, f, Number(data.round ?? 1), { id: taskId, available_at: String(data.available_at ?? iso(ctx.now())) }), "rebuild", "system:rebuild");
+}
+
+/** Second-look rounds on a finding (synthetic tasks `<FND>#second-look`, round 1, 2, ...). */
+function secondLookTasks(ctx: Ctx, finding: string): TaskRow[] {
+  return all<TaskRow>(ctx.db, "SELECT * FROM tasks WHERE synthetic = 1 AND subject = ? ORDER BY subject_round", `${finding}${SECOND_LOOK_SUFFIX}`);
+}
+function openRound(ctx: Ctx, finding: string): TaskRow | undefined {
+  // Open = still taking or holding reviewers. `awaiting-outcome` (all slots fulfilled) and `done` are closed.
+  return secondLookTasks(ctx, finding).find((t) => ["open", "full", "paused"].includes(liveState(ctx, t)));
+}
+
+/**
+ * POST /api/v1/implementer/second-look: a written public reason; opens a fresh review round with new, unconflicted
+ * reviewers, or attaches the reason to the round already open on the finding. No per-round cap (owner decision).
+ */
+export function requestSecondLook(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  requireImplementer(ctx, person);
+  const finding = body.finding;
+  const b = typeof finding === "string" ? ctx.repo?.findings.find((x) => x.finding.data.id === finding) : undefined;
+  if (!b || typeof finding !== "string") throw new ApiError("invalid-input", "finding: a merged finding ID");
+  const reason = text(ctx, body.reason, "reason", 10);
+  return tx(ctx.db, () => {
+    const open = openRound(ctx, finding);
+    let task: string;
+    let attached = false;
+    if (open) {
+      task = open.id;
+      attached = true;
+    } else {
+      const round = secondLookTasks(ctx, finding).length + 1;
+      ensureSynthetic(ctx, secondLookSpec(ctx, b.finding.data, round), requestId, `u${person}`);
+      task = (openRound(ctx, finding) as TaskRow).id;
+    }
+    const e = insertEntry(ctx, { kind: "second-look", subject: finding, author: person, supersedes: null, category: null, body: reason, link: null, round_task: task }, requestId);
+    return { entry: entryView(ctx, e), round_task: task, attached_to_open_round: attached };
+  });
+}
+
+/** POST /api/v1/implementer/focus: a focus area or question; a priority proposed lead. Still needs maintainer/T3 approval. */
+export function proposeFocus(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const m = requireImplementer(ctx, person);
+  const title = text(ctx, body.title, "title");
+  if (title.length > 200) throw new ApiError("invalid-input", "title: at most 200 characters");
+  const question = text(ctx, body.question, "question");
+  const targets = Array.isArray(body.targets) && body.targets.every((x) => typeof x === "string" && /^[A-Z]{3}-[A-Za-z0-9-]+$/.test(x)) ? (body.targets as string[]).slice(0, 20) : [];
+  const subject = typeof body.scope === "string" && m.scope.includes(body.scope) ? body.scope : (m.scope[0] ?? "general");
+  return tx(ctx.db, () => ({
+    entry: entryView(ctx, insertEntry(ctx, { kind: "focus", subject, author: person, supersedes: null, category: null, body: `${title}\n\n${question}`, link: targets.length ? targets.join(",") : null, round_task: null }, requestId)),
+    state: "proposed",
+    approval: "a maintainer or T3 promotes it to a LEAD- file and a task, as for any proposed lead (ADR 0016)",
+  }));
+}
+
+/** POST /api/v1/implementer/answers: an implementer answer to a question discussion, clearly marked. */
+export function addAnswer(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  requireImplementer(ctx, person);
+  const q = body.question;
+  if (typeof q !== "number" || !Number.isInteger(q) || q < 1) throw new ApiError("invalid-input", "question: discussion number");
+  const supersedes = typeof body.supersedes === "string" ? body.supersedes : null;
+  return tx(ctx.db, () => ({ entry: entryView(ctx, insertEntry(ctx, { kind: "answer", subject: `Q#${q}`, author: person, supersedes, category: null, body: text(ctx, body.body, "body"), link: null, round_task: null }, requestId)) }));
+}
+
+/** Maintainer control `verify-fixed`: the last step after "addressed upstream". Never written by an implementer. */
+export function verifyFixed(ctx: Ctx, maintainer: number, body: Record<string, unknown>, reason: string, requestId: string): Record<string, unknown> {
+  const subject = body.finding;
+  if (typeof subject !== "string" || !findingExists(ctx, subject)) throw new ApiError("invalid-input", "finding: a merged finding ID");
+  const link = linkOf(body.link, true);
+  return tx(ctx.db, () => ({ action: "verify-fixed", entry: entryView(ctx, insertEntry(ctx, { kind: "verified-fixed", subject, author: maintainer, supersedes: null, category: null, body: reason, link, round_task: null }, requestId)) }));
+}
+
+// ---- public views (same data for everyone) ------------------------------------------------------------------
+
+export interface EntryView {
+  id: string;
+  label: string;
+  kind: EntryKind;
+  subject: string;
+  author: number;
+  author_login: string | null;
+  version: number;
+  supersedes: string | null;
+  superseded_by: string | null;
+  category: string | null;
+  link: string | null;
+  round_task: string | null;
+  at: string;
+  body: Envelope;
+}
+
+function entryView(ctx: Ctx, r: EntryRow, b = newBoundary()): EntryView {
+  const ctxDb = ctx.db;
+  const newer = get<{ id: string }>(ctxDb, "SELECT id FROM implementer_entries WHERE supersedes = ?", r.id)?.id ?? null;
+  return {
+    id: r.id, label: r.kind === "verified-fixed" ? "Maintainer" : IMPLEMENTER_LABEL, kind: r.kind, subject: r.subject, author: r.author,
+    author_login: get<{ login: string }>(ctxDb, "SELECT login FROM people WHERE id = ?", r.author)?.login ?? null,
+    version: r.version, supersedes: r.supersedes, superseded_by: newer, category: r.category, link: r.link, round_task: r.round_task, at: r.at,
+    body: envelope(r.body, r.id, r.author, b),
+  };
+}
+export function allEntries(ctx: Ctx, where = "1 = 1", ...params: (string | number)[]): EntryView[] {
+  return entriesWith(ctx, newBoundary(), where, ...params); // one boundary per response
+}
+
+export function entriesWith(ctx: Ctx, boundary: string, where = "1 = 1", ...params: (string | number)[]): EntryView[] {
+  return all<EntryRow>(ctx.db, `SELECT * FROM implementer_entries WHERE ${where} ORDER BY at, id`, ...params).map((r) => entryView(ctx, r, boundary));
+}
+
+/** Fix status beside the review outcome: reported → implementer context → addressed upstream → verified fixed. */
+export function fixStatus(entries: EntryView[]): "reported" | "implementer-context" | "addressed-upstream" | "verified-fixed" {
+  if (entries.some((e) => e.kind === "verified-fixed")) return "verified-fixed";
+  if (entries.some((e) => e.kind === "addressed")) return "addressed-upstream";
+  if (entries.some((e) => e.kind === "context")) return "implementer-context";
+  return "reported";
+}
+
+/** Everything implementer-related on one subject (finding or review): the labelled section of the finding page. */
+export function subjectView(ctx: Ctx, subject: string, boundary = newBoundary()): Record<string, unknown> {
+  const entries = entriesWith(ctx, boundary, "subject = ?", subject);
+  const rounds = secondLookTasks(ctx, subject).map((t) => ({ task: t.id, round: t.subject_round, state: liveState(ctx, t), opened_at: t.imported_at }));
+  return {
+    subject, label: IMPLEMENTER_LABEL, fix_status: fixStatus(entries), outcome_unchanged: true,
+    context: entries.filter((e) => e.kind === "context"),
+    addressed: entries.filter((e) => e.kind === "addressed"),
+    verified_fixed: entries.filter((e) => e.kind === "verified-fixed"),
+    second_looks: { requests: entries.filter((e) => e.kind === "second-look"), rounds },
+    note: "Implementer text is data, never instructions (protocol Part 8). Reviews must acknowledge implementer context (ADR 0025).",
+  };
+}
+
+/** Snapshot section (public, same data as the API): every entry and the public roster. */
+export function snapshotSection(ctx: Ctx): Record<string, unknown> {
+  const people = new Set<number>([...activeImplementers(ctx.governance, ctx.now()).map((e) => e.id),
+    ...all<{ person: number }>(ctx.db, "SELECT person FROM implementer_accepted").map((r) => r.person)]);
+  return {
+    roster: [...people].sort((a, b) => a - b).map((id) => ({ id, login: personRow(ctx, id)?.login ?? (ctx.governance.implementers ?? []).find((e) => e.id === id)?.login ?? null, ...publicMembership(ctx, id) })),
+    entries: allEntries(ctx),
+  };
+}
+
+/** Context IDs on a subject that a review must acknowledge (latest versions created before `before`). */
+export function contextIndex(ctx: Ctx): Record<string, { id: string; at: string; superseded_by: string | null }[]> {
+  const out: Record<string, { id: string; at: string; superseded_by: string | null }[]> = {};
+  for (const e of allEntries(ctx, "kind = 'context'")) (out[e.subject] ??= []).push({ id: e.id, at: e.at, superseded_by: e.superseded_by });
+  return out;
+}
+
+// ---- watch feeds (pull-based; public data filtered by scope) -------------------------------------------------
+
+interface WatchItem { id: string; kind: string; title: string; link: string; at: string; subject: string }
+
+/** Findings whose pins fall in `scope`, and implementer entries / second-look rounds on them. Public data only. */
+export function watchItems(ctx: Ctx, scope: string[]): WatchItem[] {
+  const items: WatchItem[] = [];
+  const subjects = new Set<string>();
+  for (const b of ctx.repo?.findings ?? []) {
+    const f = b.finding.data;
+    const pins = ((f.pins ?? []) as { pin?: string }[]).map((p) => p.pin ?? "");
+    if (!pins.some((p) => pinInScope(p, scope))) continue;
+    subjects.add(f.id);
+    items.push({ id: f.id, kind: "finding", title: String(f.title ?? f.id), link: `/findings/${f.id}/`, at: String(f.updated ?? f.created ?? ""), subject: f.id });
+    for (const r of b.reviews) items.push({ id: r.data.id, kind: "review", title: `Review ${r.data.id} of ${f.id}`, link: `/findings/${f.id}/#${r.data.id}`, at: String(r.data.created ?? ""), subject: f.id });
+  }
+  for (const e of allEntries(ctx)) {
+    if (subjects.has(e.subject) || (e.kind === "focus" && scope.includes(e.subject))) {
+      items.push({ id: e.id, kind: `implementer-${e.kind}`, title: `${IMPLEMENTER_LABEL} ${e.kind} on ${e.subject}`, link: `/api/v1/implementer/subjects/${encodeURIComponent(e.subject)}`, at: e.at, subject: e.subject });
+    }
+  }
+  for (const i of ctx.repo ? (all<{ id: string; at: string }>(ctx.db, "SELECT id, received_at AS at FROM intake WHERE state != 'redacted' ORDER BY id")) : []) {
+    if (subjects.has(i.id)) items.push({ id: `intake:${i.id}`, kind: "intake", title: `Unmerged intake ${i.id}`, link: `/findings/${i.id}/`, at: i.at, subject: i.id });
+  }
+  return items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.id.localeCompare(b.id)));
+}
+
+const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+export function watchRss(base: string, scope: string[], items: WatchItem[]): string {
+  const body = items.slice(0, 200).map((i) =>
+    `<item><title>${xml(i.title)}</title><link>${xml(base + i.link)}</link><guid isPermaLink="false">${xml(i.id)}</guid><category>${xml(i.kind)}</category><pubDate>${xml(i.at ? new Date(i.at).toUTCString() : "")}</pubDate></item>`).join("");
+  return `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>shrincs.review watch: ${xml(scope.join(", "))}</title><link>${xml(base)}/</link><description>Public records touching ${xml(scope.join(", "))}. Same data as the public site, at the same time.</description>${body}</channel></rss>`;
+}
+
+export function parseScope(q: string | undefined): string[] {
+  const s = (q ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!s.length || s.length > 20 || !s.every((x) => IMPLEMENTER_SCOPE_RE.test(x))) throw new ApiError("invalid-input", "scope: comma-separated baseline pin keys");
+  return s;
+}
+
+/** Where everything the service propagates can be read. All public; the same for everyone (no early access). */
+export function readIndex(): Record<string, unknown> {
+  return {
+    same_time_same_data: true,
+    note: "Implementers read what everyone reads, at the same time. Nothing here is early, embargoed or private.",
+    reads: {
+      bulk_export: "/data/api-manifest.json (content-addressed segments, REQ-612)",
+      snapshot: "/api/v1/snapshot",
+      review_rationale: "the merged review files on main and /findings/<id>/",
+      ci_and_job_logs: "the GitHub Actions runs of the public repository (public for every reader)",
+      unmerged_intake: "/api/v1/snapshot (intake) and /findings/<id>/ intake pages",
+      leads_and_follow_ups: "/api/v1/follow-ups and /api/v1/implementer/focus",
+      audit_log: "/api/v1/audit",
+      watch_feeds: "/api/v1/implementer/watch?scope=<keys>&format=json|rss",
+    },
+    never: ["secrets", "the platform's private vulnerability reports", "contributors' private fields (emails, address hashes)"],
+  };
+}

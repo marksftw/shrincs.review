@@ -15,11 +15,15 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
    `infra/evidence/` in a PR: SSM works; the host role is denied `ec2:*`, `sqs:*` and `kms:*`; Litestream and the
    snapshot restore test; the proxy denies `example.com` from the API host. (The orchestrator-subnet test belongs to
    step 21, when the orchestrator is enabled.)
-3. [ ] **OWNER** The protocol document is signed and tagged, on the owner's own machine (not the admin box, not CI):
-   `bun run sign-protocol <version> --key <minisign-secret-key>` for the current version in `protocol/protocol.txt`
-   (try `--dry-run` first). It checks the hashes at `origin/main`, makes and verifies the SSH-signed tag and the
-   minisign signature, pushes the tag and opens the `.minisig` PR; merge that PR. Prerequisites and details:
-   `protocol/README.md` "Signing". The minisign public key is already in `README.md` and `config/project.json`.
+3. [ ] **OWNER → OPERATOR** The protocol document is signed and tagged with the custodial keys (ADR 0028). Only
+   when the owner explicitly says "sign <version>", the operator runs on their own machine (not CI):
+   `scripts/maintainer/sign-protocol-custodial.sh <version> --dry-run`, then without `--dry-run`. It fetches
+   `/shrincs/protocol-signing/minisign-secret` and `/shrincs/protocol-signing/tag-ssh-secret` (SSM, us-east-1) into a
+   tmpfs, runs `bun run sign-protocol <version> --key <tmpfs path>` with git set to SSH-sign the tag and verify it
+   against `protocol/allowed_signers`, then shreds the files. Merge the `.minisig` PR it opens. Set
+   `MINISIGN_PUBKEY=RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` on the API host (or leave it unset;
+   `config/project.json` has the same value). The script refuses a version whose text names another key; 0.3.0 names
+   the custodial key `EB9481D5488883E6` since its amendment (ADR 0028), so it passes.
 4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
    (`infra/docs/runbooks/key-rotation.md`), and the downloaded key files are deleted.
 5. [ ] **OWNER** `main` exists and is the default branch (`docs/runbooks/creating-main.md` sections A and B are done). Rulesets go on only after that: Ruleset M targets the default branch, so applied while the default is still `build/2026-12-10` it would lock the build branch. Org settings and rulesets M, B1, B2 and T1 (two tag rulesets: `T1-protected-tags-protocol`, `T1-protected-tags-site-current`) are applied (`infra/modules/github/README.md`). Merge queue

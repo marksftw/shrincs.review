@@ -1,4 +1,4 @@
-version: rates-3
+version: rates-4
 public_reads_per_minute: 120
 public_burst: 30
 contributor_mutations_per_minute: 30
@@ -22,3 +22,7 @@ internal_body_limit_bytes: 524288
 # rules follow-up.*) and per PR by shrincs-gate (follow-up.cap-pr). per_person_window counts follow-ups whose carrying
 # record's first author is the person, over any rolling window_days (record `created` dates).
 follow_ups: { per_pr: 5, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3 }
+# Read-only MCP server at POST /api/v1/mcp (ADR 0029). Each call also takes a token from the public-read bucket above.
+mcp_calls_per_minute_per_address: 60
+mcp_burst: 20
+mcp_body_limit_bytes: 131072

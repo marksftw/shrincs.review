@@ -5,10 +5,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, minisignVerify,
+  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, effectiveKeyring, minisignVerifyKeyring, parseKeyring, protocolDate,
   type ApiSnapshot, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
-  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotIntake, type SnapshotTaskLive, type TaskFrontMatter,
+  type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotTaskLive, type TaskFrontMatter,
   type TaskState, type Tier,
 } from "@shrincs/checker";
 import { API_SNAPSHOT, CONTENT_ROOT, REPO_ROOT, config } from "./config.ts";
@@ -46,13 +46,15 @@ export interface PersonInfo {
   /** Active eligibility exception (governance/exceptions.yaml or the task API snapshot), if any. */
   exception: { tier: Tier; issue: number; expires: string } | null;
   tier_inputs: Record<string, number | string | boolean>;
+  /** The public Implementer role (ADR 0025), from the snapshot; null when none. */
+  implementer: NonNullable<SnapshotPerson["implementer"]> | null;
 }
 
 const peopleById = new Map<number, PersonInfo>();
 function person(id: number): PersonInfo {
   let p = peopleById.get(id);
   if (!p) {
-    p = { id, login: null, tier: null, badge: false, maintainer: false, probation: false, tier_source: null, exception: null, tier_inputs: {} };
+    p = { id, login: null, tier: null, badge: false, maintainer: false, probation: false, tier_source: null, exception: null, tier_inputs: {}, implementer: null };
     peopleById.set(id, p);
   }
   return p;
@@ -72,6 +74,7 @@ for (const sp of snapshot.people) {
   p.tier_source = sp.tier_source ?? null;
   p.exception = sp.exception ?? null;
   p.tier_inputs = sp.tier_inputs ?? {};
+  p.implementer = sp.implementer ?? null;
 }
 for (const f of repo.people) {
   const id = Number(String(f.data.id ?? f.path.split("/").pop()?.replace(/\.md$/, "")).replace(/^u/, ""));
@@ -270,6 +273,60 @@ export const followUps: DerivedLead[] = (() => {
 export const openFollowUps: DerivedLead[] = followUps.filter((f) => f.state === "proposed");
 for (const f of followUps) touchAuthors(f.credited);
 
+// ---------------------------------------------------------------- implementer entries (ADR 0025)
+
+/** Every implementer entry in the snapshot (absent in older snapshots). Bodies are untrusted envelopes: use envelopeText. */
+export const implementerEntries: SnapshotImplementerEntry[] = snapshot.implementer?.entries ?? [];
+for (const e of implementerEntries) noteLogin(e.author, e.author_login);
+for (const r of snapshot.implementer?.roster ?? []) {
+  noteLogin(r.id, r.login);
+  const p = person(r.id);
+  if (!p.implementer) p.implementer = { scope: r.scope, source: r.source, since: r.since, expires: r.expires, affiliation: r.affiliation };
+}
+
+/**
+ * The text inside an untrusted envelope (protocol Part 8), without its markers. Returns null when the envelope is not
+ * well formed (then nothing of it is shown). The caller renders the result as escaped plain text only.
+ */
+export function envelopeText(env: SnapshotImplementerEntry["body"] | null | undefined): string | null {
+  if (!env || env._untrusted !== true || typeof env.content !== "string" || !/^[0-9a-f]{8,64}$/.test(env.boundary)) return null;
+  const open = `<<<UNTRUSTED_${env.boundary}>>>\n`;
+  const close = `\n<<<END_UNTRUSTED_${env.boundary}>>>`;
+  if (!env.content.startsWith(open) || !env.content.endsWith(close) || env.content.length < open.length + close.length) return null;
+  const inner = env.content.slice(open.length, env.content.length - close.length);
+  // Never echo a marker, even a foreign one planted inside the text.
+  return inner.replace(/<<<(END_)?UNTRUSTED_[^>]*>>>/g, "[marker removed]");
+}
+
+export const FIX_STEPS = [
+  { key: "reported", label: "Reported" },
+  { key: "implementer-context", label: "Implementer context" },
+  { key: "addressed-upstream", label: "Addressed upstream" },
+  { key: "verified-fixed", label: "Verified fixed" },
+] as const;
+export type FixStatus = (typeof FIX_STEPS)[number]["key"];
+
+/** Fix status beside (never instead of) the review outcome. Same rule as fixStatus in api/src/implementers.ts. */
+export function fixStatus(entries: SnapshotImplementerEntry[]): FixStatus {
+  if (entries.some((e) => e.kind === "verified-fixed")) return "verified-fixed";
+  if (entries.some((e) => e.kind === "addressed")) return "addressed-upstream";
+  if (entries.some((e) => e.kind === "context")) return "implementer-context";
+  return "reported";
+}
+
+export function implementerEntriesFor(subject: string): SnapshotImplementerEntry[] {
+  return implementerEntries.filter((e) => e.subject === subject);
+}
+
+/** Implementer focus areas and questions: priority proposed leads (ADR 0025 item 8). Body is "title\n\nquestion". */
+export const implementerFocus = implementerEntries
+  .filter((e) => e.kind === "focus")
+  .map((e) => {
+    const text = envelopeText(e.body) ?? "";
+    const cut = text.indexOf("\n\n");
+    return { entry: e, title: cut >= 0 ? text.slice(0, cut) : text, question: cut >= 0 ? text.slice(cut + 2) : "", state: "proposed" as const };
+  });
+
 /** Canonical page for an ID, or null when it has none on this site. */
 export function hrefFor(id: string): string | null {
   if (id.startsWith("LEAD-auto-")) return followUps.some((f) => f.id === id) ? `/leads/${id}/` : null;
@@ -402,7 +459,13 @@ export interface ProtocolInfo {
   /** minisign state derived at build time from the files this build serves (never assumed): `signed` means a
    *  signature over the current bytes verifies with `pubkey`; `lastSignedVersion` is the highest released version
    *  whose `versions/protocol-v<v>.txt.minisig` verifies against its own file. */
-  minisign: { pubkey: string | null; keyId: string | null; signed: boolean; signaturePath: string | null; lastSignedVersion: string | null };
+  minisign: {
+    pubkey: string | null; keyId: string | null; signed: boolean; signaturePath: string | null; lastSignedVersion: string | null;
+    /** Key that signed this version (ADR 0028: the keyring key valid for the version's date), and its status. */
+    signedBy: string | null; signedByStatus: "current" | "retired" | null;
+    /** Retired keys, for the key table on /join. */
+    retired: { keyId: string; pubkey: string; validFrom: string | null; validUntil: string | null; file?: string }[];
+  };
 }
 
 function sha256(s: string | Buffer): string {
@@ -449,15 +512,20 @@ const semverDesc = (a: string, b: string) => {
 function minisignState(root: string, version: string, buf: Buffer, present: boolean): ProtocolInfo["minisign"] {
   const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey ?? null;
   const read = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
+  const ringText = read("protocol/signing-keys.json");
+  const keys = effectiveKeyring(ringText ? parseKeyring(ringText) : [], pubkey);
+  const check = (bytes: Buffer, sig: string) => minisignVerifyKeyring(bytes, sig, keys, protocolDate(bytes.toString("utf8")));
+  let signedBy: string | null = null, signedByStatus: "current" | "retired" | null = null;
   const signaturePath = !present ? null : ["protocol/protocol.txt.minisig", `protocol/versions/protocol-v${version}.txt.minisig`]
-    .find((rel) => { const sig = read(rel); return sig !== null && minisignVerify(buf, sig, pubkey).ok; }) ?? null;
+    .find((rel) => { const sig = read(rel); if (sig === null) return false; const r = check(buf, sig); if (r.ok) { signedBy = r.signedBy; signedByStatus = r.keyStatus; } return r.ok; }) ?? null;
   const dir = join(root, "protocol", "versions");
   const lastSignedVersion = (existsSync(dir) ? readdirSync(dir) : [])
     .map((f) => /^protocol-v(\d+\.\d+\.\d+)\.txt\.minisig$/.exec(f)?.[1])
     .filter((v): v is string => !!v && existsSync(join(dir, `protocol-v${v}.txt`)))
-    .filter((v) => minisignVerify(readFileSync(join(dir, `protocol-v${v}.txt`)), readFileSync(join(dir, `protocol-v${v}.txt.minisig`), "utf8"), pubkey).ok)
+    .filter((v) => check(readFileSync(join(dir, `protocol-v${v}.txt`)), readFileSync(join(dir, `protocol-v${v}.txt.minisig`), "utf8")).ok)
     .sort(semverDesc)[0] ?? null;
-  return { pubkey, keyId: pubkey ? minisignKeyId(pubkey) : null, signed: signaturePath !== null, signaturePath, lastSignedVersion };
+  const retired = keys.filter((k) => k.status === "retired").map(({ keyId, pubkey: pk, validFrom, validUntil, file }) => ({ keyId, pubkey: pk, validFrom, validUntil, ...(file ? { file } : {}) }));
+  return { pubkey, keyId: pubkey ? minisignKeyId(pubkey) : null, signed: signaturePath !== null, signaturePath, lastSignedVersion, signedBy, signedByStatus, retired };
 }
 
 export const protocol: ProtocolInfo = (() => {

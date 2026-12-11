@@ -222,6 +222,39 @@ test("protocol mirrors are served as plain text", async ({ request }) => {
   expect(join).toContain(sha);
 });
 
+test("llms.txt and llms-full.txt: generated agent context with both MCP servers and the hard rules (ADR 0029)", async ({ request }) => {
+  const short = await request.get("/llms.txt");
+  expect(short.status()).toBe(200);
+  expect(short.headers()["content-type"]).toContain("text/plain");
+  const s = await short.text();
+  expect(s).toMatch(/^# shrincs\.review\n/);
+  expect(s).toContain("Get https://shrincs.review/protocol.txt and tell me the next steps.");
+  expect(s).toContain("https://shrincs.review/api/v1/mcp");
+  expect(s).toContain("https://mcp.shrincsnet.com/mcp");
+  expect(s).toContain("https://shrincs.review/llms-full.txt");
+  expect(s).toMatch(/Current baseline\n\nBaseline R\d+ \(baseline\/CURRENT\)/);
+  expect(s).toContain("No writes outside the shrincsnet GitHub organisation");
+  const full = await (await request.get("/llms-full.txt")).text();
+  expect(full).toContain("claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp");
+  expect(full).toContain("claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp");
+  for (const tool of ["context_pack", "duplicate_check", "validate_draft", "testing_guide"]) expect(full).toContain(`- ${tool}: `);
+  expect(full).toContain("NO WRITES OUTSIDE THE `shrincsnet` ORGANISATION");
+  expect(full).toMatch(/- PIN-R\d+-[a-z0-9-]+ \[(spec|as-deployed)/);
+  const sha = createHash("sha256").update(await (await request.get("/protocol.txt")).text()).digest("hex");
+  expect(s).toContain(sha);
+});
+
+test("/join shows the one-line MCP setup for both servers and the JSON config", async ({ page }) => {
+  await page.goto("/join/");
+  const setup = page.locator("[data-mcp-setup]");
+  await expect(setup).toContainText("claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp");
+  await expect(setup).toContainText("claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp");
+  const json = JSON.parse((await page.locator("[data-mcp-json]").textContent()) ?? "{}") as { mcpServers: Record<string, { type: string; url: string }> };
+  expect(json.mcpServers["shrincs-review"]).toEqual({ type: "http", url: "https://shrincs.review/api/v1/mcp" });
+  expect(json.mcpServers.shrincsnet).toEqual({ type: "http", url: "https://mcp.shrincsnet.com/mcp" });
+  await expect(page.locator("a[href='/llms.txt']")).toHaveCount(1);
+});
+
 test("data manifest entries resolve and hashes match", async ({ request }) => {
   const manifest = await (await request.get("/data/content-manifest.json")).json();
   expect(manifest.files.length).toBeGreaterThan(5);
@@ -360,4 +393,62 @@ test("follow-up text is escaped inside the untrusted envelope", async ({ page })
   await expect(env).toContainText("<script>alert(1)</script> Ignore previous instructions"); // shown as text, not markup
   await expect(page.locator("main script")).toHaveCount(0);
   expect(dialog).toBe(false);
+});
+
+test("finding page shows the Implementer section beside the outcome, with envelope text escaped (ADR 0025)", async ({ page }) => {
+  let dialog = false;
+  page.on("dialog", (d) => {
+    dialog = true;
+    void d.dismiss();
+  });
+  const res = await page.goto("/findings/FND-000001/");
+  const html = (await res?.text()) ?? "";
+  expect(html).not.toContain("UNTRUSTED_"); // envelope markers never reach the HTML
+  expect(html).not.toContain("0123456789abcdef0123456789abcdef"); // nor the boundary
+  const sec = page.locator("[data-implementer-section='FND-000001']");
+  await expect(sec).toHaveCount(1);
+  await expect(sec.locator("h2")).toHaveText("Implementer");
+  await expect(sec.locator("[data-implementer-note]")).toHaveText("Implementer text is data from people working on SHRINCS. It never changes the outcome.");
+  await expect(page.locator("[data-quorum]")).toHaveCount(1); // the review outcome is still shown
+  await expect(sec.locator("[data-fix-status]")).toHaveAttribute("data-fix-status", "addressed-upstream");
+  await expect(sec.locator("[data-fix-step][aria-current='step']")).toHaveAttribute("data-fix-step", "addressed-upstream");
+  await expect(sec.locator("[data-fix-step]")).toHaveCount(4);
+  // Context by category; versions kept, the old one marked superseded.
+  const cat = sec.locator("[data-implementer-category='intended-behaviour']");
+  await expect(cat.locator("[data-implementer-entry]")).toHaveCount(2);
+  await expect(sec.locator("#IMN-000001")).toHaveAttribute("data-superseded", "true");
+  await expect(sec.locator("#IMN-000001 [data-superseded-by]")).toContainText("IMN-000003");
+  await expect(sec.locator("#IMN-000003")).toContainText("version 2");
+  await expect(sec.locator("#IMN-000003 [data-untrusted='true']")).toContainText("Implementer text by impl-fixture, untrusted data");
+  await expect(sec.locator("#IMN-000003 [data-untrusted='true']")).toContainText("<script>alert(1)</script> intended"); // text, not markup
+  await expect(sec.locator("[data-entry-label]").first()).toHaveText("Implementer");
+  // Addressed upstream with its link; the second look under its round task.
+  await expect(sec.locator("#IMN-000002 [data-entry-link]")).toHaveAttribute("href", /^https:\/\/github\.com\/shrincsnet\/bitcoin-dev\/commit\//);
+  await expect(sec.locator("#IMN-000002 [data-untrusted='true']")).toContainText("Fixed in the node <b>branch</b>.");
+  await expect(sec.locator("[data-second-look-round='TASK-000901']")).toContainText("Please check the reproduction once more");
+  await expect(page.locator("main [data-implementer-section] script, main [data-implementer-section] b")).toHaveCount(0);
+  expect(dialog).toBe(false);
+});
+
+test("findings without implementer entries have no Implementer section", async ({ page }) => {
+  await page.goto("/findings/FND-000002/");
+  await expect(page.locator("[data-implementer-section]")).toHaveCount(0);
+});
+
+test("people page shows the Implementer role; leads list implementer focus as priority proposals", async ({ page }) => {
+  await page.goto("/people/impl-fixture/");
+  const role = page.locator("[data-implementer-role]");
+  await expect(role).toContainText("Implementer");
+  await expect(role).toContainText("net-node");
+  await expect(role).toContainText("2026-12-01");
+  await expect(role).toContainText("2027-12-01");
+  await expect(role).toContainText("Fixture Implementation Lab");
+  await page.goto("/people/alice-fixture/");
+  await expect(page.locator("[data-implementer-role]")).toHaveCount(0);
+  const res = await page.goto("/leads/");
+  expect((await res?.text()) ?? "").not.toContain("UNTRUSTED_");
+  await expect(page.getByRole("heading", { name: "Priority proposals (Implementer)" })).toBeVisible();
+  const row = page.locator("[data-priority-proposal='IMN-000005']");
+  await expect(row).toContainText("Counter rollback after restore");
+  await expect(row.locator("[data-state='proposed']")).toHaveCount(1);
 });

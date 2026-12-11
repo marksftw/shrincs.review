@@ -1,6 +1,7 @@
 // Production entry point: `bun api/src/server.ts`. Configuration via environment (see api/README.md).
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseKeyring } from "@shrincs/checker";
 import { createApp } from "./app.ts";
 import { defaultConfig } from "./context.ts";
 import { openDb } from "./db.ts";
@@ -25,6 +26,7 @@ const config = defaultConfig({
   ...(project.exceptionTemplate ? { exceptionTemplate: project.exceptionTemplate } : {}),
   jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 5),
   minisignPubkey: process.env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
+  minisignKeys: existsSync(join(repoRoot, "protocol", "signing-keys.json")) ? parseKeyring(readFileSync(join(repoRoot, "protocol", "signing-keys.json"), "utf8")) : [],
 });
 
 const db = openDb(process.env.DB_PATH ?? process.env.DATABASE_PATH ??join(repoRoot, "api", "data", "api.sqlite"));

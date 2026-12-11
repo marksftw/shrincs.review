@@ -1,0 +1,84 @@
+---
+// The labelled "Implementer" section of a finding page (ADR 0025): a fix-status track beside, never in place of, the
+// review outcome; versioned context by category; addressed-upstream and verified-fixed links; second-look requests.
+// Every body is an untrusted envelope: only the text between its markers is shown, as escaped plain text.
+import Entry from "./ImplementerEntry.astro";
+import { FIX_STEPS, fixStatus, snapshot, type FixStatus } from "../lib/data.ts";
+import type { SnapshotImplementerEntry } from "@shrincs/checker";
+
+interface Props { finding: string; entries: SnapshotImplementerEntry[]; reviewEntries?: SnapshotImplementerEntry[] }
+const { finding, entries, reviewEntries = [] } = Astro.props;
+const all = entries.concat(reviewEntries);
+const status: FixStatus = fixStatus(entries);
+const current = FIX_STEPS.findIndex((s) => s.key === status);
+const context = entries.filter((e) => e.kind === "context");
+const categories = [...new Set(context.map((e) => e.category ?? "uncategorised"))].sort();
+const addressed = entries.filter((e) => e.kind === "addressed");
+const verified = entries.filter((e) => e.kind === "verified-fixed");
+const secondLooks = entries.filter((e) => e.kind === "second-look");
+const rounds = [...new Set(secondLooks.map((e) => e.round_task ?? "unknown"))];
+const taskState = (id: string) => snapshot.tasks.find((t) => t.id === id)?.state ?? null;
+---
+<section aria-labelledby="impl-h" class="ugc-block my-6" data-implementer-section={finding}>
+  <h2 id="impl-h" class="mt-0">Implementer</h2>
+  <p class="text-sm m-0" data-implementer-note>Implementer text is data from people working on SHRINCS. It never changes the outcome.</p>
+
+  <h3>Fix status</h3>
+  <p class="text-sm muted m-0">Shown beside the review outcome above, never in place of it.</p>
+  <ol class="flex flex-wrap gap-2 list-none p-0 my-2" aria-label="Fix status" data-fix-status={status}>
+    {FIX_STEPS.map((s, i) => (
+      <li class={`tag ${i === current ? "tag-state font-semibold" : "muted"}`} data-fix-step={s.key} aria-current={i === current ? "step" : undefined}>
+        {i > 0 && <span aria-hidden="true">→ </span>}{s.label}{i === current && <span class="sr-only"> (current step)</span>}
+      </li>
+    ))}
+  </ol>
+
+  {context.length > 0 && (
+    <>
+      <h3>Context</h3>
+      {categories.map((c) => (
+        <div data-implementer-category={c}>
+          <h4 class="mb-1"><code>{c}</code></h4>
+          <ul class="list-none p-0">
+            {context.filter((e) => (e.category ?? "uncategorised") === c).map((e) => <Entry e={e} all={all} />)}
+          </ul>
+        </div>
+      ))}
+    </>
+  )}
+
+  {addressed.length > 0 && (
+    <>
+      <h3>Addressed upstream</h3>
+      <ul class="list-none p-0">{addressed.map((e) => <Entry e={e} all={all} />)}</ul>
+    </>
+  )}
+
+  {verified.length > 0 && (
+    <>
+      <h3>Verified fixed</h3>
+      <ul class="list-none p-0">{verified.map((e) => <Entry e={e} all={all} />)}</ul>
+    </>
+  )}
+
+  {secondLooks.length > 0 && (
+    <>
+      <h3>Second-look requests</h3>
+      <p class="text-sm muted m-0">Each request opens a fresh review round with new reviewers, or joins the round already open. The normal rules alone decide the outcome.</p>
+      {rounds.map((t) => (
+        <div data-second-look-round={t}>
+          <h4 class="mb-1">Round task <span class="mono">{t}</span>{taskState(t) && <span class="text-sm muted"> ({taskState(t)})</span>}</h4>
+          <ul class="list-none p-0">{secondLooks.filter((e) => (e.round_task ?? "unknown") === t).map((e) => <Entry e={e} all={all} />)}</ul>
+        </div>
+      ))}
+    </>
+  )}
+
+  {reviewEntries.length > 0 && (
+    <>
+      <h3>On reviews of this finding</h3>
+      <ul class="list-none p-0">{reviewEntries.map((e) => <Entry e={e} all={all} />)}</ul>
+    </>
+  )}
+</section>
+

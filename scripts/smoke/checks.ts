@@ -5,7 +5,10 @@
 export const EXPECTED_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 /** 01 §6.3 error categories. */
 export const ERROR_CATEGORIES = ["unauthenticated", "not-eligible", "no-work", "slot-taken", "task-not-open", "limit-reached", "attention-required", "paused", "invalid-input", "idempotency-conflict", "rate-limited", "unavailable"];
-export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/protocol.txt", "/swarm/protocol.txt"];
+export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/protocol.txt", "/swarm/protocol.txt", "/llms.txt"];
+/** MCP endpoint (ADR 0029) and the headers a Streamable HTTP client sends. */
+export const MCP_PATH = "/api/v1/mcp";
+const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18", "user-agent": "shrincs-smoke/1" };
 
 export interface CheckResult {
   name: string;
@@ -141,6 +144,39 @@ export async function apiChecks(o: SmokeOptions, get = getter(o)): Promise<Check
   return out;
 }
 
+/** ADR 0029: the read-only MCP server answers initialize and one tools/call, and refuses GET (stateless, no SSE). */
+export async function mcpChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
+  const out: CheckResult[] = [];
+  const rpc = (id: number, method: string, params: unknown) => get(MCP_PATH, { method: "POST", headers: MCP_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+  const parse = (body: string): Record<string, unknown> | null => {
+    try {
+      const v = JSON.parse(body) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const init = await rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "shrincs-smoke", version: "1" } });
+  if ("error" in init) out.push(fail("MCP initialize", init.error));
+  else {
+    const r = parse(init.body)?.result as { serverInfo?: { name?: string }; protocolVersion?: string } | undefined;
+    out.push(init.res.status === 200 && r?.serverInfo?.name === "shrincs-review" && typeof r.protocolVersion === "string"
+      ? pass("MCP initialize", `200 ${r.serverInfo.name} protocol ${r.protocolVersion}`)
+      : fail("MCP initialize", `status ${init.res.status}: ${init.body.slice(0, 200)}`));
+  }
+  const call = await rpc(2, "tools/call", { name: "status", arguments: {} });
+  if ("error" in call) out.push(fail("MCP tools/call status", call.error));
+  else {
+    const content = (parse(call.body)?.result as { content?: { text?: string }[] } | undefined)?.content;
+    const status = content?.[0]?.text ? parse(content[0].text) : null;
+    const version = (status?.protocol as { version?: string } | undefined)?.version;
+    out.push(call.res.status === 200 && typeof version === "string" ? pass("MCP tools/call status", `protocol ${version}`) : fail("MCP tools/call status", `status ${call.res.status}: ${call.body.slice(0, 200)}`));
+  }
+  const g = await get(MCP_PATH);
+  out.push("error" in g ? fail("GET /api/v1/mcp", g.error) : g.res.status === 405 ? pass("GET /api/v1/mcp", "405 (POST only)") : fail("GET /api/v1/mcp", `status ${g.res.status}`));
+  return out;
+}
+
 export async function artifactChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
   if (!o.artifacts || !o.logPath) return [];
   const r = await get(o.logPath, { origin: o.artifacts });
@@ -157,7 +193,7 @@ export async function artifactChecks(o: SmokeOptions, get = getter(o)): Promise<
 
 export async function smoke(o: SmokeOptions): Promise<CheckResult[]> {
   const get = getter(o);
-  return [...(await staticChecks(o, get)), ...(await apiChecks(o, get)), ...(await artifactChecks(o, get))];
+  return [...(await staticChecks(o, get)), ...(await apiChecks(o, get)), ...(await mcpChecks(o, get)), ...(await artifactChecks(o, get))];
 }
 
 // ---- phase exit (03 §5) -------------------------------------------------------------------------------
@@ -230,6 +266,7 @@ export async function phaseChecks(phase: 1 | 2, o: SmokeOptions & { allowHttp?: 
     return out;
   }
   out.push(...(await apiChecks(o, get)));
+  out.push(...(await mcpChecks(o, get)));
   const st = await get("/api/v1/status");
   if ("error" in st) out.push(fail("GET /api/v1/status", st.error));
   else {

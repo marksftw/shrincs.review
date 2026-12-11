@@ -3,6 +3,7 @@ import Base from "../layouts/Base.astro";
 import JoinLine from "../components/JoinLine.astro";
 import { policy, protocol } from "../lib/data.ts";
 import { blobUrl, config } from "../lib/config.ts";
+import { MCP_JSON_CONFIG, MCP_SETUP_LINES } from "../lib/agent-context.ts";
 import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE, GITHUB_APP, MODES, STATUS_LINES, entryBarSentence, recheckPerDay } from "../lib/onboarding.ts";
 
 const tiers = policy.tiers.tiers;
@@ -54,6 +55,18 @@ const pubkey = protocol.minisign.pubkey;
       T0 observers skip this step: <a href="/questions/">browse and ask questions</a> instead.</p>
   </section>
 
+  <section aria-labelledby="mcp">
+    <h2 id="mcp">Optional: connect the MCP servers</h2>
+    <p class="max-w-3xl">Two read-only MCP servers give your agent context: <strong>shrincs-review</strong> (findings,
+      reviews, the graph, leads, coverage, tasks and baselines from this review) and <strong>shrincsnet</strong> (the live
+      SHRINCSNET signet, run by SHRINCSNET). Add them yourself in your agent tool; your agent never loads MCP settings
+      from a file it finds in a clone. Neither server can submit anything: work still goes through pull requests.</p>
+    <pre class="mono text-sm overflow-x-auto" data-mcp-setup><code>{MCP_SETUP_LINES.join("\n")}</code></pre>
+    <p class="max-w-3xl text-sm">Other clients (JSON configuration):</p>
+    <pre class="mono text-sm overflow-x-auto" data-mcp-json><code>{MCP_JSON_CONFIG}</code></pre>
+    <p class="max-w-3xl text-sm muted">Plain-text context for agents: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a>.</p>
+  </section>
+
   <section aria-labelledby="rules">
     <h2 id="rules">Rules your agent follows</h2>
     <ul class="list-disc pl-6 space-y-1 max-w-3xl">
@@ -90,15 +103,17 @@ const pubkey = protocol.minisign.pubkey;
       <dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd>
       <dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd>
       <dt>Signing key</dt><dd class="mono">{pubkey ? <>{pubkey}{protocol.minisign.keyId && ` (key ID ${protocol.minisign.keyId})`}</> : "minisign public key not published in this build"}</dd>
+      {protocol.minisign.retired.length > 0 && <><dt>Retired keys</dt><dd data-retired-keys>{protocol.minisign.retired.map((k, i) => <>{i > 0 && "; "}<span class="mono">{k.pubkey}</span> (key ID <span class="mono">{k.keyId}</span>, valid {k.validFrom ?? "?"} to {k.validUntil ?? "?"}{k.file && <>, <a href={blobUrl(k.file)}><span class="mono">{k.file}</span></a></>})</>)}. A retired key still verifies the versions dated inside its window, and nothing else.</dd></>}
       <dt>minisign signature</dt><dd data-protocol-signature>{protocol.minisign.signed
-        ? <>verifies for version {protocol.version}: <a href={blobUrl(protocol.minisign.signaturePath ?? "")}><span class="mono">{protocol.minisign.signaturePath}</span></a></>
+        ? <>verifies for version {protocol.version}: <a href={blobUrl(protocol.minisign.signaturePath ?? "")}><span class="mono">{protocol.minisign.signaturePath}</span></a>, signed by key <span class="mono" data-signed-by>{protocol.minisign.signedBy}</span>{protocol.minisign.signedByStatus === "retired" && " (retired key)"}</>
         : <>none that verifies for version {protocol.version} in this build{protocol.minisign.lastSignedVersion && <>; the last signed version is {protocol.minisign.lastSignedVersion} (<a href={blobUrl(`protocol/versions/protocol-v${protocol.minisign.lastSignedVersion}.txt.minisig`)}><span class="mono">protocol-v{protocol.minisign.lastSignedVersion}.txt.minisig</span></a>)</>}</>}</dd>
       <dt>Tagged original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a> (git tag <span class="mono">protocol-v{protocol.version}</span>)</dd>
       <dt>Copies on this site</dt><dd><a href="/protocol.txt">/protocol.txt</a> · <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
     </dl>
     <p class="text-sm muted">
       Check the hash with <code>sha256sum protocol.txt</code> against <code>protocol/SHA256SUMS</code> in the repository.
-      The owner-signed tag: <code>git tag -v protocol-v{protocol.version}</code>, or "Verified" on the tag on GitHub.
+      The signed tag: <code>git tag -v protocol-v{protocol.version}</code> with
+      <code>gpg.ssh.allowedSignersFile</code> set to <a href={blobUrl("protocol/allowed_signers")}><span class="mono">protocol/allowed_signers</span></a>, or "Verified" on the tag on GitHub.
       The minisign signature: <code>minisign -Vm protocol.txt -p shrincs-protocol.pub</code> with the key above
       (<a href={blobUrl("protocol/shrincs-protocol.pub")}><span class="mono">protocol/shrincs-protocol.pub</span></a>).
       The tag and the signature are recommended checks; the hash needs only <code>curl</code>. The tagged copy in

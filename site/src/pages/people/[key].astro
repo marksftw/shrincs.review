@@ -78,6 +78,9 @@ const tpText = tpLive
     <dt>Tier inputs</dt><dd>{Object.keys(p.tier_inputs).length ? Object.entries(p.tier_inputs).map(([k, v]) => `${k}: ${v}`).join("; ") : "not reported"}</dd>
     <dt>Expert badge</dt><dd>{badges.length ? badges.map((b) => <>path {b.path}, granted {b.date} by {b.granted_by}: {b.reason}{b.revoked && ` (revoked ${b.revoked})`}</>) : p.badge ? "yes" : "no"}</dd>
     <dt>Maintainer</dt><dd>{maint ? `since ${maint.since}: ${maint.reason}` : p.maintainer ? "yes" : "no"}</dd>
+    {p.implementer && (
+      <><dt>Role</dt><dd data-implementer-role>Implementer: scope {p.implementer.scope.map((s, i) => <>{i > 0 && ", "}<code>{s}</code></>)}; since <time datetime={p.implementer.since}>{p.implementer.since.slice(0, 10)}</time>; expires {p.implementer.expires ? <time datetime={p.implementer.expires}>{p.implementer.expires.slice(0, 10)}</time> : "not set"}{p.implementer.affiliation && <>; affiliation {p.implementer.affiliation}</>}{p.implementer.source === "accepted" && " (accepted; roster entry pending)"}. Context and voice only: never counts toward a quorum (<a href="/about/independence/">independence</a>).</dd></>
+    )}
     <dt>Throughput profile</dt><dd data-throughput>{tpText}{!tpText.startsWith("none") && " (higher capacity limits only; no effect on review, points or eligibility)"}</dd>
     <dt>Points</dt><dd data-points>{formatPoints(pointsOf(id))} (sum of ledger entries)</dd>
     <dt>Declared agents and models</dt><dd>{agentsOf(id).join("; ") || "none declared"}</dd>

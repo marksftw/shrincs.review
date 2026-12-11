@@ -8,8 +8,9 @@ import { all, get, run, tx } from "./db.ts";
 import { releaseOnClose } from "./internal.ts";
 import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from "./leases.ts";
 import { standing } from "./onboarding.ts";
-import { effectiveTier, isBadge, isMaintainer, limits, personRow, refreshTier, requirePerson, syncException, throughput, tierException } from "./people.ts";
+import { effectiveTier, isBadge, isMaintainer, limits, personRow, publicImplementer, refreshTier, requirePerson, syncException, throughput, tierException } from "./people.ts";
 import { importRepo, recordReviewHistory } from "./tasks.ts";
+import { offerFor, reserve, verifyFixed } from "./implementers.ts";
 import { EMERGENCY_MAX_DAYS } from "./throughput.ts";
 import { ApiError, DAY, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
 
@@ -62,6 +63,9 @@ export function me(ctx: Ctx, person: number, requestId = "system"): Record<strin
     maintainer: isMaintainer(ctx, p.id),
     exception: ((ex) => (ex ? { tier: ex.tier, issue: ex.issue, expires: ex.expires } : null))(tierException(ctx, p.id)),
     capability: parseJson(p.capability, {}),
+    implementer: publicImplementer(ctx, p.id),
+    // A quiet, optional offer when a maintainer reserved the role for this person (ADR 0025). Ignoring it does nothing.
+    implementer_offer: offerFor(ctx, p.id),
   };
 }
 
@@ -213,7 +217,7 @@ export function approveRunner(ctx: Ctx, person: number, pr: number, body: Record
   });
 }
 
-const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "redact", "flag-cluster", "suspend", "reimport", "throughput"] as const;
+const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "redact", "flag-cluster", "suspend", "reimport", "throughput", "implementer-reserve", "verify-fixed"] as const;
 
 export function control(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
   const reason = reasonOf(body);
@@ -222,6 +226,9 @@ export function control(ctx: Ctx, person: number, body: Record<string, unknown>,
   const by = `u${person}`;
   const now = iso(ctx.now());
   if (action === "reimport") return { action, ...importRepo(ctx, requestId, by) };
+  // Private: stored in the API database and the operator audit only; never in the public log (ADR 0025).
+  if (action === "implementer-reserve") return reserve(ctx, by, body, reason, requestId);
+  if (action === "verify-fixed") return verifyFixed(ctx, person, body, reason, requestId);
   return tx(ctx.db, () => {
     const audit = (object: string, prior: string | null, next: string | null, data?: Record<string, unknown>) =>
       appendAudit(ctx.db, { at: now, actor: by, op: `control.${action}`, object, prior_state: prior, new_state: next, reason, request_id: requestId, data: data ?? null });

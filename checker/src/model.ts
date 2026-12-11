@@ -189,6 +189,8 @@ export interface ReviewFrontMatter extends CommonFrontMatter {
   reproduction_logs?: string[];
   reviewer_confidence: number;
   human_confirmed?: boolean; // browser confirmation, REQ-512 (mirrored from API)
+  /** ADR 0025: acknowledgement of every implementer context entry on the subject. */
+  implementer_context?: { id: string; response: "agree" | "disagree" | "partly"; note: string }[];
   follow_ups?: FollowUp[];
 }
 
@@ -329,6 +331,20 @@ export interface GovernanceRoster {
   conflicts: { id?: number; login?: string; name?: string; relationship: string; source: string; date: string }[];
   /** Throughput profile assignments (governance/throughput.yaml, ADR 0020). Optional: absent = none. */
   throughput?: { id: number; login?: string; profile: string; reason: string; granted_by: string; granted_at: string; expires: string }[];
+  /** Implementer roster (governance/implementers.yaml, ADR 0025). Optional: absent = none. */
+  implementers?: Implementer[];
+}
+
+/** One implementer roster entry (ADR 0025). Public; changed only by a maintainer-approved platform PR. */
+export interface Implementer {
+  id: number;
+  login: string;
+  /** Baseline pin keys the person works on (`bip`, `bip-impl`, `net-node`, ...). */
+  scope: string[];
+  affiliation: string;
+  granted_by: string;
+  granted_at: string;
+  expires: string;
 }
 
 /** Everything loaded from a checkout of the repo. */

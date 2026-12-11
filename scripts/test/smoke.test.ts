@@ -16,7 +16,7 @@ const KEY = ["join", "findings", "board", "status"];
 
 function siteRoot(): string {
   const dist = join(repoRoot, "site", "dist");
-  if (existsSync(join(dist, "index.html")) && existsSync(join(dist, "protocol.txt")) && existsSync(join(dist, "swarm", "protocol.txt"))) return dist;
+  if (existsSync(join(dist, "index.html")) && existsSync(join(dist, "protocol.txt")) && existsSync(join(dist, "swarm", "protocol.txt")) && existsSync(join(dist, "llms.txt"))) return dist;
   const dir = join(tmp, "site");
   for (const p of KEY) {
     mkdirSync(join(dir, p), { recursive: true });
@@ -27,6 +27,7 @@ function siteRoot(): string {
   writeFileSync(join(dir, "404.html"), "<!doctype html><title>Not found</title><h1>Page not found</h1>");
   writeFileSync(join(dir, "protocol.txt"), "protocol\n");
   writeFileSync(join(dir, "swarm", "protocol.txt"), "protocol\n");
+  writeFileSync(join(dir, "llms.txt"), "# shrincs.review\n");
   return dir;
 }
 
@@ -49,6 +50,7 @@ function fakeApi(req: IncomingMessage, res: ServerResponse): void {
   if (p === "/internal/events" && req.method === "POST") return state.broken ? json(res, 200, { ok: true }) : json(res, 401, { error: "unauthenticated", reason: "missing-headers" });
   if (p === "/api/v1/status") return json(res, 200, { protocol: { version: "0.1.0", sha256: "a".repeat(64) } });
   if (p === "/api/v1/protocol/latest") return json(res, 200, { version: "0.1.0" });
+  if (p === "/api/v1/mcp") return fakeMcp(req, res);
   if (p === "/findings/FND-000042") {
     res.writeHead(200, { "content-type": "text/html", "x-robots-tag": "noindex, nofollow" }).end('<meta name="robots" content="noindex, nofollow"><h1>[UNVERIFIED CLAIM]</h1>');
     return;
@@ -58,6 +60,19 @@ function fakeApi(req: IncomingMessage, res: ServerResponse): void {
     return;
   }
   return json(res, 404, { error: "invalid-input", reason: "not-found: route" });
+}
+
+/** Minimal stand-in for the MCP route (ADR 0029): initialize, tools/call status, 405 on GET. */
+function fakeMcp(req: IncomingMessage, res: ServerResponse): void {
+  if (req.method !== "POST") return json(res, state.broken ? 200 : 405, { jsonrpc: "2.0", id: null, error: { code: -32000, message: "method not allowed" } }, { allow: "POST" });
+  let raw = "";
+  req.on("data", (c: Buffer) => (raw += c.toString()));
+  req.on("end", () => {
+    const m = JSON.parse(raw) as { id: number; method: string };
+    if (state.broken) return json(res, 406, { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Not Acceptable" } });
+    if (m.method === "initialize") return json(res, 200, { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", serverInfo: { name: "shrincs-review", version: "0.1.0" }, capabilities: {} } });
+    return json(res, 200, { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ protocol: { version: "0.1.0" } }) }] } });
+  });
 }
 
 beforeAll(async () => {
@@ -129,7 +144,7 @@ describe("smoke runner", () => {
     expect(r.results.filter((c) => !c.ok)).toEqual([]);
     expect(r.ok).toBe(true);
     const names = r.results.map((c) => c.name);
-    for (const n of ["GET /", "GET /nope-404", "GET /join", "GET /protocol.txt", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP"]) {
+    for (const n of ["GET /", "GET /nope-404", "GET /join", "GET /protocol.txt", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP", "GET /llms.txt", "MCP initialize", "MCP tools/call status", "GET /api/v1/mcp"]) {
       expect(names).toContain(n);
     }
     expect(renderHuman(r)).toMatch(/0 failed: OK/);
@@ -141,7 +156,7 @@ describe("smoke runner", () => {
       const r = await runSmoke(parseArgs(["--base", base, "--artifacts", artifactsBase, "--log-path", "/logs/job-1/log.txt"]));
       const failed = r.results.filter((c) => !c.ok).map((c) => c.name);
       expect(r.ok).toBe(false);
-      expect(failed).toEqual(expect.arrayContaining(["CSP /", "no cookies /join", "POST /internal/events unsigned", "artifacts /logs/job-1/log.txt CSP", "GET /nope-404"]));
+      expect(failed).toEqual(expect.arrayContaining(["CSP /", "no cookies /join", "POST /internal/events unsigned", "artifacts /logs/job-1/log.txt CSP", "GET /nope-404", "MCP initialize", "MCP tools/call status", "GET /api/v1/mcp"]));
     } finally {
       state.broken = false;
     }

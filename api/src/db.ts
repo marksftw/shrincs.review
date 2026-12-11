@@ -107,6 +107,19 @@ const MIGRATIONS: string[] = [
    ALTER TABLE people DROP COLUMN funders;
    ALTER TABLE people DROP COLUMN author_ties;
    ALTER TABLE people DROP COLUMN profile_declared;`,
+  // v5: implementer role (ADR 0025). Entries are add-only and public (and in the public audit log). Reservations
+  // and the operator audit are private: never exported, served or rebuilt from the public log.
+  `CREATE TABLE implementer_entries (
+     id TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, author INTEGER NOT NULL, version INTEGER NOT NULL,
+     supersedes TEXT UNIQUE, category TEXT, body TEXT NOT NULL, link TEXT, round_task TEXT, at TEXT NOT NULL
+   );
+   CREATE INDEX implementer_entries_subject ON implementer_entries(subject);
+   CREATE TABLE implementer_accepted (person INTEGER PRIMARY KEY, scope TEXT NOT NULL, at TEXT NOT NULL);
+   CREATE TABLE implementer_reservations (person INTEGER PRIMARY KEY, scope TEXT NOT NULL, note TEXT NOT NULL, by TEXT NOT NULL, at TEXT NOT NULL);
+   CREATE TABLE operator_audit (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, op TEXT NOT NULL, object TEXT NOT NULL,
+     reason TEXT, data TEXT NOT NULL, request_id TEXT NOT NULL
+   );`,
 ];
 
 export function openDb(path = ":memory:"): Db {

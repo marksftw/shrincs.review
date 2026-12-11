@@ -76,16 +76,38 @@ describe("baseline R1", () => {
 });
 
 describe("R1 seed tasks from the audit (LEAD-A..E and the re-pin)", () => {
-  const seeds = repo.tasks.filter((t) => t.data.source === "baseline-change");
-  it("are six approval-gated tasks on R1 that cite R1 pins only", () => {
-    expect(seeds.map((t) => t.data.id).sort()).toEqual(["TASK-000116", "TASK-000117", "TASK-000118", "TASK-000119", "TASK-000120", "TASK-000121"]);
+  // Renumbered from TASK-000116..120 in session 10b (ADR 0026): the live API had issued those IDs to synthetic tasks.
+  // TASK-000121 (the re-pin) was done by the R1 board and removed.
+  const SEED_IDS = ["TASK-000301", "TASK-000302", "TASK-000303", "TASK-000304", "TASK-000305"];
+  const seeds = repo.tasks.filter((t) => SEED_IDS.includes(t.data.id));
+  it("are five approval-gated tasks on R1 that cite R1 pins only", () => {
+    expect(seeds.map((t) => t.data.id).sort()).toEqual(SEED_IDS);
     for (const t of seeds) {
       expect(t.data.baseline).toBe("R1");
       for (const p of t.data.pins ?? []) expect(String(p.pin)).toMatch(/^PIN-R1-/);
     }
-    expect(repo.tasks.find((t) => t.data.id === "TASK-000116")?.data.targets).toContain("PIN-R1-net-node");
+    expect(repo.tasks.find((t) => t.data.id === "TASK-000301")?.data.targets).toContain("PIN-R1-net-node");
   });
   it("never put contact with anyone upstream into a task", () => {
     for (const t of seeds) expect(readFileSync(join(root, t.path), "utf8"), t.path).not.toMatch(/\b(contact|reach out|notify|email|mailing list|comment on)\b/i);
+  });
+});
+
+describe("R1 board (session 10b, ADR 0026)", () => {
+  const n = (id: string) => Number(id.slice(5));
+  it("uses no task ID the live API issued to synthetic tasks (TASK-000116..300)", () => {
+    for (const t of repo.tasks) expect(n(t.data.id) <= 115 || n(t.data.id) >= 301, t.data.id).toBe(true);
+  });
+  it("re-pins or supersedes every R0 seed task, and R1 tasks cite R1 pins only", () => {
+    const r1 = repo.tasks.filter((t) => t.data.baseline === "R1");
+    for (const t of r1) for (const p of t.data.pins ?? []) expect(String(p.pin), t.data.id).toMatch(/^PIN-R1-/);
+    expect(r1.length).toBeGreaterThanOrEqual(165);
+  });
+  it("opens every new task with a one-line question and keeps contact out", () => {
+    for (const t of repo.tasks.filter((x) => n(x.data.id) >= 306)) {
+      const body = readFileSync(join(root, t.path), "utf8");
+      expect(body, t.path).toMatch(/\n\*\*Question:\*\* [^\n]+\?\n/);
+      expect(body, t.path).not.toMatch(/\b(contact|reach out|notify|email|mailing list|comment on)\b/i);
+    }
   });
 });

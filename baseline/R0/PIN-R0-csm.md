@@ -10,15 +10,15 @@ repo: "pqc-workgroup/CHECKSIGMUX"
 commit: "81bcdb2182341e15ad38089888eac635d4da228413d8a03e904558b90e5d54b6"
 object_format: "sha256"
 paths:
-  "leaf-version-0xc2.mediawiki": "unverified"
-  "schnorr-bip340.mediawiki": "unverified"
+  "leaf-version-0xc2.mediawiki": "701b3eb5335dc2b1be1ab1397e676b8cb4a7bc3aa54e2603c859f1963c4a8ebb"
+  "schnorr-bip340.mediawiki": "72bbfa07f77cc2fe78606b89ebe1ceaf16c27c5c51196e39798d5a2c3951350c"
 license: "BSD-3-Clause"
 family: "-"
 bip_window: "n/a"
 adapter: null
 constant_time_claim: false
 date_pinned: "2026-12-10"
-unverified: ["paths.leaf-version-0xc2.mediawiki", "paths.schnorr-bip340.mediawiki"]
+unverified: []
 ---
 
 # PIN-R0-csm: CHECKSIGMUX tapscript integration draft (leaf version 0xc2)
@@ -38,8 +38,8 @@ The CHECKSIGMUX draft defines tapscript leaf version `0xc2`, which dispatches si
 
 | Path | Blob or SHA-256 |
 |---|---|
-| `leaf-version-0xc2.mediawiki` | unverified (docs/02 gives no hash) |
-| `schnorr-bip340.mediawiki` | unverified (docs/02 gives no hash) |
+| `leaf-version-0xc2.mediawiki` | `701b3eb5335dc2b1be1ab1397e676b8cb4a7bc3aa54e2603c859f1963c4a8ebb` |
+| `schnorr-bip340.mediawiki` | `72bbfa07f77cc2fe78606b89ebe1ceaf16c27c5c51196e39798d5a2c3951350c` |
 
 ## Permalinks
 
@@ -57,4 +57,8 @@ Nothing from this repository is copied into shrincs.review (link-and-pin, C17, R
 
 > Quoted from `pqc-workgroup/CHECKSIGMUX` at commit `81bcdb2182341e15ad38089888eac635d4da228413d8a03e904558b90e5d54b6`, `leaf-version-0xc2.mediawiki` lines `<a–b>`, https://github.com/pqc-workgroup/CHECKSIGMUX/blob/81bcdb2182341e15ad38089888eac635d4da228413d8a03e904558b90e5d54b6/leaf-version-0xc2.mediawiki. Licensed as stated in that document: `BSD-3-Clause`. Not copied into this repository.
 
-Fields marked unverified: `paths.leaf-version-0xc2.mediawiki`, `paths.schnorr-bip340.mediawiki`. They need checking against upstream before any finding relies on them.
+No fields are marked unverified.
+
+## Correction (2026-12-11)
+
+Blob ids for `leaf-version-0xc2.mediawiki`, `schnorr-bip340.mediawiki` were `unverified` at the R0 cut. They are filled in from the operator's verified audit of this same commit (`/work/inputs/r1/AUDIT.md` F6 and `facts.json`, fetched for the R1 cut). This is a correction of facts about R0's own commit, not a rebaseline: the commit, role and every other field are unchanged. Records that already cited these blobs now check against the pin instead of being flagged `pin.blob-unverified`.

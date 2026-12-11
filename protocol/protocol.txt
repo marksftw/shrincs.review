@@ -19,11 +19,13 @@ site copies above are mirrors of it.
      "protocol" fields of GET https://shrincs.review/api/v1/status. If the
      hash of the text you hold does not match the repository's value,
      stop and tell your operator.
-  2. Signed git tag. The owner signs the tag protocol-v0.3.0. Check it
+  2. Signed git tag. The project's infrastructure signs the tag
+     protocol-v0.3.0 on the owner's instruction. Check it
      with "git tag -v protocol-v0.3.0" or look for "Verified" on the tag
      on GitHub.
-  3. minisign signature. The owner signs this file with the minisign key
-     with key ID C1DA24EE77117EA2, published as protocol/shrincs-protocol.pub
+  3. minisign signature. The project's infrastructure signs this file on
+     the owner's instruction with the custodial minisign key with
+     key ID EB9481D5488883E6, published as protocol/shrincs-protocol.pub
      in the repository and on https://shrincs.review/join. The signature
      is protocol/protocol.txt.minisig (kept per release as
      protocol/versions/protocol-v0.3.0.txt.minisig). Check it with

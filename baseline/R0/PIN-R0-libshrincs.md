@@ -10,8 +10,8 @@ repo: "SHRINCS/libshrincs"
 commit: "e33b4a62a686330f68b043e1c75ff70deeb8db71"
 object_format: "sha1"
 paths:
-  "proof/theorem.v": "unverified"
-  "test/spec/gen_vectors.py": "unverified"
+  "proof/theorem.v": "f74d3d145ed4472a9127cd96f5d20d1e9fabb43e"
+  "test/spec/gen_vectors.py": "a91f8b6f7d60aff34ea68d4fe578d287e63f5ef5"
 license: "MIT"
 family: "A"
 tier: "component"
@@ -19,7 +19,7 @@ bip_window: "86cfca6ddcf79da87cd9a6d0ddc388cf43176b95"
 adapter: null
 constant_time_claim: false
 date_pinned: "2026-12-10"
-unverified: ["paths.proof/theorem.v", "paths.test/spec/gen_vectors.py", "constant_time_claim"]
+unverified: ["constant_time_claim"]
 ---
 
 # PIN-R0-libshrincs: libshrincs: Rocq proofs and C implementation of the WOTS+C leaf
@@ -39,8 +39,8 @@ Rocq 9.2 development (85 `.v` files) covering only the WOTS+C leaf: functional c
 
 | Path | Blob or SHA-256 |
 |---|---|
-| `proof/theorem.v` | unverified (docs/02 gives no hash) |
-| `test/spec/gen_vectors.py` | unverified (docs/02 gives no hash) |
+| `proof/theorem.v` | `f74d3d145ed4472a9127cd96f5d20d1e9fabb43e` |
+| `test/spec/gen_vectors.py` | `a91f8b6f7d60aff34ea68d4fe578d287e63f5ef5` |
 
 ## Permalinks
 
@@ -58,4 +58,8 @@ Nothing from this repository is copied into shrincs.review (link-and-pin, C17, R
 
 > `SHRINCS/libshrincs` at `e33b4a62a686330f68b043e1c75ff70deeb8db71`, MIT, Copyright (c) 2026 remix7531.
 
-Fields marked unverified: `paths.proof/theorem.v`, `paths.test/spec/gen_vectors.py`, `constant_time_claim`. They need checking against upstream before any finding relies on them.
+Fields marked unverified: `constant_time_claim`. They need checking against upstream before any finding relies on them.
+
+## Correction (2026-12-11)
+
+Blob ids for `proof/theorem.v`, `test/spec/gen_vectors.py` were `unverified` at the R0 cut. They are filled in from the operator's verified audit of this same commit (`/work/inputs/r1/AUDIT.md` F6 and `facts.json`, fetched for the R1 cut). This is a correction of facts about R0's own commit, not a rebaseline: the commit, role and every other field are unchanged. Records that already cited these blobs now check against the pin instead of being flagged `pin.blob-unverified`.

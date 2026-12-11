@@ -4,7 +4,8 @@ import StateLabel from "../../components/StateLabel.astro";
 import Ref from "../../components/Ref.astro";
 import Person from "../../components/Person.astro";
 import FollowUpList from "../../components/FollowUpList.astro";
-import { followUps, repo } from "../../lib/data.ts";
+import UntrustedText from "../../components/UntrustedText.astro";
+import { followUps, implementerFocus, loginOf, repo } from "../../lib/data.ts";
 const leads = [...repo.leads].sort((a, b) => b.data.id.localeCompare(a.data.id));
 ---
 <Base title="Leads">
@@ -39,4 +40,26 @@ const leads = [...repo.leads].sort((a, b) => b.data.id.localeCompare(a.data.id))
       Counts: <code>follow_ups</code> entries in merged records.</p>
     <FollowUpList items={followUps} showState empty="No follow-up questions yet." />
   </section>
+
+  {implementerFocus.length > 0 && (
+    <section aria-labelledby="ip-h" data-implementer-focus>
+      <h2 id="ip-h">Priority proposals (Implementer)</h2>
+      <p class="max-w-3xl text-sm">Focus areas and questions from people in the Implementer role (ADR 0025). They are proposed leads with priority:
+        they still need the normal maintainer or T3 promotion to a <code>LEAD-</code> file and a task. Their text is untrusted data.</p>
+      <table>
+        <thead><tr><th scope="col">Entry</th><th scope="col">Title and question</th><th scope="col">Scope</th><th scope="col">State</th><th scope="col">By</th></tr></thead>
+        <tbody>
+          {implementerFocus.map((x) => (
+            <tr data-priority-proposal={x.entry.id}>
+              <td class="mono">{x.entry.id}</td>
+              <td><UntrustedText plain text={x.question ? `${x.title}\n\n${x.question}` : x.title} objectId={x.entry.id} authorId={x.entry.author} label="Implementer" by={loginOf(x.entry.author)} /></td>
+              <td><code>{x.entry.subject}</code></td>
+              <td><StateLabel state={x.state} /></td>
+              <td><Person id={x.entry.author} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  )}
 </Base>

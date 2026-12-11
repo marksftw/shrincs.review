@@ -1,8 +1,11 @@
 #!/usr/bin/env bun
 // Local checker (REQ-565). Same rules CI uses.
-// Usage: bun checker/src/cli.ts validate [repoRoot] [--json] [--quiet-flags]
+// Usage: bun checker/src/cli.ts validate [repoRoot] [--json] [--quiet-flags] [--implementer-context=<file>]
+//        (<file>: the JSON of GET /api/v1/implementer/context-index; ADR 0025)
 //        bun checker/src/cli.ts derive [repoRoot]      (prints derived outcomes as JSON, REQ-5101)
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { ImplementerContextIndex } from "./implementer-context.ts";
 import { deriveAll, defaultContext } from "./derive.ts";
 import { loadRepo } from "./loader.ts";
 import { loadPolicy } from "./policy.ts";
@@ -15,7 +18,11 @@ const root = resolve(rootArg);
 
 if (cmd === "validate") {
   const started = performance.now();
-  const { repo, issues } = validateRepo(root);
+  const icArg = args.find((a) => a.startsWith("--implementer-context="));
+  const implementerContext = icArg
+    ? ((JSON.parse(readFileSync(icArg.slice("--implementer-context=".length), "utf8")) as { context?: ImplementerContextIndex }).context ?? {})
+    : undefined;
+  const { repo, issues } = validateRepo(root, { implementerContext });
   const errors = issues.filter((i) => i.level === "error");
   const warnings = issues.filter((i) => i.level === "flag");
   if (flags.has("--json")) {

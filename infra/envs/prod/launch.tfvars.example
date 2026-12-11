@@ -13,6 +13,7 @@ enable_prelaunch_brokers          = true # false at the phase 5b public flip rem
 enable_runner_fleet = false
 enable_orchestrator = false
 enable_github       = false
+# require_ci_merge_group = true # ADR 0027: make ci-merge-group a required check on Ruleset M (with enable_github)
 
 alert_email = "ops+alerts@shrincs.review"
 

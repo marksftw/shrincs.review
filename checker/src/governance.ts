@@ -2,7 +2,7 @@
 // Governance roster YAML (governance/*.yaml): maintainers, badge grants, eligibility exceptions, conflicts register.
 import { array, bool, checkControlChars, date, int, object, oneOf, opt, req, str, type VCtx } from "./fields.ts";
 import { err, type Issue } from "./issues.ts";
-import { TIERS, type GovernanceRoster, type TierException } from "./model.ts";
+import { TIERS, type GovernanceRoster, type Implementer, type TierException } from "./model.ts";
 
 const LOGIN = str;
 
@@ -23,6 +23,13 @@ const SPECS = {
     { id: opt(int(1)), login: opt(LOGIN), name: opt(str), relationship: req(str), source: req(str), date: req(date) },
     { closed: true },
   ),
+  implementers: object(
+    {
+      id: req(int(1)), login: req(LOGIN), scope: req(array(str)), affiliation: req(str), granted_by: req(str),
+      granted_at: req(date), expires: req(date),
+    },
+    { closed: true },
+  ),
 } as const;
 
 export function validateGovernance(g: GovernanceRoster): Issue[] {
@@ -30,9 +37,18 @@ export function validateGovernance(g: GovernanceRoster): Issue[] {
   for (const [key, v] of Object.entries(SPECS) as [keyof GovernanceRoster, (typeof SPECS)[keyof typeof SPECS]][]) {
     const c: VCtx = { path: `governance/${key.replace("_", "-")}.yaml`, out };
     const list = g[key] as unknown;
+    if (key === "implementers" && list === undefined) continue; // optional (ADR 0025)
     checkControlChars(list, c, key);
     array(v)(list, c, key);
     if (key === "exceptions" && Array.isArray(list)) out.push(...exceptionIssues(list as TierException[], c.path));
+    if (key === "implementers" && Array.isArray(list)) {
+      out.push(...implementerIssues(list as Implementer[], c.path));
+      // No deciding role (ADR 0025): an implementer is never also a maintainer or an active badge holder.
+      const deciding = new Set([...g.maintainers.map((m) => m.id), ...g.badges.filter((b) => !b.revoked).map((b) => b.id)]);
+      (list as Implementer[]).forEach((e, i) => {
+        if (e && deciding.has(e.id)) out.push(err(c.path, "governance.implementer-deciding-role", `implementers[${i}]: id ${e.id} is a maintainer or badge holder; implementers hold no deciding role`));
+      });
+    }
     if (key === "conflicts" && Array.isArray(list)) {
       list.forEach((e: Record<string, unknown>, i) => {
         if (e && e.id === undefined && e.login === undefined && e.name === undefined) {
@@ -84,4 +100,42 @@ function exceptionIssues(list: TierException[], path: string): Issue[] {
 export function activeException(g: Pick<GovernanceRoster, "exceptions">, id: number, now: Date): TierException | undefined {
   const today = now.toISOString().slice(0, 10);
   return (g.exceptions ?? []).find((e) => e.id === id && e.granted_at <= today && today < e.expires);
+}
+
+/** Implementer roster (ADR 0025): one entry per GitHub ID, scope keys are baseline pin keys, expiry after grant. */
+function implementerIssues(list: Implementer[], path: string): Issue[] {
+  const out: Issue[] = [];
+  const seen = new Set<number>();
+  list.forEach((e, i) => {
+    if (!e || typeof e !== "object") return;
+    if (typeof e.id === "number") {
+      if (seen.has(e.id)) out.push(err(path, "governance.implementer-duplicate", `implementers[${i}]: id ${e.id} already has an entry`));
+      seen.add(e.id);
+    }
+    if (typeof e.expires === "string" && typeof e.granted_at === "string" && e.expires <= e.granted_at) {
+      out.push(err(path, "governance.implementer-expiry", `implementers[${i}]: expires must be after granted_at`));
+    }
+    if (Array.isArray(e.scope)) {
+      if (e.scope.length === 0) out.push(err(path, "governance.implementer-scope", `implementers[${i}]: scope needs at least one implementation key`));
+      for (const k of e.scope) {
+        if (typeof k === "string" && !IMPLEMENTER_SCOPE_RE.test(k)) out.push(err(path, "governance.implementer-scope", `implementers[${i}]: scope "${k}" must be a baseline pin key such as bip, bip-impl or net-node`));
+      }
+    }
+  });
+  return out;
+}
+
+/** A scope key: the part of a pin ID after `PIN-R<n>-` (e.g. `bip-impl`, `net-node`, `net-wallet`). */
+export const IMPLEMENTER_SCOPE_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+/** Roster entries in force on `now` (granted_at <= today < expires, UTC dates). */
+export function activeImplementers(g: Pick<GovernanceRoster, "implementers">, now: Date): Implementer[] {
+  const today = now.toISOString().slice(0, 10);
+  return (g.implementers ?? []).filter((e) => e.granted_at <= today && today < e.expires);
+}
+
+/** Whether a pin ID (`PIN-R1-net-node`) falls in an implementer scope key (`net-node`). Exact key match. */
+export function pinInScope(pin: string, scope: readonly string[]): boolean {
+  const m = /^PIN-R\d+-(.+)$/.exec(pin);
+  return !!m && scope.includes(m[1] as string);
 }

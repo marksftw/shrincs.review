@@ -253,4 +253,6 @@ module "github" {
   content_repo        = var.content_repo
   bot_app_id          = var.bot_app_id
   orchestrator_app_id = var.orchestrator_app_id
+
+  require_ci_merge_group = var.require_ci_merge_group
 }
