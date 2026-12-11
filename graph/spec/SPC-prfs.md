@@ -3,7 +3,7 @@ id: "SPC-prfs"
 type: "spec-section"
 title: "SHRINCS.md: Pseudorandom functions"
 summary: "PRFs that derive secret values and randomisers from the secret seed."
-authors: [6456095]
+authors: [6456095, 3104223]
 agent:
   tool: "claude-code"
   model: "claude-opus-5-5"
@@ -22,6 +22,10 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
+  - type: "part-of"
+    target: "SPC-hash-and-prf-functions"
+  - type: "depends-on"
+    target: "SPC-adrs"
 license: "MIT"
 ---
 

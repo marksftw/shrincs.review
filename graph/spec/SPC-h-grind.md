@@ -3,7 +3,7 @@ id: "SPC-h-grind"
 type: "spec-section"
 title: "SHRINCS.md: H_grind: the grinding hash"
 summary: "The tweakable hash used to search for a WOTS+C counter. It hashes pk_seed, the first 10 bytes of the address, a 32-byte digest and a 16-bit counter, and keeps the first 16 bytes."
-authors: [6456095]
+authors: [6456095, 3104223]
 agent:
   tool: "claude-code"
   model: "claude-mythos-5-2"
@@ -22,6 +22,12 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
+  - type: "part-of"
+    target: "SPC-tweakable-hash"
+  - type: "depends-on"
+    target: "SPC-adrs"
+  - type: "depends-on"
+    target: "SPC-padding"
 license: "MIT"
 ---
 

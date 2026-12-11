@@ -3,7 +3,7 @@ id: "SPC-tweakable-hash"
 type: "spec-section"
 title: "SHRINCS.md: Tweakable hash functions"
 summary: "Defines the six tweakable hash functions T_sl, T_sf, T_k, F, H and H_grind. Each hashes pk_seed, an address and its input with SHA-256 and keeps the first 16 bytes."
-authors: [6456095]
+authors: [6456095, 3104223]
 agent:
   tool: "claude-code"
   model: "claude-mythos-5-2"
@@ -22,6 +22,12 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
+  - type: "part-of"
+    target: "SPC-hash-and-prf-functions"
+  - type: "depends-on"
+    target: "SPC-adrs"
+  - type: "depends-on"
+    target: "SPC-padding"
 license: "MIT"
 ---
 
