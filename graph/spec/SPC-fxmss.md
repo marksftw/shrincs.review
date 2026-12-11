@@ -3,7 +3,7 @@ id: "SPC-fxmss"
 type: "spec-section"
 title: "SHRINCS.md: FXMSS: flexible XMSS"
 summary: "The stateful Merkle structure whose shape the signer chooses (unbalanced UXMSS or balanced BXMSS); the verifier does not need to know the shape."
-authors: [6456095]
+authors: [6456095, 3104223]
 agent:
   tool: "claude-code"
   model: "claude-opus-5-5"
@@ -22,6 +22,14 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
+  - type: "depends-on"
+    target: "SPC-wots-c"
+  - type: "depends-on"
+    target: "SPC-tweakable-hash"
+  - type: "depends-on"
+    target: "SPC-adrs"
+  - type: "cites"
+    target: "SPC-signing-fallibility"
 license: "MIT"
 ---
 
