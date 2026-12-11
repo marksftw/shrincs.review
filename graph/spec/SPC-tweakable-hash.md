@@ -3,22 +3,22 @@ id: "SPC-tweakable-hash"
 type: "spec-section"
 title: "SHRINCS.md: Tweakable hash functions"
 summary: "Defines the six tweakable hash functions T_sl, T_sf, T_k, F, H and H_grind. Each hashes pk_seed, an address and its input with SHA-256 and keeps the first 16 bytes."
-authors: [6456095, 3104223]
+authors: [6456095, 3104223, 23396902]
 agent:
   tool: "claude-code"
-  model: "claude-mythos-5-2"
+  model: "claude-opus-5-5"
   autonomy: "autopilot"
   operator_reviewed: false
-  protocol_version: "0.2.0"
+  protocol_version: "0.3.0"
 created: "2026-12-10"
-updated: "2026-12-10"
-baseline: "R0"
+updated: "2026-12-11"
+baseline: "R1"
 pins:
-  - pin: "PIN-R0-bip"
+  - pin: "PIN-R1-bip"
     path: "SHRINCS.md"
-    blob: "0aa1d997043ebfba4ab4db665eab65dbdb66bee3"
-    lines: "855-999"
-    permalink: "https://github.com/SHRINCS/shrincs-bip/blob/5a6878a03bb9e7be713b310f3d7ca31d8a05ec14/SHRINCS.md#L855-L999"
+    blob: "1fb1f2a88ff66f0932928de3b6bf37f8b3409f61"
+    lines: "878-1022"
+    permalink: "https://github.com/SHRINCS/shrincs-bip/blob/4a01ad55578d83931ffa4b29f6a8931691725a12/SHRINCS.md#L878-L1022"
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
@@ -36,10 +36,10 @@ license: "MIT"
 Defines the six tweakable hash functions T_sl, T_sf, T_k, F, H and H_grind. Each hashes pk_seed, an address and its
 input with SHA-256 and keeps the first 16 bytes.
 
-- Location: `SHRINCS.md` lines 855-999 at R0. The heading is at line 855 and the next heading of the same level
-  ("Pseudorandom Functions") is at line 1000. The extent was checked against blob
-  `0aa1d997043ebfba4ab4db665eab65dbdb66bee3` on 2026-12-10.
-- Subsections: `T_sl` (line 861), `T_sf` (883), `T_k` (905), `F` (927), `H` (949) and `H_grind` (971, see
+- Location: `SHRINCS.md` lines 878-1022 at R1 (`PIN-R1-bip`, commit `4a01ad55578d`). The heading is at line 878 and
+  the next heading ("Pseudorandom Functions") is at line 1023. The extent was checked against blob
+  `1fb1f2a88ff66f0932928de3b6bf37f8b3409f61` on 2026-12-11.
+- Subsections: `T_sl` (line 884), `T_sf` (906), `T_k` (928), `F` (950), `H` (972) and `H_grind` (994, see
   `SPC-h-grind`).
 - Review track: cryptography.
 
