@@ -21,6 +21,8 @@ links:
     target: "SPC-why-flexible-xmss"
   - type: "explains"
     target: "SPC-fxmss-shapes"
+  - type: "instance-of"
+    target: "CON-stateful-hbs"
 license: "MIT"
 ---
 
