@@ -4,7 +4,8 @@ import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, getMeta, run, setMeta, tx } from "./db.ts";
 import { ApiError, DAY, HOUR, MIN, addMs, iso, randomToken, safeEqual, sha256, utcDay } from "./util.ts";
-import { entryBar, isMaintainer, refreshTier, upsertFromViewer, personRow } from "./people.ts";
+import { standing } from "./onboarding.ts";
+import { entryBar, isMaintainer, refreshTier, requirePerson, upsertFromViewer, personRow } from "./people.ts";
 
 export type Role = "contributor" | "maintainer" | "orchestrator";
 export type Channel = "device" | "browser" | "run";
@@ -181,7 +182,7 @@ export async function signIn(ctx: Ctx, githubToken: string, channel: Channel, re
   return tx(ctx.db, () => {
     if (pollHash) run(ctx.db, "UPDATE device_flows SET done = 1, device_code = '' WHERE poll_hash = ?", pollHash);
     const { created } = upsertFromViewer(ctx, viewer);
-    const t = refreshTier(ctx, viewer.databaseId, bar.inputs);
+    const t = refreshTier(ctx, viewer.databaseId, bar.inputs, requestId);
     const role: Role = channel === "browser" && isMaintainer(ctx, viewer.databaseId) ? "maintainer" : "contributor";
     const tokens = createSession(ctx, viewer.databaseId, role, channel);
     const actor = `u${viewer.databaseId}`;
@@ -189,7 +190,9 @@ export async function signIn(ctx: Ctx, githubToken: string, channel: Channel, re
       appendAudit(ctx.db, { at: iso(now), actor, op: "person.tier", object: actor, prior_state: created ? null : t.prior, new_state: t.tier, reason: "sign-in", request_id: requestId, data: { login: viewer.login, inputs: t.inputs } });
     }
     appendAudit(ctx.db, { at: iso(now), actor, op: "auth.session.create", object: tokens.session_id, new_state: role, reason: channel, request_id: requestId });
-    return { status: "ok", ...tokens, tier: t.tier, role, person: { id: viewer.databaseId, login: viewer.login } };
+    // ADR 0019: the same standing fields as GET /me, so the agent can show the result and one next action.
+    const s = standing(ctx, requirePerson(ctx, viewer.databaseId));
+    return { status: "ok", ...tokens, ...s, role, person: { id: viewer.databaseId, login: viewer.login } };
   });
 }
 
@@ -279,10 +282,10 @@ export async function recheckTier(ctx: Ctx, person: number, requestId: string): 
   const entryInputs = entryBar(ctx, v, ctx.now()).inputs;
   return tx(ctx.db, () => {
     setMeta(ctx.db, key, iso(ctx.now()));
-    const t = refreshTier(ctx, person, entryInputs);
+    const t = refreshTier(ctx, person, entryInputs, requestId);
     if (t.prior !== t.tier) {
       appendAudit(ctx.db, { at: iso(ctx.now()), actor: `u${person}`, op: "person.tier", object: `u${person}`, prior_state: t.prior, new_state: t.tier, reason: "recheck-tier", request_id: requestId, data: { inputs: t.inputs } });
     }
-    return { tier: t.tier, prior: t.prior, changed: t.prior !== t.tier, inputs: t.inputs };
+    return { prior: t.prior, changed: t.prior !== t.tier, inputs: t.inputs, ...standing(ctx, requirePerson(ctx, person)) };
   });
 }

@@ -60,7 +60,17 @@ export interface Ec2Port {
 export interface S3PutPort {
   /** PutObject (the adapter uses a multipart upload when the stream length is unknown). */
   putObject(req: { Bucket: string; Key: string; Body: ReadableStream<Uint8Array>; ContentType: string }): Promise<void>;
+  /** PutObject of a small text body (`job.json`, the ready marker). */
+  putObjectText(req: { Bucket: string; Key: string; Body: string; ContentType: string }): Promise<void>;
+  /**
+   * GetObject as a stream (test fixtures under `test-fixtures/`, quarantine only; IAM grants it only there).
+   * Resolves undefined when the key does not exist. The body is never buffered by the caller.
+   */
+  getObjectStream(req: { Bucket: string; Key: string }): Promise<{ Body: ReadableStream<Uint8Array>; ContentLength?: number } | undefined>;
 }
+
+/** quarantine: only `test` messages run; live: only PR events run (CONTRACT §1, ADR 5094). */
+export type DispatchMode = "quarantine" | "live";
 
 export interface SqsPort {
   /** SendMessage on the jobs queue (debounce and cap deferral). DelaySeconds ≤ 900. */
@@ -73,7 +83,10 @@ export interface LambdaInvokePort {
 }
 
 export interface DispatcherConfig {
+  mode: DispatchMode;
   stagingBucket: string;
+  /** Unique ID of the `shrincs-runner-io` role: per-VM keys are `jobs/<runnerRoleId>:<instance-id>/` (`${aws:userid}`). */
+  runnerRoleId: string;
   /** Launch template ID per job type (env LAUNCH_TEMPLATES, JSON). */
   launchTemplates: Record<string, string>;
   subnets: string[];
@@ -88,6 +101,11 @@ export interface DispatcherConfig {
   /** Deferral retry interval when a cap is full, and the number of deferrals before the event is dropped. */
   capRetrySeconds: number;
   maxDeferrals: number;
+  /**
+   * Person IDs an `eligibility` test message may name (env TEST_PERSON_IDS, comma-separated; quarantine only).
+   * Empty: the eligibility scenario is refused (`not-configured`).
+   */
+  testPersonIds: number[];
 }
 
 export interface DispatcherDeps {

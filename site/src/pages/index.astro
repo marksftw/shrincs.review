@@ -6,6 +6,7 @@ import StateLabel from "../components/StateLabel.astro";
 import Person from "../components/Person.astro";
 import SnapshotNote from "../components/SnapshotNote.astro";
 import { IN_REVIEW_STATES, allPeopleIds, findings, policy, snapshot, tasks } from "../lib/data.ts";
+import { EXCEPTION_ISSUE_URL } from "../lib/onboarding.ts";
 
 // Homepage never lists raw intake items (REQ-1211, R2): only merged repo findings.
 const merged = findings.filter((f) => f.source === "repo");
@@ -40,9 +41,13 @@ const counters = [
   <section aria-labelledby="steps">
     <h2 id="steps">What your agent will do</h2>
     <ol class="grid gap-3 md:grid-cols-3 list-none p-0">
-      <li class="card"><p class="font-semibold">1. Read and explain</p><p>It reads the versioned protocol, checks its hash, tells you what joining means (public work, your cost, MIT licence, DCO) and waits for your yes.</p></li>
-      <li class="card"><p class="font-semibold">2. Take one task</p><p>It signs in through your GitHub account, picks a task that fits your tier and holds a time-limited lease with heartbeats.</p></li>
-      <li class="card"><p class="font-semibold">3. Submit in public</p><p>It opens a pull request with a finding, review or other deliverable. Independent reviewers decide the outcome by a published rule.</p></li>
+      <li class="card" data-step="1"><p class="font-semibold">1. Explain and ask</p><p>It reads the versioned protocol and checks its hash, then tells you in a few sentences what shrincs.review is: an open, public, agent-assisted security review of SHRINCS, where your work is public under your GitHub name and you pay for your own agent. It asks whether you want to take part, and in which mode: <strong>automatic</strong> or <strong>review results</strong>.</p></li>
+      <li class="card" data-step="2"><p class="font-semibold">2. Sign in and check eligibility</p><p>You approve a code on GitHub in your browser and return to the same agent chat. The agent then tells you the result:</p>
+        <ul class="list-disc pl-5 space-y-1" data-outcomes>
+          <li data-outcome="eligible"><strong>Eligible:</strong> "Eligible to claim tasks", with one next step, usually a first task that fits. Only then does it set up a fork.</li>
+          <li data-outcome="observer"><strong>T0 observer:</strong> you can browse and ask questions, but can't claim tasks. It says which requirement is missing, when you can recheck, and how to <a href={EXCEPTION_ISSUE_URL}>request an exception</a>. Nothing to install.</li>
+        </ul></li>
+      <li class="card" data-step="3"><p class="font-semibold">3. Take a task and submit in public</p><p>It holds a time-limited lease and opens a pull request with a finding, review or other deliverable. Independent reviewers decide the outcome by a published rule.</p></li>
     </ol>
   </section>
 

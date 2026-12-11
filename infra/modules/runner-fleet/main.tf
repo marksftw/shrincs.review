@@ -15,6 +15,8 @@ data "aws_ec2_managed_prefix_list" "s3" {
 }
 
 locals {
+  # CONTRACT §1 / ADR 5094: quarantine runs only operator test messages; live runs PR events.
+  quarantine     = var.mode == "quarantine"
   account_id     = data.aws_caller_identity.current.account_id
   template_arns  = [for t in aws_launch_template.job : t.arn]
   instance_types = sort(distinct([for t in var.job_templates : t.instance_type]))
@@ -34,9 +36,22 @@ locals {
   # Exactly the REQUIRED_ENV of infra/lambdas/<name>/main.ts (AWS_REGION is set by Lambda), on top of
   # the common env and caps on aws_lambda_function.fn.
   fn_env = {
-    dispatcher         = { BROKER_FUNCTION_NAME = var.broker_dispatcher_function_name, INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn, COLLECTOR_FUNCTION_NAME = local.collector_fn }
-    "result-collector" = { BROKER_FUNCTION_NAME = var.broker_collector_function_name, ARTIFACTS_BUCKET = var.artifacts_bucket_name, ARTIFACTS_BASE_URL = var.artifacts_origin }
-    reaper             = { COLLECTOR_FUNCTION_NAME = local.collector_fn }
+    dispatcher = {
+      BROKER_FUNCTION_NAME     = var.broker_dispatcher_function_name
+      INTERNAL_HMAC_SECRET_ARN = var.internal_hmac_secret_arn
+      COLLECTOR_FUNCTION_NAME  = local.collector_fn
+      DISPATCH_MODE            = var.mode
+      RUNNER_ROLE_ID           = aws_iam_role.runner_io.unique_id
+      # Persons an eligibility test message may name (CONTRACT §2, ADR 5094); quarantine only, empty = refused.
+      TEST_PERSON_IDS = local.quarantine ? join(",", [for i in var.test_person_ids : tostring(i)]) : ""
+    }
+    "result-collector" = {
+      BROKER_FUNCTION_NAME = var.broker_collector_function_name
+      ARTIFACTS_BUCKET     = var.artifacts_bucket_name
+      ARTIFACTS_BASE_URL   = var.artifacts_origin
+      RUNNER_ROLE_ID       = aws_iam_role.runner_io.unique_id
+    }
+    reaper = { COLLECTOR_FUNCTION_NAME = local.collector_fn }
   }
   caps = {
     MAX_RUNNING_VMS            = tostring(var.max_running_vms)
@@ -213,6 +228,8 @@ resource "aws_iam_role" "runner_io" {
 }
 
 # Only: read toolchains + its own input, write exactly one result key. Zero EC2/KMS/Secrets/SQS rights.
+# Per-VM keys use `${aws:userid}`, which for an instance-profile session is `<role unique id>:<instance id>`
+# (`${ec2:InstanceId}` is not a documented IAM policy variable). CONTRACT §0.
 resource "aws_iam_role_policy" "runner_io" {
   name = "runner-io"
   role = aws_iam_role.runner_io.id
@@ -223,7 +240,7 @@ resource "aws_iam_role_policy" "runner_io" {
         Sid      = "ReadToolchainsAndOwnInput"
         Effect   = "Allow"
         Action   = "s3:GetObject"
-        Resource = ["${aws_s3_bucket.staging.arn}/toolchains/*", "${aws_s3_bucket.staging.arn}/jobs/$${ec2:InstanceId}/*"]
+        Resource = ["${aws_s3_bucket.staging.arn}/toolchains/*", "${aws_s3_bucket.staging.arn}/jobs/$${aws:userid}/*"]
         Condition = {
           StringEquals = { "aws:SourceVpce" = var.runner_s3_endpoint_id }
         }
@@ -232,7 +249,7 @@ resource "aws_iam_role_policy" "runner_io" {
         Sid      = "PutOwnResultOnce"
         Effect   = "Allow"
         Action   = "s3:PutObject"
-        Resource = "${aws_s3_bucket.results.arn}/results/$${ec2:InstanceId}/result.tar.zst"
+        Resource = "${aws_s3_bucket.results.arn}/results/$${aws:userid}/result.tar.zst"
         Condition = {
           StringEquals = { "aws:SourceVpce" = var.runner_s3_endpoint_id }
         }
@@ -297,6 +314,8 @@ resource "aws_launch_template" "job" {
     staging_bucket  = aws_s3_bucket.staging.bucket
     results_bucket  = aws_s3_bucket.results.bucket
     result_max_mib  = var.result_max_mib
+    runner_role_id  = aws_iam_role.runner_io.unique_id
+    mode            = var.mode # the host agent honours job.json `test` only in quarantine (CONTRACT §4, §6 step 8)
   }))
 
   tag_specifications {
@@ -397,7 +416,7 @@ resource "aws_iam_role_policy" "dispatcher" {
   role = aws_iam_role.fn["dispatcher"].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid      = "RunFromOurTemplatesOnly"
         Effect   = "Allow"
@@ -514,7 +533,14 @@ resource "aws_iam_role_policy" "dispatcher" {
         Action   = "secretsmanager:GetSecretValue"
         Resource = var.internal_hmac_secret_arn
       }
-    ]
+      ],
+      # Quarantine only (ADR 5094): read the operator-uploaded phase 4 fixtures. Live mode has no s3:GetObject at all.
+      local.quarantine ? [{
+        Sid      = "ReadTestFixturesQuarantineOnly"
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${aws_s3_bucket.staging.arn}/test-fixtures/*"
+    }] : [])
   })
 }
 
@@ -670,6 +696,101 @@ resource "aws_lambda_permission" "reaper_events" {
   function_name = aws_lambda_function.fn["reaper"].function_name
   principal     = "events.amazonaws.com"
   source_arn    = each.value
+}
+
+# ---------------------------------------------------------------- FIS Spot-interruption test (quarantine only, ADR 5094)
+# Phase 4 `spot-requeue`: the operator starts this template after inject.sh launched a Spot test VM. It interrupts only
+# Spot instances tagged shrincs:test-scenario=spot-requeue AND shrincs:test=true (FIS ANDs multiple resource tags:
+# UNVERIFIED against AWS), and the role it assumes can interrupt only instances carrying both tags.
+
+data "aws_iam_policy_document" "fis_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["fis.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "fis_spot_test" {
+  count              = local.quarantine ? 1 : 0
+  name               = "${var.name_prefix}-fis-spot-requeue-test"
+  assume_role_policy = data.aws_iam_policy_document.fis_assume.json
+  tags               = { "shrincs:role" = "test" }
+}
+
+resource "aws_iam_role_policy" "fis_spot_test" {
+  count = local.quarantine ? 1 : 0
+  name  = "interrupt-test-spot-only"
+  role  = aws_iam_role.fis_spot_test[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "InterruptTestSpotOnly"
+        Effect   = "Allow"
+        Action   = "ec2:SendSpotInstanceInterruptions"
+        Resource = "arn:aws:ec2:${var.region}:${local.account_id}:instance/*"
+        Condition = { StringEquals = {
+          "ec2:ResourceTag/shrincs:test"          = "true"
+          "ec2:ResourceTag/shrincs:test-scenario" = "spot-requeue"
+        } }
+      },
+      {
+        # DescribeInstances has no resource-level permissions or resource-tag condition keys (a tag condition would
+        # never match and FIS could not resolve its target), so it is read-only on "*".
+        Sid      = "ResolveTargets"
+        Effect   = "Allow"
+        Action   = "ec2:DescribeInstances"
+        Resource = "*"
+      }
+    ]
+  })
+}
+
+resource "aws_fis_experiment_template" "spot_requeue" {
+  count       = local.quarantine ? 1 : 0
+  description = "Phase 4 spot-requeue test: interrupt the tagged Spot test VM (quarantine only, ADR 5094)"
+  role_arn    = aws_iam_role.fis_spot_test[0].arn
+
+  action {
+    name      = "interrupt-test-spot"
+    action_id = "aws:ec2:send-spot-instance-interruptions"
+    parameter {
+      key   = "durationBeforeInterruption"
+      value = "PT2M"
+    }
+    target {
+      key   = "SpotInstances"
+      value = "test-spot-instances"
+    }
+  }
+
+  target {
+    name           = "test-spot-instances"
+    resource_type  = "aws:ec2:spot-instance"
+    selection_mode = "ALL"
+    resource_tag {
+      key   = "shrincs:test-scenario"
+      value = "spot-requeue"
+    }
+    resource_tag {
+      key   = "shrincs:test"
+      value = "true"
+    }
+  }
+
+  stop_condition {
+    source = "none"
+  }
+
+  tags = { Name = "${var.name_prefix}-spot-requeue-test", "shrincs:role" = "test" }
 }
 
 # ---------------------------------------------------------------- Budgets action: deny RunInstances at the hard ceiling

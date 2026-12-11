@@ -84,8 +84,10 @@ describe("package lambdas", () => {
     expect(u.status, u.stderr).toBe(0);
     const t = spawnSync("unzip", ["-t", join(out1, "fake-fn.zip")], { encoding: "utf8" });
     expect(t.stdout).toContain("No errors detected");
-    const run = spawnSync("node", ["--input-type=module", "-e",
-      `import(${JSON.stringify(join(unz, "index.mjs"))}).then(async (m) => console.log(JSON.stringify(await m.handler({ a: 2, b: 3 }))))`], { encoding: "utf8" });
+    // The JS runtime running this suite (Node locally, Bun in CI, which has no Node): never `node` from PATH.
+    const runner = join(tmp, "run-handler.mjs");
+    writeFileSync(runner, `import(${JSON.stringify(join(unz, "index.mjs"))}).then(async (m) => console.log(JSON.stringify(await m.handler({ a: 2, b: 3 }))))\n`);
+    const run = spawnSync(process.execPath, [runner], { encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     expect(JSON.parse(run.stdout)).toEqual({ sum: 5, h: "2d711642" });
   });

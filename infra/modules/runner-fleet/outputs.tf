@@ -57,3 +57,13 @@ output "all_function_names" {
 output "runner_io_role_arn" {
   value = aws_iam_role.runner_io.arn
 }
+
+output "runner_role_id" {
+  description = "Unique ID of shrincs-runner-io; per-VM S3 keys are <id>:<instance-id> (CONTRACT §0)."
+  value       = aws_iam_role.runner_io.unique_id
+}
+
+output "fis_spot_requeue_template_id" {
+  description = "FIS experiment template for the phase 4 spot-requeue test (quarantine only; null in live)."
+  value       = one(aws_fis_experiment_template.spot_requeue[*].id)
+}

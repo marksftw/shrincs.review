@@ -133,13 +133,17 @@ Before you start:
     ```sh
     git fetch origin main
     git log -1 --format=%s origin/main              # <PR title> (#<n>)
-    git log -1 --format=%B origin/main | git interpret-trailers --parse
-    # Agent: <tool>/<model>
-    # Task: <TASK-id>
-    # Signed-off-by: Name <email>
+    bun scripts/audit-main-trailers.ts origin/main~1..origin/main
+    # ok   <sha> <PR title> (#<n>)
+    # ok: 1 commit(s), 0 without the trailers
     ```
-    If the trailers are missing, the repo squash preset is not "Pull request title and commit details", or the
-    queue doesn't use it (ADR 5092). Fix the setting and repeat step 9 with a new test PR. Never rewrite `main`.
+    GitHub's squash puts `Signed-off-by:` (and `Co-authored-by:`) in its own last paragraph, after `Agent:`/`Task:`
+    (ADR 5093), so plain `git interpret-trailers --parse` shows only `Signed-off-by`. The audit accepts that split
+    shape on `main` only; PR commits are still gated strictly by `shrincs-gate`. Run it over any range later, e.g.
+    after an admin-bypass merge (ADR 0010 update): `bun scripts/audit-main-trailers.ts <last-audited>..origin/main`.
+    If it reports `FAIL`, the repo squash preset is not "Pull request title and commit details", the queue doesn't
+    use it (ADR 5092), or a commit reached `main` without the trailers (bypass). Fix the setting and repeat step 9
+    with a new test PR. Never rewrite `main`.
 11. [ ] **hygiene stops logging base-missing.** The repo now has a `main` base for every PR.
 
     ```sh
@@ -154,6 +158,77 @@ Before you start:
     bun run smoke -- phase-exit --phase 2 --post-main --finding <FND-id from step 9> --base $BASE
     # ... "0 failed: OK", then the post-main evidence list to tick by hand
     ```
+
+## C. Maintainer merge path (platform PRs and anything the merge-queue Lambda skips)
+
+The `merge-queue` Lambda never enqueues a PR labelled `kind:platform` or touching a platform path other than
+`baseline/**` (REQ-753, ADR 5034). Those PRs are merged by a human. `gh pr merge` (and `gh pr merge --auto`) fails
+because repo auto-merge is off and M requires the merge queue, so the maintainer adds the PR to the queue with the
+GraphQL `enqueuePullRequest` mutation. `scripts/maintainer/enqueue-pr.sh` does the checks and the call.
+
+1. **Review and approve** the PR on GitHub at its current head commit (code-owner review for CODEOWNERS paths). Note
+   the head SHA you reviewed: `gh pr view <n> -R $REPO --json headRefOid --jq .headRefOid`.
+2. **Gate green:** `shrincs-gate` from `shrincs-review-bot` is `success` on that head. Since the review fix, hygiene
+   re-runs the gate on the approval itself (`pull_request_review.submitted`), so `platform-approval-required`
+   clears within a minute. If it doesn't, check `.github/apps/README.md` "Pull request review events reach hygiene".
+3. **Enqueue**, pinned to the reviewed head:
+
+   ```sh
+   scripts/maintainer/enqueue-pr.sh <n> --repo $REPO --sha <head sha from step 1> --dry-run   # checks only
+   scripts/maintainer/enqueue-pr.sh <n> --repo $REPO --sha <head sha from step 1>
+   # PR #<n> (<repo>): head <sha>, approved by <login>, shrincs-gate success
+   # enqueued: PR #<n> at merge queue position <k> (QUEUED)
+   ```
+
+   The script refuses (exit 1, nothing enqueued) unless the PR is open, not a draft, based on the default branch,
+   approved at the current head by someone other than the author with no blocking review decision, the newest
+   `shrincs-gate` run on that head from `shrincs-review-bot` is completed/success, and the head equals `--sha`.
+   `expectedHeadOid` makes GitHub reject the enqueue if the head moved after the checks. It needs `gh` (logged in
+   as a maintainer with write access) and `jq`. Equivalent by hand:
+   `gh api graphql -f query='mutation($id: ID!, $oid: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) { mergeQueueEntry { position state } } }' -f id=<PR node id> -f oid=<head sha>`.
+4. The queue builds the group; hygiene posts `shrincs-gate` on it; the PR merges as one squash commit. Then run the
+   trailer audit (step 10): `bun scripts/audit-main-trailers.ts <merge commit>~1..<merge commit>`.
+
+**The owner's own PRs.** Nobody else can approve them while the owner is the sole maintainer, so the script refuses
+(no non-author approval). The owner merges those with the Ruleset M admin bypass (ADR 0010 and ADR 5092 updates),
+then runs the trailer audit on the result. Every bypass shows in Rule insights; use it for nothing else.
+
+UNVERIFIED: that `gh pr view --json latestReviews` includes each review's `commit.oid` in the `gh` version on the
+admin box (the script fails closed, "no approval of head", if it doesn't; upgrade `gh`).
+
+### C.1 A multi-session operator PR (several build sessions in one platform PR)
+
+When several build sessions land together (for example sessions 7, 8, 9 and 9b), the operator still opens **one
+ordinary platform PR**. Nothing about the rules above relaxes:
+
+1. **Branch.** Create an `m/<area>` branch from the current `main` (for example `m/platform-s7-s9b`). Never push the
+   build branch itself, and never open the PR from a contributor branch (`t/`, `r/`, `w/`, `a/`, ...).
+2. **One squashed commit** with the three trailers: squash the sessions' commits on the build branch into a single
+   commit whose message ends with `Agent: <agent id>`, `Task: none` and a DCO `Signed-off-by:` (exactly as in
+   CONTRIBUTING, in one trailer paragraph, so the merge squash keeps them together; ADR 5093):
+
+   ```sh
+   git switch -c m/platform-s7-s9b origin/main
+   git merge --squash <latest ckpt tag>
+   git commit -s -F PR-BODY-commit.txt     # summary + "Agent: ..." + "Task: none"; -s adds Signed-off-by
+   bun run check                            # must be green before pushing
+   git push origin m/platform-s7-s9b
+   gh pr create -R $REPO --base main --head m/platform-s7-s9b --title "platform: sessions 7-9b" --body-file PR-BODY.md
+   ```
+
+3. **Labels and gate.** The PR is `kind:platform`; hygiene posts `shrincs-gate`. It needs a human maintainer approval
+   at the head commit (and code-owner review for every CODEOWNERS path it touches: `baseline/**`, `tasks/**`,
+   `protocol/**`, `ops/**`, ...). It is merged through section C (enqueue pinned to the reviewed head), or, for the
+   owner's own PR, the documented Ruleset M admin bypass followed by the trailer audit. No other bypass.
+4. **Policy and gate code come from `main`.** `shrincs-gate` reads policy from the trusted base commit and runs the
+   deployed hygiene code, so a PR that *changes* `policy/**` or `checker/**` is judged by the old rules. Example: the
+   platform brand-asset allowance (`policy/paths.yaml` `platform_brand_assets`, ADR 0022) only applies to PRs gated
+   after it is on `main` and the hygiene Lambda is redeployed. If the old rules flag something the PR itself fixes
+   (such as `size.image-location` on `site/brand/og.svg` and `site/public/*` brand files), the maintainer records
+   that in the PR conversation and merges with the owner's Ruleset M bypass; it is not a reason to weaken the policy
+   or add a new bypass.
+5. **After the merge:** trailer audit on the merge commit (`bun scripts/audit-main-trailers.ts`), redeploy the
+   hygiene Lambda and the API/site if their code changed, then delete the `m/` branch.
 
 ## Rollback
 

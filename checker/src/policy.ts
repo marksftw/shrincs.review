@@ -16,6 +16,8 @@ export interface Policy {
   linkTypes: { version: string; types: Record<string, LinkTypeRule> };
   contentLint: { version: string; allowed_hosts: string[]; max_encoded_blob_chars: number; imperative_patterns: string[]; upstream_orgs: string[] };
   quotes: Record<string, unknown> & { version: string };
+  /** Throughput profiles (ADR 0020); see throughput.ts. */
+  throughput: { version: string; profiles: Record<string, Record<string, number>> };
 }
 
 export interface QuorumPolicy {
@@ -78,6 +80,7 @@ const FILES: Record<keyof Policy, string> = {
   linkTypes: "link-types.yaml",
   contentLint: "content-lint.yaml",
   quotes: "quotes.yaml",
+  throughput: "throughput.yaml",
 };
 
 export function loadPolicy(repoRoot: string): Policy {

@@ -1,22 +1,60 @@
 ---
 import type { GetStaticPaths } from "astro";
+import type { DerivedLead } from "@shrincs/checker";
 import Base from "../../layouts/Base.astro";
 import NodeView from "../../components/NodeView.astro";
+import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
-import { nodeIndex, repo, type NodeEntry } from "../../lib/data.ts";
+import StateLabel from "../../components/StateLabel.astro";
+import UntrustedText from "../../components/UntrustedText.astro";
+import { followUps, nodeIndex, repo, type NodeEntry } from "../../lib/data.ts";
 
-export const getStaticPaths = (() =>
-  repo.leads.map((l) => nodeIndex.get(l.data.id)).filter((n): n is NodeEntry => !!n).map((node) => ({ params: { id: node.id }, props: { node } }))) satisfies GetStaticPaths;
-const { node } = Astro.props as { node: NodeEntry };
-const lead = repo.leads.find((l) => l.data.id === node.id)!.data;
+type Props = { node: NodeEntry; followUp?: undefined } | { node?: undefined; followUp: DerivedLead };
+export const getStaticPaths = (() => [
+  ...repo.leads.map((l) => nodeIndex.get(l.data.id)).filter((n): n is NodeEntry => !!n).map((node) => ({ params: { id: node.id }, props: { node } })),
+  ...followUps.map((followUp) => ({ params: { id: followUp.id }, props: { followUp } })),
+]) satisfies GetStaticPaths;
+const { node, followUp } = Astro.props as Props;
+const lead = node ? repo.leads.find((l) => l.data.id === node.id)!.data : undefined;
+const promotes = lead?.from_follow_ups ?? [];
 ---
-<Base title={`${node.id}: ${node.title}`}>
-  <p class="text-sm"><a href="/leads/">Leads</a></p>
-  <NodeView node={node} />
-  <section aria-labelledby="outcome-h">
-    <h2 id="outcome-h">Outcome</h2>
-    <p>State: <strong>{lead.state}</strong>. Suggested task kind: <code>{lead.suggested_kind}</code>.</p>
-    <p>Resulting tasks: {(lead.resulting_tasks ?? []).length ? (lead.resulting_tasks ?? []).map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : "none yet"}.</p>
-    <p>Resulting findings: {(lead.resulting_findings ?? []).length ? (lead.resulting_findings ?? []).map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : "none yet"}.</p>
-  </section>
-</Base>
+{node && lead && (
+  <Base title={`${node.id}: ${node.title}`}>
+    <p class="text-sm"><a href="/leads/">Leads</a></p>
+    <NodeView node={node} />
+    <section aria-labelledby="outcome-h">
+      <h2 id="outcome-h">Outcome</h2>
+      <p>State: <strong>{lead.state}</strong>. Suggested task kind: <code>{lead.suggested_kind}</code>.</p>
+      {promotes.length > 0 && <p>Promotes follow-up questions: {promotes.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>)}.</p>}
+      <p>Resulting tasks: {(lead.resulting_tasks ?? []).length ? (lead.resulting_tasks ?? []).map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : "none yet"}.</p>
+      <p>Resulting findings: {(lead.resulting_findings ?? []).length ? (lead.resulting_findings ?? []).map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : "none yet"}.</p>
+    </section>
+  </Base>
+)}
+{followUp && (
+  <Base title={`${followUp.id}: follow-up question`}>
+    <p class="text-sm"><a href="/leads/">Leads</a> · <a href="/questions/">Questions</a></p>
+    <h1><span class="mono">{followUp.id}</span>: follow-up question</h1>
+    <p>State: <StateLabel state={followUp.state} />{followUp.promoted_to && <> (promoted as <Ref id={followUp.promoted_to} />)</>}.
+      Raised in <Ref id={followUp.source} /> on {followUp.created} by {followUp.credited.map((p, i) => <>{i > 0 && ", "}<Person id={p} /></>)}.
+      Suggested task kind: <code>{followUp.suggested_kind}</code>{followUp.severity_guess && <>; severity guess: {followUp.severity_guess}</>}.</p>
+    <p class="text-sm muted">This is a proposed lead derived from a merged deliverable. It is not a task: triage promotes it (or drops it) with a <code>LEAD-</code> file.
+      It earns no points; the credit is attribution only.</p>
+    <section aria-labelledby="fu-title-h">
+      <h2 id="fu-title-h">Title</h2>
+      <UntrustedText plain text={followUp.title} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
+    </section>
+    <section aria-labelledby="fu-q-h">
+      <h2 id="fu-q-h">Question</h2>
+      <UntrustedText text={followUp.question} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
+    </section>
+    <section aria-labelledby="fu-why-h">
+      <h2 id="fu-why-h">Why it matters</h2>
+      <UntrustedText text={followUp.why} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
+    </section>
+    <section aria-labelledby="fu-t-h">
+      <h2 id="fu-t-h">Touches</h2>
+      <ul class="list-disc pl-6">{followUp.targets.map((t) => <li><Ref id={t} withTitle /></li>)}</ul>
+    </section>
+  </Base>
+)}

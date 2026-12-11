@@ -23,13 +23,13 @@ function clientFor(env: TestEnv): TaskApiClient {
 }
 
 function port(env: TestEnv, maintainers: number[] = []) {
-  const trusted = { sha: "x", policy, governance: { maintainers: maintainers.map((id) => ({ id, login: `m${id}` })), badges: [], tier_overrides: [], conflicts: [] } } as unknown as TrustedConfig;
+  const trusted = { sha: "x", policy, governance: { maintainers: maintainers.map((id) => ({ id, login: `m${id}` })), badges: [], exceptions: [], conflicts: [] } } as unknown as TrustedConfig;
   return makeTaskApiPort(clientFor(env), { repo: "shrincsnet/shrincs.review" } as GitHubClient, new PeopleCache(), trusted, { delivery: "d-1" } as NormalizedEvent);
 }
 
-async function person(env: TestEnv, id: number, login: string, employers: string[] = []): Promise<string> {
+async function person(env: TestEnv, id: number, login: string): Promise<string> {
   const t = await env.signIn(id, login);
-  await env.req("PUT", "/api/v1/me/profile", { token: t, body: { employers, funders: [], capability: { tracks: ["cryptography"], tools: [] } } });
+  await env.req("PUT", "/api/v1/me/profile", { token: t, body: { capability: { tracks: ["cryptography"], tools: [] } } });
   return t;
 }
 
@@ -61,10 +61,10 @@ describe("coAuthorIds", () => {
 describe("hygiene approvers port", () => {
   it("lets two independent T3 approvals pass the gate; involved T3s do not count", async () => {
     const env = makeEnv();
-    await person(env, 1001, "proposer", ["acme"]);
+    await person(env, 1001, "proposer");
     await person(env, 1002, "t3a");
     await person(env, 1003, "t3b");
-    await person(env, 1004, "colleague", ["acme"]);
+    await person(env, 1004, "colleague");
     await person(env, 1005, "coauth");
     await env.internal("/internal/events", { type: "pr.opened", pr: 30, author: 1001 });
     env.ctx.db.prepare("UPDATE people SET tier = 'T3' WHERE id IN (1002, 1003, 1004, 1005)").run();
@@ -75,11 +75,12 @@ describe("hygiene approvers port", () => {
     expect(ok).toEqual([{ user_id: 1002, tier: "T3", involved: false }, { user_id: 1003, tier: "T3", involved: false }]);
     expect(evaluateGate(taskPr(ok.map((a) => ({ ...a, maintainer: false }))), policy).reasons).not.toContain("approval-required");
 
-    // Shared employer with the author, and a resolved co-author (noreply ID), are involved.
+    // A resolved co-author (noreply ID) is involved. There is no employer/funder rule any more (ADR 0019).
     const withCo = [{ message: trailers("Co-authored-by: coauth <1005+coauth@users.noreply.github.com>\n") }];
     const bad = await p.approvers(30, [1002, 1004, 1005], { author: 1001, commits: withCo });
-    expect(bad.map((a) => [a.user_id, a.involved])).toEqual([[1002, false], [1004, true], [1005, true]]);
-    expect(evaluateGate(taskPr(bad.map((a) => ({ ...a, maintainer: false }))), policy).reasons).toContain("approval-required");
+    expect(bad.map((a) => [a.user_id, a.involved])).toEqual([[1002, false], [1004, false], [1005, true]]);
+    const one = bad.filter((a) => a.user_id !== 1004);
+    expect(evaluateGate(taskPr(one.map((a) => ({ ...a, maintainer: false }))), policy).reasons).toContain("approval-required");
   });
 
   it("fails closed: no subject means only maintainers can be uninvolved; API errors propagate", async () => {
@@ -89,7 +90,7 @@ describe("hygiene approvers port", () => {
     const p = port(env, [1101]);
     expect((await p.approvers(31, [1101, 1102])).map((a) => a.involved)).toEqual([false, true]);
     const broken = makeTaskApiPort(new TaskApiClient({ base: "https://api.shrincs.test", secret: async () => "wrong-key", retries: 0, sleep: async () => {}, fetch: async (url, init) => env.app.request(new URL(url).pathname, init) }),
-      { repo: "r/r" } as GitHubClient, new PeopleCache(), { sha: "x", policy, governance: { maintainers: [], badges: [], tier_overrides: [], conflicts: [] } } as unknown as TrustedConfig, { delivery: "d" } as NormalizedEvent);
+      { repo: "r/r" } as GitHubClient, new PeopleCache(), { sha: "x", policy, governance: { maintainers: [], badges: [], exceptions: [], conflicts: [] } } as unknown as TrustedConfig, { delivery: "d" } as NormalizedEvent);
     await expect(broken.approvers(31, [1102], { author: 1101, commits: [] })).rejects.toThrow(/401/);
   });
 

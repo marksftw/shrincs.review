@@ -467,3 +467,435 @@ Previous list plus **0014, 5005**.
 
 ### Open PROPOSED ADRs
 Previous list plus **5093**.
+
+## Session 6 (2026-12-10, phase 4: runner fleet readiness)
+
+Next checkpoint tag: `ckpt-17`. Kickoff: operator message (phase 4). Budget $75 / 3 h.
+
+| Time (UTC) | Event |
+|---|---|
+| ~20:10 | Start from `ckpt-16` (aa88b37). Gaps 1–3 confirmed: `images/runner` is README + all-`UNVERIFIED` manifest; `check-isolation.sh` is an unrun skeleton with a TODO for the 412 check; no dispatcher-side test path exists; no quarantine path (`enable_runner_fleet` is all-or-nothing and webhook-ingest forwards PR events as soon as the queue exists). |
+| ~20:30 | Contract `infra/images/runner/CONTRACT.md` (323319a). Four worktree agents: (C) fleet mode + dispatcher test jobs + FIS + ADR 5094; (B) host agent + harness entrypoint + nftables; (A) bake scripts + pins; (D) isolation suite + phase 4 operator scripts. Lead: ADRs 5095/5096, runbook, integration. |
+
+Findings so far (pre-existing, not caused by this session):
+- `job_templates["harness-untrusted"].memory_gib = 16` on a 16 GiB `c7a.2xlarge`: a container limit equal to VM RAM
+  leaves the host agent nothing. The agent clamps to `MemTotal − 1.5 GiB` (tighter, not weaker).
+- DNS Firewall: S3 regional names answer with a CNAME; the default redirection inspection would block the chain
+  under the `*.` block rule, so runners could not resolve their own buckets. Fixed by trusting redirection on the
+  ALLOW rule only (UNVERIFIED against AWS).
+- `${ec2:InstanceId}` in the `shrincs-runner-io` policy is not a documented IAM policy variable; if it does not
+  resolve, every runner GET/PUT is denied. Changed (20:40Z, contract §0) to `${aws:userid}` =
+  `<role-unique-id>:<instance-id>`, so per-VM keys are `jobs/<role-id>:<iid>/…`, `results/<role-id>:<iid>/…`. The
+  phase 4 `ok` test proves it on AWS.
+| ~20:50 | All four merged; contract mismatches fixed by lead (harness tag key, preallocated work volume, flat host report, envs/prod outputs, bake record without the SSO session name). `bun run check` green. |
+| ~20:55 | Independent security review of the whole diff: no live-mode path from job content to host/network/creds; 9 findings (false-GO paths in the phase 4 logic, log spoofing of host markers, bake cleanup/privacy, quarantine cap/quota edge cases). Two fix agents. |
+| ~21:15 | Fixes merged; `bun run check` green (963 unit, 142 e2e). Checkpoint `ckpt-17`. |
+
+## Hand-off (session 6, 2026-12-10)
+
+Latest checkpoint: **ckpt-17** (`build/2026-12-10`; `integration` equals it). Nothing in this session ran against
+AWS or GitHub. Runbook: **`docs/runbooks/runner-fleet.md`** (launch step 22 points to it).
+
+### What changed
+1. **Bake** (`infra/images/runner/`, ADR 5095): `bake.sh` (deploy box, AWS CLI) launches one VM in the bake subnet,
+   no instance profile, no inbound rule, bundle by presigned URL + sha256, results over the serial console; trap
+   terminates the VM, deletes the SG and the bundle (by version) and deregisters unfinished AMIs, also by tag
+   `shrincs:bake-id` after an interrupt. `provision.sh`: Canonical 26.04, apt-signed packages, rootless Podman as
+   `runner` (uid 1001), harness rootfs via `mmdebstrap` (no registry), `Delegate=cpu cpuset io memory pids` verified
+   by reading back container limits, nftables, agent install, sshd/snapd/unattended-upgrades purged, root fs < 3 GiB
+   enforced, manifest to `manifests/<ami-name>.json`. `pins.json` (verified / apt-signed / tofu-recorded). The old
+   placeholder `manifest.json` is gone. Phase 7 toolchains: out of scope.
+2. **Host agent** (`infra/images/runner/agent/`): Python stdlib, own SigV4; never unpacks on the host; preallocated
+   4 GiB / 200 000-inode ext4 loop volume; rootless `podman run --network none --read-only --cap-drop ALL
+   --security-opt no-new-privileges --pids-limit --memory(=swap) --cpus --user 1000:1000 --tmpfs /tmp:noexec`;
+   memory clamped to `MemTotal − 1.5 GiB`; single `If-None-Match: *` PUT; quarantine-only self tests
+   (`host-isolation`, `second-put`, `hang-host`, hold ≤ 300 s) written to a separate `host.txt` member.
+   `run-harness.sh` = ADR 5096 contract (`sh run.sh` per touched evidence dir).
+3. **Quarantine mode** (ADR 5094): root var `runner_fleet_mode` (default `quarantine`). Quarantine: webhook-ingest not
+   wired to the jobs queue, no dispatcher/collector broker, dispatcher drops non-test messages, runs operator test
+   messages (fixtures from `test-fixtures/<sha256>.tar.gz`, sha-checked), FIS spot-interruption template, eligibility
+   test limited to `runner_test_person_ids`. Live: the reverse. Collector never sends test rows to GitHub or the
+   public artifacts bucket. Dispatcher now writes `job.json` (the VM's ready marker) for every job.
+4. **Fixes to existing design** (findings): per-VM S3 keys use `${aws:userid}` (= `<role-id>:<instance-id>`) instead
+   of the undocumented `${ec2:InstanceId}`; DNS Firewall allow rule trusts the S3 CNAME chain; webhook-ingest no
+   longer 502s on `JOB_QUEUE_URL=disabled`; reaper no longer re-sends `job-started` for test rows.
+5. **Tests**: `infra/tests/isolation/check-isolation.sh` (host and container, required-id lists, JSON summary);
+   `infra/tests/phase4/` (`make-fixtures`, `upload-fixtures`, `inject`, `wait-job`, `console`, `read-result.ts`,
+   `run-phase4.sh`, `cleanup`). No shellcheck/bats here: vitest + stub `aws`/commands + `bash -n`
+   (`runner-agent`, `runner-bake`, `phase4`, `runner-contract`, `policy/runner-mode` tests).
+
+### Operator command sequence (details and expected output in the runbook)
+```bash
+infra/images/runner/bake.sh --account 097610387654 --dry-run
+infra/images/runner/bake.sh --account 097610387654            # → runner_ami_id = "ami-…"; commit manifests/<name>.json
+# tfvars: enable_runner_fleet = true; runner_fleet_mode = "quarantine"; runner_ami_id = "ami-…";
+#         runner_test_person_ids = [<GitHub id not in people>]
+bun run package
+tofu -chdir=infra/envs/prod plan -var-file=launch.tfvars -out=runner-q.plan   # compare with runbook §2/§9.1
+tofu -chdir=infra/envs/prod apply runner-q.plan
+infra/tests/phase4/make-fixtures.sh --staging <staging>.s3.us-east-1.amazonaws.com --results <results>.s3.us-east-1.amazonaws.com
+infra/tests/phase4/upload-fixtures.sh
+# maintainer: POST /api/v1/admin/prs/999999/approve-runner {"head_sha":"<A>","reason":"phase-4 test"}
+infra/tests/phase4/run-phase4.sh all --pr 999999 --approved-sha <A> --other-sha <B> --author-id <id>
+#   → PHASE4 GO (exit 0); attach infra/tests/phase4/evidence/<utc>.txt to the infra PR
+infra/tests/phase4/cleanup.sh
+# go/no-go (runbook §5), then runner_fleet_mode = "live"; plan (runbook §6/§9.2); apply; canary PR
+```
+
+### Plan changes to expect
+- **Quarantine apply:** creates only `module.runner_fleet[0].*` (list in runbook §9.1) and the runner alarms in
+  `module.observability`. Also, independent of the flag: in-place
+  `module.network.aws_route53_resolver_firewall_rule.allow_buckets` (redirection action) and `source_code_hash` on
+  webhook-ingest, reconciler, sweeper and `module.web_host.aws_lambda_function.deployer` (shared S3 adapter; bundle
+  contents compared with ckpt-16). `envs/mail` mail-forwarder: same hash-only update. No broker, no KMS change.
+- **Quarantine → live:** creates `broker-dispatcher`/`broker-collector` (+ alarms); updates the bot KMS key policy
+  (signers), webhook-ingest env + role policy, dispatcher env + role policy, the six launch templates; destroys the
+  three FIS resources (runbook §9.2).
+- **API host release:** not needed (`api/` unchanged). **Site:** no change.
+
+### UNVERIFIED and TOFU
+- TOFU (recorded at first bake, promote into `pins.json`): base AMI ID; apt keyring sha256. Recorded-only: harness
+  rootfs tar sha256 (not reproducible).
+- UNVERIFIED against AWS/Ubuntu: `${aws:userid}` form for instance-profile sessions (the `ok` test proves it);
+  `TRUST_REDIRECTION_DOMAIN` fixing S3 resolution; FIS tag AND-matching; Ubuntu 26.04 package names, Podman flags
+  (`--log-driver k8s-file` rootless, bind options, `--memory` units), `mkfs.ext4 -E root_owner`, mmdebstrap hook
+  behaviour; snapshot `FullSnapshotSizeInBytes`; console-output size; Python 3.13/3.14 (tested on 3.12); `nft -c`
+  only parsed (not loaded). Nothing in the AMI has booted.
+
+### Known gaps / findings
+- `job_templates["harness-untrusted"].memory_gib = 16` equals the VM's RAM; the agent clamps (tighter). Consider
+  `memory_gib = 14` in the module.
+- Test rows never exercise a real GitHub check run; the live canary (runbook §6) covers that path. `hang` proves
+  the `timed_out` conclusion recorded by the collector, not its GitHub post.
+- A job with > 50 evidence dirs fails as `too-many-evidence-dirs` in the row/log only (no check run).
+- The protocol text for executable evidence (`run.sh` entry point, ADR 5096) is not written: owner's protocol change.
+- If no Spot capacity exists, the `spot` test reports FAIL (retry later) instead of proving the requeue.
+- No SSM on runners: debugging is console + result log only.
+- Spec 03 §3.2 says build/checker VMs have IAM "None"; the design (and the module) give them the minimal
+  `shrincs-runner-io` profile — the existing owner decision, unchanged.
+
+### Open PROPOSED ADRs
+Previous list plus **5094, 5095, 5096**.
+
+## Session 7 (2026-12-10, owner content requests and operator backlog)
+
+Next checkpoint tag: `ckpt-18`. Kickoff: session 7 (Part A items 1–4, 13, 12; Part B 5–11). Budget $40 / 150 min.
+
+| Time (UTC) | Event |
+|---|---|
+| ~22:38 | Start from `ckpt-17`. `main-136adba.bundle` sha256 matches `/work/inputs/main.sha256` (9e7504ba…5a71). Merged `main` (136adba) into the branch; only BUILD-LOG conflicted (kept ours). `bun run check` green (971 unit, 160 e2e). |
+| ~22:42 | Five worktree agents: items 1+2 (join line, protocol 0.3.0), 13 (follow-ups, ADR 0016), 3 (AGENTS.md), 12 (sign-protocol, ADR 0017), Part B 5–11. Lead: item 4 + ADR 0015, integration. |
+| ~22:45 | item4 committed (abcf5b4): name removed from all tracked files, neutral funding statement, `neutral-project.test.ts`. |
+| ~22:50 | Merged item 3 (9b5054c), item 12 (f0f67d1), items 1+2 (c69ba65, fb239cf; conflicts in launch.md, protocol/README.md, site.spec.ts resolved). |
+| ~22:57 | Merged item 13 (68f3833); import-list conflicts; protocol 0.3.0 copy + hash regenerated. Merged Part B (de6b33f … 3143d2b), no conflicts. `bun run check` green (1064 unit, 166 e2e). |
+| ~23:00 | Independent review of the whole session diff: no critical issue. Fixed: follow-up rate limit/dedupe bypass by back-dated `created` (gate keeps tree-wide follow-up errors; added records must be dated within 3 days); raw follow-up text on node pages; reviews of redacted findings; sign-protocol signing bytes a pre-existing older tag doesn't cover. Commits 889b66c, b2397f9. Protocol hash now 2760f548…65d7. `bun run check` green (1069 unit, 166 e2e). |
+
+## Hand-off (session 7, 2026-12-10)
+
+Latest checkpoint: **ckpt-18** (`build/2026-12-10`; `integration` equals it). Nothing in this session ran against
+AWS or GitHub. One PR `build/2026-12-10` → `main`; the operator opens it with `PR-BODY.md` (working tree, not
+committed). The PR also carries ckpt-17 (session 6), which never reached `main`.
+
+### What changed (commits; details in PR-BODY.md)
+- item4 `abcf5b4`: former sponsor removed from every tracked file; neutral funding statement; `neutral-project.test.ts`;
+  ADR 0015 (owner decisions 1–4 with the spec REQs each departs from: REQ-501, 503 (part), 511, 512, 1322, C6, 01 §5.2,
+  §12 rows, §16 rows 1–2, 03 §1.1/threat model).
+- item1 `c69ba65`: join line "Get https://shrincs.review/protocol.txt and tell me the next steps."; `/protocol.txt`
+  route; integrity next to the line and on `/join`; smoke `KEY_PAGES`.
+- item2 `fb239cf`: protocol **0.3.0** (no consent conversation; DCO, MIT, agent declaration, stop kept as rules);
+  `protocol.txt.minisig` deleted (stale); `checker/src/minisign.ts`, signature-aware `/status`, `/join`, API status
+  (`minisign_signed`, `last_signed_version`).
+- item3 `9b5054c`: `AGENTS.md` (SHRINCSNET context, not protocol), linked from README/CONTRIBUTING, test.
+- item13 `68f3833` + `b2397f9`: follow-up questions (ADR 0016), protocol 6.12–6.16, derived `LEAD-auto-*`,
+  `GET /api/v1/follow-ups`, snapshot `follow_ups`, board/questions/leads pages, validator + gate rules.
+- item12 `f0f67d1` + `889b66c`: `bun run sign-protocol <version>` (ADR 0017).
+- item5 `de6b33f` EventBridge pattern; item6 `817b486` ruleset M admin bypass always; item7 `dffe6a0` split-trailer
+  audit (`scripts/audit-main-trailers.ts`); item8 `39a8861` comments; item9 `5fc9495` disabled queues no-op;
+  item10 `957f6c5` gate re-evaluates on review submitted/dismissed; item11 `3143d2b` `scripts/maintainer/enqueue-pr.sh`.
+
+### Operator and owner steps, in order
+1. **Owner, before signing:** read protocol 0.3.0. Decide whether Part 2 A2 should allow read-only `*.shrincsnet.com`
+   (explorer/REST); today protocol-bound agents cannot use the signet that AGENTS.md describes. Any text change → new
+   hash (re-copy to `versions/`, regenerate `SHA256SUMS` and the README hash) before signing.
+2. **Merge the PR** (maintainer path: approve, gate green, `scripts/maintainer/enqueue-pr.sh <pr> --sha <head>`, or
+   the admin bypass).
+3. **API host release and site deploy together** from the merge commit (`api/` changed; site alone shows a hash
+   mismatch on `/status`, never a false signature claim).
+4. **Owner signs on their own machine:** prerequisites `gpg.format ssh`, `user.signingkey`,
+   `gpg.ssh.allowedSignersFile`, `minisign`, `gh` authenticated; then
+   `bun run sign-protocol 0.3.0 --key <minisign-secret-key> --dry-run`, then without `--dry-run`. It tags
+   `protocol-v0.3.0` (needs the ruleset bypass for protected protocol tags), signs, verifies both, pushes only the tag,
+   opens `m/protocol-sign-v0-3-0` with both `.minisig`. Merge it, then rebuild the site (shows 0.3.0 signed).
+   First real use: do the dry run; the script has only been tested against stubs.
+5. **Infra:** compare live state first —
+   `aws events describe-rule --name shrincs-review-sensitive-changes --query EventPattern` (module assumes no top-level
+   `source`, `detail-type` + `detail.$or`), the `M-main` bypass via `gh api repos/$REPO/rulesets/<id>` (RepositoryRole
+   5, always), the bot App subscribes to `pull_request_review` (`.github/apps/README.md`). Then `bun run package`,
+   `tofu plan`, apply. After apply: `webhook.fanout-failed` stops, `webhook.route-disabled` info lines appear.
+6. After merges: `bun scripts/audit-main-trailers.ts <range>`, especially after admin-bypass merges.
+7. Runner fleet: unchanged from session 6 (`docs/runbooks/runner-fleet.md`).
+
+### Plan changes to expect
+- Sensitive-changes rule: none if the live pattern has the assumed structure.
+- `module.github[0].github_repository_ruleset.main`: in-place, `bypass_actors` added (or none if set by hand).
+- `source_code_hash`: webhook-ingest, hygiene; possibly merge-queue, orchestrator, sweeper (bundle `checker/src/pr.ts`
+  and, for hygiene, `checker/src/follow-ups.ts`).
+- Plus the session-6 (ckpt-17) quarantine-apply changes listed in that hand-off.
+
+### Known gaps
+- Protocol 0.3.0 unsigned until step 4; `/protocol.txt` trusts TLS + origin (file carries verification steps).
+- Follow-ups: amendments adding follow-ups to old records bounded only by the per-PR cap; list-position IDs rely on
+  review for append-only; per-PR cap counts already-merged entries in amended files; word-overlap dedupe only;
+  snapshot follow-ups use their own envelope boundary; content export carries raw front matter.
+- `enqueue-pr.sh` needs `jq` and a `gh` whose `latestReviews` carries `commit.oid`.
+- Admin role `actor_id` 5 assumed (GitHub built-in). Admin bypass `always` lets an admin merge without checks
+  (owner decision, ADR 0010/5092 updates).
+- KMS pattern omits custom-key-store calls and `RetireGrant` (per the operator's list).
+- Review-event gate re-evaluation: a narrow out-of-order approve/dismiss race could post a stale success; the
+  merge_group evaluation re-checks.
+- `sign-protocol` CI refusal checks only `CI` and `GITHUB_ACTIONS`.
+
+### Open PROPOSED ADRs
+Unchanged from session 6. New this session, all ACCEPTED (owner decision): 0015, 0016, 0017; updates to 0010, 5092, 5093.
+
+## Session 8 (2026-12-10, hard rule, onboarding, BIP context, throughput profiles, link previews)
+
+Next checkpoint tag: `ckpt-19`. Kickoff: session 8 (items 0, 0b, 3, 2, 1). Budget $40 / 120 min. Session 7 goes to
+`main` as its own PR; this session's commits sit on top of `ckpt-18` as a second PR.
+
+| Time (UTC) | Event |
+|---|---|
+| ~23:25 | Start from `ckpt-18` (88a9edb). Three worktree agents: 0b code/site/data (ADR 0019), item 1 throughput (ADR 0020), item 2 share image. Explore audit of GitHub write calls. Lead owns protocol.txt, AGENTS.md. |
+| ~23:37 | item0 committed: F4 rewritten + 1.2 h, AGENTS.md Hard rules box, CONTRIBUTING, PR template tick (`pr.org-only-tick`), GOVERNANCE Moderation, Lambda GitHub client org guard, enqueue-pr.sh, OpenTofu validations, `hard-rules.test.ts`, ADR 0018. |
+| ~23:39 | item0b (protocol) committed: consent with two modes, Part 3 sign-in/eligibility with exact status lines, Part 4 setup for eligible only, no employer/funder declaration. |
+| ~23:40 | item3 committed: AGENTS.md §7 SHRINCS BIP; R0 does not match BIP 0.2.0. |
+| ~23:52 | Lead `bun run check` green on items 0/0b-protocol/3 (1082 unit, 166 e2e). Cherry-picked item2 (3df6195, share image + meta). |
+| ~23:58 | Cherry-picked item1 (throughput profiles, ADR 0020). Unit 1106 green, validate ok. Waiting on 0b code agent. |
+| ~23:55 | Cherry-picked item0b code (e309ffa); conflicts in PR template, CONTRIBUTING, api/README, ops.ts, people.ts, snapshot.ts, person page resolved (kept hard-rule tick + throughput, dropped tier-override and self-declarations). `bun run check` green (1126 unit, 174 e2e). |
+| ~23:58 | Independent review of the session diff: exceptions only expired on GET /me; checker counted expired exceptions; validator gaps; protocol poll wording. Fixed in 7b99f52 (1129 unit). |
+
+## Hand-off (session 8, 2026-12-10)
+
+Latest checkpoint: **ckpt-19** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub. This
+is the **second PR**: session 7 (`ckpt-18`, 88a9edb) goes to `main` first; this session's commits sit directly on it.
+`PR-BODY.md` (working tree, not committed) is for this PR; session 7's body is kept as `/work/PR-BODY-session-7.md`.
+
+### Commits (one per item; details in PR-BODY.md)
+- item0 `b0d2000`: no writes outside the `shrincsnet` org (F4 rewritten + 1.2 h; AGENTS.md Hard rules box;
+  CONTRIBUTING; PR-template tick enforced by `pr.org-only-tick`; GOVERNANCE Moderation; Lambda GitHub-client guard,
+  `enqueue-pr.sh`, OpenTofu validations; `hard-rules.test.ts`; ADR 0018).
+- item0b `4b69957` (protocol), `e309ffa` (code), `7b99f52` (review fixes): consent with two modes, sign-in before
+  setup, status lines, `/me` standing fields, exceptions list (replaces tier-overrides + `tier-override` control),
+  no employer/funder/author-tie declarations (migration v4), ADR 0019.
+- item3 `1182e4c`: AGENTS.md §7 SHRINCS BIP; R0 does not match BIP 0.2.0.
+- item2 `3df6195`: share image, icons, OG/Twitter meta, generator + sha256 manifest.
+- item1 `1c214d3`: throughput profiles, ADR 0020.
+
+Protocol 0.3.0 hash now `248d44f720e9ff08b7a639a18d045cbbb0210438c16a8a2e38b4a7206bd8aa81` (still unsigned).
+
+### Item 0 audit: GitHub writes the platform could make outside the org
+No current write targets a repository outside `shrincsnet`. Every Lambda write goes to `CONTENT_REPO`, and a fork's
+`head_repo` is parsed but never written to. The guard in `infra/lambdas/lib/github.ts` now refuses other owners in one
+place. Remaining findings, for the owner and operator:
+1. **GraphQL mutations** (`enqueuePullRequest`, the sweeper's label mutations) are allowed by endpoint (`/graphql`).
+   Their node IDs come from reads in the org repository; the App installation scope is the real limit.
+2. **App-level calls** (`/app/installations/{id}/access_tokens`, hook redelivery) are allowed by path. The broker
+   checks only that `CONTENT_REPO` looks like an owner/name pair. Recommended: check that the installation's
+   `account.login` is `shrincsnet`.
+3. **`GITHUB_API_BASE`** can be overridden by env and is never validated, so it could redirect bearer tokens. Assert
+   it is unset or `https://api.github.com` in production.
+4. **The orchestrator config** skips `readEnv`, so it has no repo-shape check. The client guard now covers it; still
+   worth routing through `readEnv`.
+5. **`scripts/sign-protocol/core.ts`** pushes the tag and branch to the git remote (default `origin`) and runs
+   `gh pr create` without an owner check. It is run by the owner by hand. Recommended: verify that the remote URL
+   matches `github.com[:/]shrincsnet/` and pass `--repo`.
+6. **`.github/workflows/site.yml`** publishes releases to `github.repository` with no
+   `if: github.repository_owner == 'shrincsnet'` condition. On a fork it writes only to the fork. Not changed here
+   (workflows are not edited on the build branch); add the condition on `main`.
+7. Egress allow-lists limit hosts, not owners. Only the orchestrator and the API host sit behind the proxy.
+
+### Recommendation to the owner: R1 baseline (item 3)
+**Yes, an R1 baseline pinning the BIP head is warranted**, once the PR has settled a little. The authors submitted
+`bitcoin/bips` PR 2407 (Version 0.2.0, Draft) on 2026-12-10, and they call its `shrincs.py` "the normative source for
+the algorithms". R0 pins `SHRINCS/shrincs-bip` at `5a6878a0`, where the reference implementation is a different blob
+(`2f5dc84e`, 1,907 lines) from the one at the BIP head (`414ed01c`, 1,975 lines). Reviewing R0 alone would mean
+reviewing text that is no longer the proposal. Findings against R0 stay valid for R0; an R1 run does not erase them.
+What it would involve, as a governed baseline update (maintainer-approved platform PR, CODEOWNERS on `baseline/`):
+1. **Choose the commit.** The PR head moves while it is in review. Either pin `7bfbd444…` now, or wait for a quiet
+   period (no head pushes for a week or so) and pin that.
+2. **New pins under `baseline/R1/`:**
+   - the BIP text `bip-XXXX.md`, `bip-XXXX/docs/state.md` and `bip-XXXX/impl/shrincs.py` from `SHRINCS/bips` at that
+     head, with git blob IDs (not file copies; F6);
+   - if wanted, a matching `SHRINCS/shrincs-bip` commit for tests and vectors, which are not in the submission;
+   - a decision on whether the other R0 pins (implementations, Security-Analysis, CHECKSIGMUX, which has moved to its
+     own repository) carry over unchanged or are re-pinned;
+   - record `Version: 0.2.0` in the pin.
+3. **Re-scope the review.** Map graph `spec/` nodes and open tasks from `SHRINCS.md` line references to the new file.
+   Decide which open findings need a "still applies at R1?" check (a task kind already exists for statement checks).
+   Regenerate or re-fingerprint the test vectors if the generator changed.
+4. **Process.** Write an ADR for the R0→R1 transition. The protocol already says review uses the active baseline
+   (10.1), so its text needs no change unless pins are named. Publish the recompute in the feed (REQ-312). Then
+   announce on the site only; nothing goes outside the organisation (F4).
+
+### Operator and owner steps, in order
+1. Merge the session-7 PR, then this one (maintainer path).
+2. **Before the API release:**
+   - Back up the DB. Migration v4 drops columns and cannot be undone; rolling back to the old API build after v4 has
+     run fails.
+   - Run `SELECT scope FROM controls WHERE scope LIKE 'tier:%'`. These are leftover `tier-override` rows: move any
+     that should continue into `governance/exceptions.yaml`, then delete them.
+3. **API host release and site deploy together.** Policy and governance files are read at API start, so the new
+   `policy/throughput.yaml`, `governance/throughput.yaml`, `governance/exceptions.yaml` and `rates-3` need the
+   release. Later edits to those files need a restart; expiry dates do not.
+4. Lambdas: `bun run package`, then `tofu plan`. Expect `source_code_hash` changes for every Lambda that bundles
+   `lib/github.ts`, and for hygiene (`checker/src/pr.ts`, `gate.ts`). The new variable validations add no resources.
+5. Owner: re-read protocol 0.3.0 (hash above), then follow the session-7 signing steps (`bun run sign-protocol 0.3.0`
+   with `--dry-run` first).
+6. GitHub: check that the label `kind:exception` exists and that the new issue form appears.
+
+### Known gaps
+- Profiles publish `questions_per_day`, `pushes_per_hour` and `submissions_per_day`, but nothing enforces them yet.
+- Emergency `throughput` grants, like other `control.*` actions, do not survive an audit-log rebuild.
+- An exception applies within one authenticated call or one timer sweep, not instantly. A `governance/` change still
+  needs an API restart before it is read.
+- `pr.org-only-tick` is an attestation: anyone can tick it. Enforcement is the guard in code plus moderation.
+- Brand PNGs use the generator's own deflate, because `node:zlib` output differs between Node and Bun.
+- e2e port 4329 collides between concurrent worktrees; use `E2E_PORT` when running in parallel.
+
+### Open PROPOSED ADRs
+Unchanged from session 7. New this session, all ACCEPTED (owner decision): 0018, 0019, 0020. ADR 4004 is marked
+superseded in part by 0019.
+| ~00:08 | 7b99f52 verified in a fresh clone (`checkpoint-verify.sh`: ALL CHECKS PASSED, 1129 unit, 174 e2e). BUILD-LOG commit, re-verify, ff `build/2026-12-10`, tag **ckpt-19**. |
+
+## Session 9 (2026-12-11, baseline R1 and SHRINCSNET testing context)
+
+Next checkpoint tag: `ckpt-20`. Kickoff: session 9 (items 1–4). Budget $35 / 120 min. This session's commits sit on
+`ckpt-19` as the third PR (after sessions 7 and 8).
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:00 | Start from `ckpt-19` (89c4046). Inputs `/work/inputs/r1`: `sha256sum -c SHA256SUMS` all OK. Recomputed git blob ids of all 23 file copies (SHA-1; SHA-256 for CHECKSIGMUX): **23/23 match `facts.json`**. `bip-XXXX/impl/shrincs.py` and `docs/state.md` `cmp`-identical to shrincs-bip `4a01ad5`. |
+| ~00:05 | Two fork worktree agents: item 3 drift check, item 4 SHRINCSNET testing. Lead does items 1 and 2. |
+| ~00:12 | item4 cherry-picked (5d9572e). |
+| ~00:15 | item1 committed (6ceb8b1): 33 R1 pins cut by an out-of-repo generator from R0 + `facts.json`. Gitleaks hook flagged the blob id of `src/descriptor/key.rs` (false positive); tagged `# gitleaks:allow`. item3 cherry-picked (d456cca). |
+| ~00:17 | item2 committed (b2b2c80): six seed tasks (leads need a question/finding `derived-from`, so written as tasks, `source: baseline-change`). |
+| ~00:19 | Full check found one failure (api real-repo: R1 seed task scope was maintainer-trusted, so no envelope). Fixed in f2b057a with the template `baseline: R0` wording. |
+| ~00:22 | `bun run check` green on f2b057a: 1165 unit, 176 e2e, validate 0 errors. |
+
+## Hand-off (session 9, 2026-12-11)
+
+Latest checkpoint: **ckpt-20** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub. This
+is the **third PR**, on top of session 8's (`ckpt-19`). `PR-BODY.md` (working tree, not committed) is for this PR;
+session 8's body is `/work/PR-BODY-s8.md`.
+
+### Commits (one per item)
+- item4 `5d9572e`: AGENTS.md testing-rules box, §7 "Testing on SHRINCSNET" (endpoints, faucet PoW/limits, MCP tools,
+  reproduction on regtest from `PIN-R1-net-node` or on the signet, evidence); BIP section renumbered §8; review-form
+  "Live-network testing" checklist and finding `test_network:` field (template generator); content flags
+  `content.mainnet-address`, `content.wallet-secrets`.
+- item1 `6ceb8b1`: baseline R1 (ADR 0021). 33 pins; `CURRENT` = R1; spec-version map
+  (`baseline/R1/README.md`, `spec-versions.json`, `/baseline/` page); coverage plan; THIRD_PARTY R1 notes; AGENTS.md
+  §1.2; pin schema optional `lane`, `branch`, `upstream_pr` (`owner/name PR n`, F5), `upstream_state`.
+- item3 `d456cca`: `bun run drift` (`scripts/ops/upstream-drift.ts`), GET-only `gh api` guard, report to
+  `ops/drift/<date>.md|json`, runbook `docs/runbooks/upstream-drift.md` (weekly), 22 tests with stubbed `gh`;
+  `ops/**` is a platform path and in CODEOWNERS.
+- item2 `b2b2c80` + fixes `f2b057a`: seed tasks TASK-000116..121 (LEAD-A..E and re-pin), templates name the active
+  baseline.
+
+### Verified inputs
+`SHA256SUMS` OK. Git blob ids recomputed for all 23 file copies: 23/23 equal `facts.json`. Every R1 commit and path
+blob comes from `facts.json`; no spec or as-deployed pin has an `unverified` path.
+
+### What changes when this merges (read before merging)
+1. **The 115 R0 tasks become `stale-baseline`.** Holders get `baseline-updated-finish-or-release`; the queue holds
+   only the six R1 tasks until TASK-000121 (re-pin) is worked. This is the existing task machine (01 §4); if the owner
+   wants the queue kept open, the alternative is to merge R1 pins first and flip `baseline/CURRENT` in a later PR.
+2. Findings, reviews and coverage notes keep `baseline: R0` and are unaffected (validate: 0 errors). Their 13
+   `pin.blob-unverified` flags stay (R0 is immutable); all of the cited blobs equal the values the audit found.
+3. **Licence:** at `4a01ad5` SHRINCS.md's Copyright section no longer names the reference code and
+   `impl/shrincs.py` has no header. `PIN-R1-bip-impl` records `license: none stated`; THIRD_PARTY says quote at most
+   50/150 words. Protocol 6.7 still lists `impl/shrincs.py` under 300/800; the stricter limit complies with both.
+   Owner decision wanted.
+
+### Operator and owner steps, in order
+1. Merge sessions 7 and 8 first, then this PR (maintainer approval; `baseline/**` and `tasks/**` are CODEOWNERS /
+   REQ-755 gated, so approving the PR approves R1 and the six seed tasks).
+2. Before merging, check that TASK-000116..121 do not collide with task IDs the live API has issued since the seed
+   (`SELECT max(id) FROM tasks`); renumber if they do.
+3. API release + site deploy together (the API reads `baseline/CURRENT` and the pins at start).
+4. Feed: publish the REQ-312 recompute notice (rule change: baseline R0 → R1, old and new versions) — needs the API.
+5. Not done here (need GitHub or the runner fleet): the 02 §7.4 carry-forward job over cited line ranges; the
+   revision-matrix / V-up regeneration at R1 (trusted image build regenerates `vectors/*.csv` and checks the
+   fingerprints in `PIN-R1-bip-vectors`); confirm on GitHub that `bitcoin/bips` PR 2407 head is still `7bfbd444`.
+6. Weekly from now: `bun run drift` with a read-only token (runbook `docs/runbooks/upstream-drift.md`). Nothing it
+   finds goes outside the organisation.
+
+### For protocol 0.3.1 (owner signs 0.3.0 unchanged; protocol.txt not touched)
+1. **6.7 and 10.1 name R0** ("Cite with baseline R0 and pin IDs (PIN-R0-<key>)", "the active baseline (R0)"): make
+   them "the active baseline (`baseline/CURRENT`)". Until then the protocol text and R1 disagree; templates already
+   say the active baseline.
+2. 6.7 quotation limits for `impl/shrincs.py` at R1 (licence change above).
+3. 10.1 scope: add the as-deployed lane (`PIN-R1-net-*`) explicitly.
+4. From item 4 (`/work/handoff-item4.md`): A2 read hosts `shrincsnet.com`, `mempool.shrincsnet.com`,
+   `faucet.shrincsnet.com` (and content-lint `allowed_hosts`); an allowed action for signet/regtest testing (Electrum
+   reads, faucet claims within limits, broadcast / `wallet_send` on the signet only); the MCP server may be connected
+   by the operator and its output is data (4.4); building and running pinned upstream source on regtest (F3 covers
+   only prebuilt binaries); the testing rules as F-rules (plus never reusing a SHRINCS counter); evidence rule for
+   network reproductions; bump template versions with these.
+
+### Known gaps
+- R1 was cut by a one-off generator outside the repo (`/work/tmp-r1/cut-r1.ts`, from R0 files + `facts.json`), not by
+  the seed generators (ADR 0014). The pin files are the source of truth.
+- `bip_window` of non-spec implementation pins are still short or unverified (TASK-000119).
+- `PIN-R1-bip-pr` does not pin the eight `img/*.svg` figures (blobs are in the inputs; not needed for review).
+- The bdk-dev wallet's `25e48a0e…` fingerprint is truncated in the inputs.
+- `content.mainnet-address` / `content.wallet-secrets` lint only record bodies, not `findings/*/evidence/`.
+- Open PROPOSED ADRs unchanged; new ADR 0021 ACCEPTED (owner decision).
+
+## Session 9b (2026-12-11, conformance fixes and the first-party node)
+
+Next checkpoint tag: `ckpt-21`. Kickoff: session 9b (items 1–3). Budget $15 / 45 min. Sits on `ckpt-20`; the operator
+opens sessions 7, 8, 9 and 9b as one squashed `m/` PR (runbook C.1).
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:25 | Start from `ckpt-20` (5f9bcfe). Cause of CI run 48679013039: runner-bake sets `PATH=${bin}:/usr/bin:/bin`; in CI Node/Bun live in the toolcache, so the `env node` stub fails (an `env bun` stub would too). |
+| ~00:29 | item1 `ab59f78`: stub via `/bin/sh` + `process.execPath`; package-lambda handler via `process.execPath`; undici proxy-tunnel assertion Node-only (fails under Bun: Bun's undici ignores the dispatcher). Proof: node removed from PATH (symlink farm of /usr/bin minus node), vitest run by `bun` directly (no bun-node shim), `SHRINCS_TEST_SYSTEM_PATH` pointing at the farm: 79 files, 1169 passed, 1 skipped. |
+| ~00:30 | item2 `e3d0b50`: `platform_brand_assets` (exact paths, caps), m/-branch platform PRs only; runbook C.1; ADR 0022. |
+| ~00:33 | item3: protocol 0.3.0 amended (2.3, A4, A8, A9, F3, F5, F6, 6.7), new hash `534b4710…115f`; ADR 0023; `first_party` pin field + validator; AGENTS/CONTRIBUTING/THIRD_PARTY; `first-party.test.ts`. |
+| ~00:40 | `bun run check` green on the working tree with item 3: 1175 unit, 176 e2e, validate 0 errors. item3 committed `ae73255`. |
+
+## Hand-off (session 9b, 2026-12-11)
+
+Latest checkpoint: **ckpt-21** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub.
+`PR-BODY.md` (working tree, not committed) is now the **combined body for sessions 7, 8, 9 and 9b**, one squashed
+operator PR from an `m/<area>` branch (runbook `docs/runbooks/creating-main.md` C.1). Earlier per-session bodies stay
+in `/work/PR-BODY-session-7.md`, `/work/PR-BODY-s8.md`, `/work/PR-BODY-s9.md`.
+
+### Commits
+- item1 `ab59f78`: tests need no `node` on PATH (runner-bake stub, package-lambda handler, Node-only proxy-tunnel
+  assertion skipped under Bun, `no-node-shebang.test.ts`).
+- item2 `e3d0b50`: `platform_brand_assets` in `policy/paths.yaml` + `size.brand-asset`; runbook C.1; ADR 0022.
+- item3 `ae73255`: first-party `shrincsnet/bitcoin-dev` (protocol 2.3, A4, A8, A9, F3, F5, F6, 6.7); ADR 0023;
+  `first_party` pin field; docs; `first-party.test.ts`.
+
+**Protocol 0.3.0 hash now `534b471090c37b72794ddbe1872438a753a35daa69675cff3d92fd974c15115f`** (still unsigned).
+
+### Operator and owner steps
+See `PR-BODY.md` "Operator and owner steps". Key points: the gate judges by `main`'s policy, so the combined PR still
+shows `size.image-location` on the brand files until merged + hygiene redeployed (owner Ruleset M bypass, then the
+trailer audit); owner re-reads 0.3.0 (new 2.3/A8/A9) before `bun run sign-protocol 0.3.0`.
+
+### Known gaps / judgement calls
+- A9 reads the owner's "building the node from source is fine" as also allowing running the build and its tests on
+  local regtest (ADR 0023 Consequences); the owner may narrow it before signing.
+- F4's text is unchanged as instructed; A8 implies the operator forks `shrincsnet/bitcoin-dev` to their account (same
+  pattern as the shrincs.review fork in A3). If the owner wants that spelled out in F4's "routes" sentence, it is a
+  one-line change and a new hash.
+- Under Bun the undici `ProxyAgent` tunnel assertion is skipped (Bun's undici ignores the dispatcher); it runs only
+  where Node runs the suite. The Lambda runtime is Node, so a Node CI job is the only place it is checked.
+- `bun run check` itself goes through `bun run`, which provides a `node` shim to Bun when Node is missing; the no-node
+  proof ran vitest directly with Bun to avoid that shim.
+- For protocol 0.3.1: unchanged list from session 9 (R0 named in 6.7/10.1, `impl/shrincs.py` limits, as-deployed
+  scope, `*.shrincsnet.com` hosts and signet testing actions).
+- Open PROPOSED ADRs unchanged; new 0022, 0023 ACCEPTED.

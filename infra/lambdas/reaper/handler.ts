@@ -79,7 +79,8 @@ export class Reaper {
         out.push(`timed-out:${j.job_id}`);
         continue;
       }
-      if (j.check_run_id === undefined && this.age(j.started_at) > this.d.config.checkGraceSeconds) {
+      // Test rows (quarantine) never get a check run, so there is nothing to re-send for them.
+      if (j.check_run_id === undefined && !j.test && this.age(j.started_at) > this.d.config.checkGraceSeconds) {
         await this.d.invokeCollector({ type: "job-started", instance_id: iid });
         out.push(`check-resent:${j.job_id}`);
       }

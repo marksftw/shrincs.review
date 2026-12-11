@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { CHECK_NAME, handleHygiene, parsePrForm, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
+import { normalize, routesFor, sideRoutesFor } from "../webhook-ingest/core.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
-const FORM = "## Record\n\n```\ntask: TASK-000001\nlease: 7\nfinding: FND-000010\nreview: none\nsubject: none\n```\n";
+const FORM = "## Record\n\n```\ntask: TASK-000001\nlease: 7\nfinding: FND-000010\nreview: none\nsubject: none\n```\n\n- [x] No writes outside the `shrincsnet` organisation: neither I nor my agent created anything outside it.\n";
 const MSG = "FND-000010 sec: claim\n\nbody\n\nAgent: claude-code/claude-opus-5-5\nTask: TASK-000001\nSigned-off-by: A <a@users.noreply.github.com>\n";
 const FINDING = "---\nid: FND-000010\ntitle: A short claim\nclaim: The bound is loose.\nfinding_type: sec\nclaimed_severity: low\n---\nDetails.\n";
 
-function fake(over: { pr?: Partial<PrDetails>; api?: Partial<TaskApiPort> } = {}) {
+function fake(over: { pr?: Partial<PrDetails>; api?: Partial<TaskApiPort>; gh?: Partial<GithubPort> } = {}) {
   const calls: { checks: unknown[]; labels: unknown[]; closed: [number, string][]; events: Record<string, unknown>[] } = { checks: [], labels: [], closed: [], events: [] };
   const pr: PrDetails = { number: 5, head_sha: "b".repeat(40), head_ref: "t/TASK-000001/7/FND-000010", title: "FND-000010 sec: a short claim summary", body: FORM, author_id: 42, author_login: "alice", ...over.pr };
   const github: GithubPort = {
@@ -22,6 +23,7 @@ function fake(over: { pr?: Partial<PrDetails>; api?: Partial<TaskApiPort> } = {}
     postCheckRun: async (r) => void calls.checks.push(r),
     setLabels: async (_n, c) => void calls.labels.push(c),
     close: async (n, reason) => void calls.closed.push([n, reason]),
+    ...over.gh,
   };
   const api: TaskApiPort = {
     verifyLease: async () => ({ valid: true, reason: "ok", in_grace: false, kind: "area-review", reserved_ids: ["FND-000010"] }),
@@ -90,5 +92,80 @@ describe("hygiene handler", () => {
     const { deps, calls } = fake();
     await handleHygiene(ev("pull_request.closed"), deps);
     expect(calls.checks).toEqual([]);
+  });
+});
+
+// pull_request_review.submitted / dismissed re-evaluate the PR (a maintainer approval clears platform-approval-required).
+describe("hygiene re-evaluates on review events", () => {
+  const MAINT = 99;
+  const PLATFORM_FILES = [{ path: "infra/modules/x/main.tf", status: "modified" as const, bytes: 100 }];
+  const review = (action: string, state: string, pr = 5): NormalizedEvent => ({
+    kind: `pull_request_review.${action}`, delivery: "d-rev", repo: "example/repo", sender: { id: MAINT, login: "maint" },
+    review: { pr, state, user_id: MAINT, commit_id: "b".repeat(40) },
+  });
+  const platformPr = (approved: boolean) =>
+    fake({
+      pr: { head_ref: "m/fix-x", title: "infra: fix x", state: "open" },
+      gh: {
+        listFiles: async () => PLATFORM_FILES,
+        listApprovals: async () => (approved ? [{ user_id: MAINT }] : []),
+        isMaintainer: async (id) => id === MAINT,
+      },
+      api: { approvers: async (_pr, ids) => ids.map((user_id) => ({ user_id, tier: "T3" as const, involved: false })) },
+    });
+  const reasons = (c: unknown) => /reasons: ([^\n]*)/.exec((c as { output: { summary: string } }).output.summary)?.[1] ?? "";
+
+  it("before the approval the gate reports platform-approval-required; a maintainer approval clears it", async () => {
+    const before = platformPr(false);
+    expect((await handleHygiene(review("submitted", "commented"), before.deps)).evaluated).toEqual([]); // comment only: no calls
+    expect(before.calls.checks).toEqual([]);
+    const r0 = await handleHygiene(review("dismissed", "dismissed"), before.deps);
+    expect(r0.evaluated).toEqual([5]);
+    expect(reasons(before.calls.checks[0])).toContain("platform-approval-required");
+
+    const after = platformPr(true);
+    const r = await handleHygiene(review("submitted", "approved"), after.deps);
+    expect(r.evaluated).toEqual([5]);
+    expect(after.calls.checks).toHaveLength(1);
+    expect(after.calls.checks[0]).toMatchObject({ name: CHECK_NAME, head_sha: "b".repeat(40) });
+    expect(reasons(after.calls.checks[0])).not.toContain("platform-approval-required");
+  });
+
+  it("dismissing the approval re-evaluates too (the reason comes back)", async () => {
+    const { deps, calls } = platformPr(false);
+    await handleHygiene(review("dismissed", "dismissed"), deps);
+    expect(calls.checks).toHaveLength(1);
+    expect(reasons(calls.checks[0])).toContain("platform-approval-required");
+  });
+
+  it("a review never closes the PR or records intake; closed PRs and other review actions are ignored", async () => {
+    const invalid = fake({ pr: { state: "open" }, api: { verifyLease: async () => ({ valid: false, reason: "lease-expired", kind: "area-review" }) } });
+    const r = await handleHygiene(review("submitted", "approved"), invalid.deps);
+    expect(r).toEqual({ evaluated: [5], closed: [], intake: [] });
+    expect(invalid.calls.checks).toEqual([expect.objectContaining({ conclusion: "failure" })]);
+    expect(invalid.calls.closed).toEqual([]);
+    expect(invalid.calls.events).toEqual([]);
+    const closed = fake({ pr: { state: "closed" } });
+    expect((await handleHygiene(review("submitted", "approved"), closed.deps)).evaluated).toEqual([]);
+    expect(closed.calls.checks).toEqual([]);
+    const other = fake();
+    await handleHygiene(review("edited", "approved"), other.deps);
+    await handleHygiene(review("submitted", "approved", 0), other.deps);
+    expect(other.calls.checks).toEqual([]);
+  });
+
+  it("end to end from the webhook payload: routed to hygiene (and merge-queue), normalized with the PR number", async () => {
+    const payload = {
+      action: "submitted", repository: { full_name: "example/repo" }, sender: { id: MAINT, login: "maint" },
+      review: { id: 1, state: "approved", user: { id: MAINT, login: "maint" }, commit_id: "b".repeat(40) },
+      pull_request: { number: 5, head: { sha: "b".repeat(40) } },
+    };
+    expect(routesFor("pull_request_review", "submitted", payload)).toEqual(["hygiene"]);
+    expect(sideRoutesFor("pull_request_review", "submitted", payload, { siteWorkflowPath: "x", platformRepo: "example/repo" })).toEqual(["merge-queue"]);
+    const ev = normalize("pull_request_review", "d-rev-2", payload);
+    expect(ev.review).toEqual({ pr: 5, state: "approved", user_id: MAINT, commit_id: "b".repeat(40) });
+    const { deps, calls } = platformPr(true);
+    expect((await handleHygiene(ev, deps)).evaluated).toEqual([5]);
+    expect(reasons(calls.checks[0])).not.toContain("platform-approval-required");
   });
 });

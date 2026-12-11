@@ -45,6 +45,32 @@ export const JOB_TYPES: Record<string, JobTypeSpec> = {
 /** Boot + staging allowance added to the container timeout before the reaper calls a job overdue. */
 export const BOOT_GRACE_MIN = 10;
 
+/** Phase 4 test scenarios (infra/images/runner/CONTRACT.md §2; ADR 5094). Accepted only in quarantine mode. */
+export const TEST_SCENARIOS = ["ok", "isolation", "tarbomb-size", "tarbomb-inodes", "spot-requeue", "hang", "eligibility"] as const;
+export type TestScenario = (typeof TEST_SCENARIOS)[number];
+export const SELFTESTS = ["host-isolation", "second-put", "hang-host"] as const;
+export type Selftest = (typeof SELFTESTS)[number];
+
+/** `test` on a job row. Test rows carry `pr: 0`, `head_sha: TEST_SHA`, `author_id: 0` and never touch GitHub. */
+export interface TestSpec {
+  scenario: TestScenario;
+  fixture_sha256?: string;
+  selftest: Selftest[];
+  hold_seconds: number;
+  /** Overrides the reaper deadline (minutes after launch) for this row only. */
+  deadline_minutes?: number;
+}
+
+/** Upper bound of `hold_seconds` (CONTRACT §2); the host agent clamps to the same value. */
+export const HOLD_MAX_SECONDS = 300;
+/** Power-off / termination allowance after a test VM's hold, before a finished test row stops counting as a VM. */
+export const HOLD_SLACK_SECONDS = 120;
+
+export const TEST_PR = 0;
+export const TEST_SHA = "0".repeat(40);
+/** Evidence layout the phase 4 fixtures use (CONTRACT §3). */
+export const TEST_EVIDENCE_DIRS = ["findings/FND-999999/evidence"] as const;
+
 export interface JobRecord {
   kind: "job";
   job_id: string;
@@ -76,6 +102,10 @@ export interface JobRecord {
   spot_interrupted_at?: string;
   terminated_at?: string;
   requeued?: boolean;
+  /** `evidence_dirs` written to job.json (CONTRACT §3); copied to the on-demand re-run. */
+  evidence_dirs?: string[];
+  /** Present only on phase 4 test rows (quarantine mode). */
+  test?: TestSpec;
   /** DynamoDB TTL (epoch seconds). */
   expires_at: number;
 }
@@ -135,6 +165,23 @@ export async function jobByInstance(table: JobsTablePort, instanceId: string): P
   return j && j.kind === "job" ? j : undefined;
 }
 
+export const MAX_EVIDENCE_DIRS = 50;
+const EVIDENCE_RE = /^(findings\/FND-[0-9]{1,9}\/evidence)\/./;
+export const EVIDENCE_DIR_RE = /^findings\/FND-[0-9]{1,9}\/evidence$/;
+
+/**
+ * Sorted, unique `findings/FND-<digits>/evidence` dirs of the touched paths (CONTRACT §3). Never truncated: the
+ * caller refuses more than MAX_EVIDENCE_DIRS (`too-many-evidence-dirs`) rather than run a subset.
+ */
+export function evidenceDirs(paths: readonly string[]): string[] {
+  const s = new Set<string>();
+  for (const p of paths) {
+    const m = EVIDENCE_RE.exec(p);
+    if (m && !p.split("/").includes("..")) s.add(m[1]!);
+  }
+  return [...s].sort();
+}
+
 export function utcDay(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
@@ -144,19 +191,41 @@ export function jobTypesFor(paths: string[], enabled: readonly string[]): string
   return enabled.filter((t) => JOB_TYPES[t] && paths.some((p) => matchAny(p, JOB_TYPES[t]!.globs)));
 }
 
-/** Job-hours charged to `day`: actual runtime for finished jobs, the full timeout for running ones. */
+/**
+ * Job-hours charged to `day`: actual runtime for finished jobs, the full timeout for running ones. A test row is
+ * also charged its `hold_seconds` (the VM holds before powering off after the result is in).
+ */
 export function jobHoursUsed(jobs: JobRecord[], day: string): number {
   let h = 0;
   for (const j of jobs) {
     if (j.day !== day || !j.started_at) continue;
-    if (j.state === "RUNNING") h += (JOB_TYPES[j.job_type]?.timeout_min ?? 90) / 60;
-    else if (j.finished_at) h += Math.max(0, Date.parse(j.finished_at) - Date.parse(j.started_at)) / 3_600_000;
+    if (j.state === "RUNNING") h += (JOB_TYPES[j.job_type]?.timeout_min ?? 90) / 60 + (j.test?.hold_seconds ?? 0) / 3600;
+    else if (j.finished_at) h += (Math.max(0, Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000 + (j.test?.hold_seconds ?? 0)) / 3600;
   }
   return h;
 }
 
-export function runningCount(jobs: JobRecord[]): number {
-  return jobs.filter((j) => j.state === "RUNNING").length;
+/**
+ * Whether the row's VM may still be running. RUNNING rows always; a terminal test row that had a VM until
+ * `finished_at + hold_seconds + HOLD_SLACK_SECONDS` (the row is DONE when the result lands; the VM then holds and
+ * powers off). Without `finished_at` the bound starts at the reaper deadline instead. Real rows end with their VM.
+ */
+export function vmMayBeAlive(j: JobRecord, now: Date): boolean {
+  if (j.state === "RUNNING") return true;
+  if (!j.test || !TERMINAL.has(j.state) || (!j.instance_id && !j.started_at)) return false;
+  const tail = (j.test.hold_seconds + HOLD_SLACK_SECONDS) * 1000;
+  let end: number;
+  if (j.finished_at) end = Date.parse(j.finished_at);
+  else if (j.deadline_at) end = Date.parse(j.deadline_at);
+  else if (j.started_at) end = Date.parse(j.started_at) + ((JOB_TYPES[j.job_type]?.timeout_min ?? 90) + BOOT_GRACE_MIN) * 60_000;
+  else return true; // had an instance, no time recorded: count it (fail closed on the cap)
+  if (Number.isNaN(end)) return true;
+  return now.getTime() < end + tail;
+}
+
+/** VMs counted against MAX_RUNNING_VMS (see vmMayBeAlive). */
+export function runningCount(jobs: JobRecord[], now: Date): number {
+  return jobs.filter((j) => vmMayBeAlive(j, now)).length;
 }
 
 /** Check-run name for a job type. Never a required check (01 §5.9: harness results are informational). */

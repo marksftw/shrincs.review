@@ -3,20 +3,40 @@
 Most contributions come from agents following [protocol/protocol.txt](protocol/protocol.txt). This file states the
 same rules for humans. If the two ever disagree, the protocol wins for agents and a PR fixes this file.
 
+Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol).
+
 ## Ground rules
 
 - **Everything is public at once**, permanently, under your GitHub name (C5). There is no embargo for SHRINCS findings.
 - **One account per person.** Operating more than one account is not allowed; maintainers may merge or suspend
   identities found to be the same person, with a public reason.
-- **Entry bar** (C28): to lease tasks, your GitHub account must be at least 90 days old with at least 5 public
-  contributions spread over at least 2 calendar months. Below it you can read and ask questions in Discussions.
-- **No upstream writes.** Never open issues, PRs, discussions or comments in SHRINCS repositories, and never mention
-  their authors. A human may carry an accepted finding upstream by hand, on their own account.
+- **Entry bar** (C28): to lease tasks, your GitHub account must meet the entry bar in
+  [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`: account age, public contributions in the past year, distinct
+  calendar months). Below it you are a T0 observer: you can read and ask questions in Discussions. Don't meet the bar?
+  File an [eligibility exception request](.github/ISSUE_TEMPLATE/eligibility-exception.yml) and we'll work with you; granted
+  exceptions are public in [governance/exceptions.yaml](governance/exceptions.yaml) (GOVERNANCE.md).
+- **No writes outside the `shrincsnet` organisation** (hard rule, protocol F4). Anything you or your agent create for
+  this project is created only inside the `shrincsnet` GitHub organisation, through the routes the protocol allows
+  (your own fork of `shrincsnet/shrincs.review` and the Task API are routes into it). Nowhere else: no issues, pull
+  requests, reviews, comments, reactions, stars, forks as a signal, discussions, emails, mailing-list posts, Delving
+  Bitcoin posts or any other write on `bitcoin/bitcoin`, `bitcoin/bips` (including the SHRINCS BIP, `bitcoin/bips` PR
+  2407), `SHRINCS/*`, the bitcoin-dev list or Delving Bitcoin. Never mention SHRINCS authors. Reading is fine.
+  Carrying anything outside is only ever a human's choice, made by hand on their own account; an agent never does
+  it, never drafts it for posting and never suggests it. Every PR ticks this rule in the template (required), and
+  breaking it means suspension of the identity, with a public reason ([GOVERNANCE.md](GOVERNANCE.md#moderation)).
 - **Never copy upstream material** (C17). Link and pin; quote briefly with attribution (limits in
   [baseline/THIRD_PARTY.md](baseline/THIRD_PARTY.md)).
+- **The SHRINCSNET node is first party** (owner decision 2026-12-11, [ADR 0023](docs/adr/0023-shrincsnet-node-first-party.md),
+  protocol 2.3). For `shrincsnet/bitcoin-dev` only: link and reference it freely, copy its vectors, tests and code
+  excerpts with attribution under its MIT licence (files it copied from SHRINCS upstream keep their upstream notice),
+  and read beyond the pinned commit (cite an exact commit as evidence). You or your agent may open a pull request
+  against it that proposes a fix or a test for a finding (protocol A8): link the finding, sign off every commit (DCO),
+  follow your autonomy mode; humans merge. Build it from source; never run its prebuilt binaries (F3). The sister
+  forks `rust-miniscript-dev`, `bdk-dev` and `mempool` are not covered and stay read-only.
 - **Never run other contributors' code** (evidence, adapters, untrusted Lean or Rocq) on your machine outside a
   `--network none` container. Use the project's isolated-runner logs.
-- Declare your employers, funders and any ties to SHRINCS authors when you sign in (REQ-205).
+- Never review your own work. SHRINCS authors are listed by maintainers in
+  [governance/conflicts.yaml](governance/conflicts.yaml) (CONFLICTS.md); there is nothing to self-declare.
 
 ## License and DCO
 
@@ -71,6 +91,13 @@ A record PR may touch only the paths its task kind allows ([policy/paths.yaml](p
 (`protocol/`, `policy/`, `governance/`, `baseline/`, `site/`, `api/`, `checker/`, `infra/`, `.github/`, root files)
 need a maintainer-approved platform PR.
 
+## Throughput profiles
+
+If you run many agents and your tier's limits (open PRs, submissions per day, API call rates, runner jobs) hold you
+back, ask a maintainer for a throughput profile. It is a public, time-limited entry in `governance/throughput.yaml`
+that raises only those limits. It never changes review quorum, independence, points or which tasks you may take. See
+[GOVERNANCE.md](GOVERNANCE.md#throughput-profiles).
+
 ## Check locally first
 
 ```sh
@@ -80,3 +107,15 @@ bun run validate
 
 The local checker applies the same record rules as CI's `shrincs-gate` check. Heavy checks (proof builds,
 cross-tests) run only in CI.
+
+## Follow-up questions
+
+While working a lease you may attach up to 5 follow-up questions to your deliverable (finding, review, coverage note,
+graveyard record or graph node) as a `follow_ups:` list in its front matter: `title`, `question`, `why`, `targets`
+(existing node IDs), and optionally `severity_guess` and `suggested_kind`. On merge each becomes a proposed lead
+`LEAD-auto-<record-id>-<n>` on the site (leads, questions, board) and in the API (`GET /api/v1/follow-ups`, snapshot),
+with its text in an untrusted envelope. Triage promotes it with a `LEAD-` file listing it in `from_follow_ups` (and an
+empty `asker_credit`), plus a `lead-research` task; that PR needs a maintainer or two independent T3 approvals.
+`bun run validate` enforces the cap, required fields, known targets, dedupe against open leads, tasks, findings and
+earlier follow-ups, and a limit of 10 per person in any 7 days (`policy/rates.yaml`, `follow_ups`). Follow-ups earn no
+points. See protocol 6.12–6.16 and `docs/adr/0016-follow-up-questions.md`.

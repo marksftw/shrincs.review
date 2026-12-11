@@ -233,6 +233,11 @@ resource "aws_route53_resolver_firewall_rule" "allow_buckets" {
   firewall_domain_list_id = aws_route53_resolver_firewall_domain_list.runner_allow.id
   firewall_rule_group_id  = aws_route53_resolver_firewall_rule_group.runner.id
   priority                = 100
+  # S3 regional names answer with a CNAME chain (<bucket>.s3.us-east-1.amazonaws.com -> s3-r-w.us-east-1.amazonaws.com).
+  # With the default INSPECT_REDIRECTION_DOMAIN the chain target is evaluated again and hits block-all, so runners could
+  # not resolve their own buckets. TRUST_REDIRECTION_DOMAIN trusts the answer's chain only after the *queried* name
+  # matched this exact allow list; it is set on this ALLOW rule only. UNVERIFIED against AWS (no live resolver test yet).
+  firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"
 }
 
 resource "aws_route53_resolver_firewall_rule" "block_everything_else" {

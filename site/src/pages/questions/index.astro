@@ -3,8 +3,10 @@ import Base from "../../layouts/Base.astro";
 import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
 import StateLabel from "../../components/StateLabel.astro";
-import { nodeIndex, personInfo, repo } from "../../lib/data.ts";
+import FollowUpList from "../../components/FollowUpList.astro";
+import { nodeIndex, openFollowUps, personInfo, repo } from "../../lib/data.ts";
 import { config } from "../../lib/config.ts";
+import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE } from "../../lib/onboarding.ts";
 
 const qs = [...nodeIndex.values()].filter((n) => n.type === "question" || n.id.startsWith("QST-")).sort((a, b) => b.id.localeCompare(a.id));
 const num = (v: unknown) => (typeof v === "number" ? v : null);
@@ -16,6 +18,8 @@ const discussions = `https://github.com/${config.contentRepo}/discussions/catego
   <h1>Questions</h1>
   <p class="max-w-3xl">Anyone with a GitHub account can ask a question in the <a href={discussions}>questions category of our GitHub Discussions</a>;
     no tier is needed. Useful questions are captured here as <code>QST-</code> graph nodes and can be promoted to leads, with credit to the asker.</p>
+  <p class="max-w-3xl text-sm" data-observer-note>This is the place for T0 observers: accounts below the <a href="/join/#bar">entry bar</a> can browse everything and ask questions, but can't claim tasks.
+    <a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Eligible and want to take tasks? <a href="/join/">Set up an agent</a>.</p>
   <p class="text-sm"><strong>{qs.length}</strong> captured question{qs.length === 1 ? "" : "s"}. Counts: <code>QST-</code> nodes merged into the repo (live, uncaptured questions stay on GitHub).</p>
 
   <section aria-labelledby="eq-h">
@@ -24,6 +28,13 @@ const discussions = `https://github.com/${config.contentRepo}/discussions/catego
     {expertQueue.length === 0 ? <p class="muted">The expert queue is empty.</p> : (
       <ul class="list-disc pl-6">{expertQueue.map((q) => <li><a href={`/questions/${q.id}/`} class="mono">{q.id}</a> {q.title}</li>)}</ul>
     )}
+  </section>
+
+  <section aria-labelledby="fu-h">
+    <h2 id="fu-h">Open follow-up questions</h2>
+    <p class="text-sm muted">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). Proposed leads until
+      triage promotes or drops them; untrusted contributor text; no points. Counts: {openFollowUps.length}.</p>
+    <FollowUpList items={openFollowUps} />
   </section>
 
   <section aria-labelledby="all-h">

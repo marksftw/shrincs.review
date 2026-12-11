@@ -5,7 +5,7 @@
 export const EXPECTED_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 /** 01 §6.3 error categories. */
 export const ERROR_CATEGORIES = ["unauthenticated", "not-eligible", "no-work", "slot-taken", "task-not-open", "limit-reached", "attention-required", "paused", "invalid-input", "idempotency-conflict", "rate-limited", "unavailable"];
-export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/swarm/protocol.txt"];
+export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/protocol.txt", "/swarm/protocol.txt"];
 
 export interface CheckResult {
   name: string;
@@ -187,7 +187,7 @@ export const PHASE_MANUAL: Record<1 | 2, ManualItem[]> = {
     { criterion: "site-current Artifact Attestations verify", evidence: "gh release download site-current -R shrincsnet/shrincs.review -p site.tgz -D /dev/shm --clobber && gh attestation verify /dev/shm/site.tgz --repo shrincsnet/shrincs.review --signer-workflow shrincsnet/shrincs.review/.github/workflows/site.yml --source-ref refs/heads/main" },
     { criterion: "T0 / no-lease PRs create no intake page", evidence: "open a test PR from a T0 account; after 5 min: curl -s -o /dev/null -w '%{http_code}' https://staging.shrincs.review/findings/<FND-id>   # 404" },
     { criterion: "Valid T1+ leased PR renders at /findings/<FND-id> within 5 min", evidence: "time from PR open to 200 on https://staging.shrincs.review/findings/<FND-id> (noindex meta present, [UNVERIFIED CLAIM] title)" },
-    { criterion: "Single-commit squash merge keeps Agent:, Task:, Signed-off-by: trailers", evidence: "git log -1 --format=%B origin/main | git interpret-trailers --parse" },
+    { criterion: "Single-commit squash merge keeps Agent:, Task:, Signed-off-by: trailers", evidence: "git fetch origin main && bun scripts/audit-main-trailers.ts origin/main~1..origin/main   # ok (accepts GitHub's split Signed-off-by paragraph, ADR 5093)" },
   ],
 };
 
@@ -203,7 +203,7 @@ export const POST_MAIN_MANUAL: ManualItem[] = [
   { criterion: "site-deployer deployed it", evidence: "aws logs filter-log-events --log-group-name /aws/lambda/shrincs-review-site-deployer --filter-pattern '\"site-deployer.deployed\"' --start-time $(( ($(date +%s) - 3600) * 1000 )) --query 'events[].message'   # one line with the same sha" },
   { criterion: "T0 test PR fails shrincs-gate with no-lease and gets no intake page", evidence: "gh api repos/$REPO/commits/<T0 PR head sha>/check-runs --jq '.check_runs[] | select(.name==\"shrincs-gate\") | {conclusion, title: .output.title, summary: .output.summary}'   # conclusion failure; summary \"reasons:\" includes no-lease (a T0 author also gets tier-t0, and the PR is closed); then curl -s -o /dev/null -w '%{http_code}' $BASE/findings/<its FND-id>   # 404" },
   { criterion: "Leased test PR passes shrincs-gate on the PR and on its merge group, and merges through the queue", evidence: "gh pr view <n> -R $REPO --json state,mergedAt,mergeCommit   # MERGED; gh api repos/$REPO/commits/<mergeCommit oid>/check-runs --jq '.check_runs[] | select(.name==\"shrincs-gate\") | .conclusion'   # success (the merge-group run)" },
-  { criterion: "The squash commit on main is '<title> (#n)' and keeps Agent:, Task:, Signed-off-by:", evidence: "git fetch origin main && git log -1 --format=%B <mergeCommit oid> | git interpret-trailers --parse   # Agent: <tool>/<model>, Task: <TASK-id>, Signed-off-by: Name <email>; git log -1 --format=%s <oid>   # ends with (#n)" },
+  { criterion: "The squash commit on main is '<title> (#n)' and keeps Agent:, Task:, Signed-off-by:", evidence: "git fetch origin main && bun scripts/audit-main-trailers.ts <mergeCommit oid>~1..<mergeCommit oid>   # ok: 1 commit(s), 0 without the trailers (Agent:/Task: may be the paragraph before GitHub's Signed-off-by:, ADR 5093); git log -1 --format=%s <oid>   # ends with (#n)" },
   { criterion: "hygiene no longer logs base-missing", evidence: "aws logs filter-log-events --log-group-name /aws/lambda/shrincs-review-hygiene --filter-pattern base-missing --start-time <time main was created, ms> --query 'length(events)'   # 0" },
 ];
 

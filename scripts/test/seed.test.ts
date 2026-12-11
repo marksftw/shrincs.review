@@ -1,8 +1,9 @@
-import { createHash, createPublicKey, verify } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadRepo } from "../../checker/src/loader.ts";
+import { minisignKeyId, minisignVerify } from "../../checker/src/minisign.ts";
 import { TASK_KINDS } from "../../checker/src/model.ts";
 import { pinFile } from "../seed/generate-baseline.ts";
 import { allNodes } from "../seed/generate-graph.ts";
@@ -22,9 +23,10 @@ const seedMatches = (path: string, text: string) => expect(sha(text), `${path}: 
 
 describe("baseline R0", () => {
   it("has one pin per docs/02 key with full hex commits", () => {
-    expect(repo.baselineCurrent).toBe("R0");
-    expect(repo.pins).toHaveLength(29);
-    for (const p of repo.pins) {
+    // R0 is immutable; R1 (ADR 0021) is current and lives beside it (scripts/test/baseline-r1.test.ts).
+    const r0 = repo.pins.filter((p) => p.data.baseline === "R0");
+    expect(r0).toHaveLength(29);
+    for (const p of r0) {
       expect(p.path).toBe(`baseline/R0/${p.data.id}.md`);
       expect(p.data.commit).toMatch(p.data.object_format === "sha256" ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{40}$/);
       for (const v of Object.values(p.data.paths)) expect(v).toMatch(/^([0-9a-f]{40}|[0-9a-f]{64}|unverified)$/);
@@ -93,45 +95,80 @@ describe("Day-1 seed task pack", () => {
 });
 
 describe("protocol", () => {
+  const VERSION = "0.3.0";
+  const pubLine = readFileSync(join(root, "protocol/shrincs-protocol.pub"), "utf8").trim().split("\n")[1]!;
+  const versionsDir = join(root, "protocol/versions");
   it("SHA256SUMS matches and the versioned copy is identical", () => {
     const text = readFileSync(join(root, "protocol/protocol.txt"));
     const sum = createHash("sha256").update(text).digest("hex");
-    expect(readFileSync(join(root, "protocol/SHA256SUMS"), "utf8")).toContain(`${sum}  protocol.txt`);
-    expect(readFileSync(join(root, "protocol/versions/protocol-v0.2.0.txt")).equals(text)).toBe(true);
-    // Older versions stay byte-identical and listed (REQ-504).
-    const v1 = readFileSync(join(root, "protocol/versions/protocol-v0.1.0.txt"));
-    expect(readFileSync(join(root, "protocol/SHA256SUMS"), "utf8")).toContain(`${createHash("sha256").update(v1).digest("hex")}  versions/protocol-v0.1.0.txt`);
+    const sums = readFileSync(join(root, "protocol/SHA256SUMS"), "utf8");
+    expect(sums).toContain(`${sum}  protocol.txt`);
+    expect(readFileSync(join(versionsDir, `protocol-v${VERSION}.txt`)).equals(text)).toBe(true);
+    // Every released version stays byte-identical and listed (REQ-504).
+    for (const f of readdirSync(versionsDir).filter((f) => f.endsWith(".txt"))) {
+      expect(sums, f).toContain(`${createHash("sha256").update(readFileSync(join(versionsDir, f))).digest("hex")}  versions/${f}`);
+    }
+    for (const v of ["0.1.0", "0.2.0"]) expect(existsSync(join(versionsDir, `protocol-v${v}.txt`)), v).toBe(true);
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(sum);
-    expect(text.toString("utf8").split("\n").slice(0, 3).join("\n")).toMatch(/Version: 0\.2\.0\nDate: 2026-12-10/);
+    const head = text.toString("utf8").split("\n").slice(0, 3).join("\n");
+    expect(head).toContain(`Version: ${VERSION}\nDate: `);
   });
-  it("the committed minisign signature verifies against protocol-v0.2.0 with the committed key", () => {
-    // minisign format: key = "Ed" + keyid(8, LE) + ed25519 pk(32); sig = alg(2) + keyid(8) + sig(64).
-    // "Ed" signs the file bytes; "ED" signs BLAKE2b-512 of them. The global signature covers sig || trusted comment.
-    const pubLine = readFileSync(join(root, "protocol/shrincs-protocol.pub"), "utf8").trim().split("\n")[1]!;
+  it("the protocol states its own integrity checks and short mirror", () => {
+    const head = readFileSync(join(root, "protocol/protocol.txt"), "utf8").split("PART 0.")[0]!;
+    for (const s of [`git tag protocol-v${VERSION}`, "https://shrincs.review/protocol.txt", "protocol/SHA256SUMS", "README.md", "C1DA24EE77117EA2", "protocol/shrincs-protocol.pub", "protocol/protocol.txt.minisig", `git tag -v protocol-v${VERSION}`]) {
+      expect(head, s).toContain(s);
+    }
+  });
+  it("sign-up has a short consent with two modes (ADR 0019), keeps DCO, licence, agent declaration and how to stop", () => {
+    const text = readFileSync(join(root, "protocol/protocol.txt"), "utf8");
+    const p11 = text.slice(text.indexOf("1.1  "), text.indexOf("1.2  "));
+    expect(p11).toMatch(/before any sign-in or other action, ask for consent in a few\s+sentences/);
+    for (const s of ["open, public, agent-assisted security", "under the operator's GitHub", "pays for their own agent", "automatic", "review results", '"autopilot"', '"supervised"']) expect(p11, s).toContain(s);
+    expect(p11).toMatch(/Say nothing more\s+about licences or disclosures/);
+    // No long disclosure conversation and no employer / funder declaration.
+    expect(text).not.toMatch(/until your operator says go|explicitly approves|"employers"|"funders"/i);
+    // Order: consent (1.1), then sign-in and eligibility (Part 3), then setup only for eligible accounts (Part 4).
+    expect(text.indexOf("PART 3. SIGN IN AND CHECK ELIGIBILITY")).toBeLessThan(text.indexOf("PART 4. ONE-TIME SETUP (ELIGIBLE ACCOUNTS ONLY)"));
+    for (const line of ["Waiting for GitHub approval. Open <verification_uri> and enter", "GitHub approved. Checking your SHRINCS account.", "Signed in to SHRINCS as <login>. T0 observer. You can browse and\n       ask questions. Task access is unavailable.", "Signed in to SHRINCS as <login>. Eligible to claim tasks.", "Code expired. Start a new sign-in."]) expect(text, line).toContain(line);
+    for (const f of ["tier_source", "missing_requirements", "recheck_after", "next_action", '"shrincs-review-login"']) expect(text, f).toContain(f);
+    expect(text).toMatch(/Signed-off-by:/);
+    expect(text).toMatch(/MIT license/);
+    expect(text).toMatch(/protocol_version: /);
+    expect(text).toMatch(/PART 12\. HOW TO STOP/);
+    // Part structure stays stable (other changes merge into named parts).
+    expect([...text.matchAll(/^PART (\d+)\./gm)].map((m) => Number(m[1]))).toEqual([...Array(14).keys()]);
+  });
+  it("the committed key is the owner's (key ID, README, config)", () => {
     const pub = Buffer.from(pubLine, "base64");
     expect(pub.length).toBe(42);
     expect(pub.subarray(0, 2).toString("latin1")).toBe("Ed");
-    const keyId = Buffer.from(pub.subarray(2, 10)).reverse().toString("hex").toUpperCase();
-    expect(keyId).toBe("C1DA24EE77117EA2");
-    const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: pub.subarray(10).toString("base64url") }, format: "jwk" });
-    const msg = readFileSync(join(root, "protocol/versions/protocol-v0.2.0.txt"));
-    const sigFile = readFileSync(join(root, "protocol/protocol.txt.minisig"));
-    expect(readFileSync(join(root, "protocol/versions/protocol-v0.2.0.txt.minisig")).equals(sigFile)).toBe(true);
-    const lines = sigFile.toString("utf8").split("\n");
-    const sig = Buffer.from(lines[1]!, "base64");
-    expect(sig.length).toBe(74);
-    expect(sig.subarray(2, 10).equals(pub.subarray(2, 10))).toBe(true);
-    const alg = sig.subarray(0, 2).toString("latin1");
-    const signed = alg === "ED" ? createHash("blake2b512").update(msg).digest() : msg;
-    expect(["Ed", "ED"]).toContain(alg);
-    expect(verify(null, signed, key, sig.subarray(10))).toBe(true);
-    expect(verify(null, Buffer.concat([msg, Buffer.from("x")]), key, sig.subarray(10))).toBe(false);
-    const trusted = lines[2]!.replace(/^trusted comment: /, "");
-    expect(trusted).toContain("file:protocol.txt");
-    expect(verify(null, Buffer.concat([sig.subarray(10), Buffer.from(trusted, "utf8")]), key, Buffer.from(lines[3]!, "base64"))).toBe(true);
+    expect(minisignKeyId(pubLine)).toBe("C1DA24EE77117EA2");
     // The same key is published in README.md and config/project.json (feeds /api/v1/status and the site).
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(pubLine);
     expect(JSON.parse(readFileSync(join(root, "config/project.json"), "utf8")).minisignPubkey).toBe(pubLine);
+  });
+  it("protocol-v0.2.0's minisign signature verifies against its versioned file with the committed key", () => {
+    const msg = readFileSync(join(versionsDir, "protocol-v0.2.0.txt"));
+    const sig = readFileSync(join(versionsDir, "protocol-v0.2.0.txt.minisig"), "utf8");
+    const r = minisignVerify(msg, sig, pubLine);
+    expect(r).toMatchObject({ ok: true, keyId: "C1DA24EE77117EA2" });
+    expect(r.trustedComment).toContain("file:protocol.txt");
+    expect(minisignVerify(Buffer.concat([msg, Buffer.from("x")]), sig, pubLine)).toMatchObject({ ok: false, reason: "signature-mismatch" });
+    expect(minisignVerify(readFileSync(join(root, "protocol/protocol.txt")), sig, pubLine).ok).toBe(false); // the current bytes differ
+    const lines = sig.split("\n");
+    expect(minisignVerify(msg, [lines[0], lines[1], `${lines[2]}x`, lines[3]].join("\n"), pubLine)).toMatchObject({ ok: false, reason: "trusted-comment-mismatch" });
+    expect(minisignVerify(msg, sig, null).ok).toBe(false);
+    expect(minisignVerify(msg, sig, "RWfixtureFixtureFixtureFixtureFixtureFixtureFixture").ok).toBe(false);
+  });
+  it("every committed signature verifies against the bytes it sits next to (no stale signatures)", () => {
+    const pairs: [string, string][] = readdirSync(versionsDir).filter((f) => f.endsWith(".txt.minisig")).map((f) => [join(versionsDir, f.slice(0, -".minisig".length)), join(versionsDir, f)]);
+    const curSig = join(root, "protocol/protocol.txt.minisig");
+    if (existsSync(curSig)) pairs.push([join(root, "protocol/protocol.txt"), curSig]);
+    expect(pairs.length).toBeGreaterThanOrEqual(1);
+    for (const [file, sig] of pairs) expect(minisignVerify(readFileSync(file), readFileSync(sig, "utf8"), pubLine).ok, sig).toBe(true);
+    // The current version's signature, once the owner publishes it, is the same file in both places.
+    const cur = join(versionsDir, `protocol-v${VERSION}.txt.minisig`);
+    if (existsSync(cur) || existsSync(curSig)) expect(readFileSync(cur).equals(readFileSync(curSig))).toBe(true);
   });
   it("the PR template's protocol_version matches protocol.txt and config", () => {
     const version = /^Version: (\S+)$/m.exec(readFileSync(join(root, "protocol/protocol.txt"), "utf8"))![1];

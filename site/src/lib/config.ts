@@ -34,7 +34,10 @@ interface ProjectJson {
   protocolVersion: string;
   /** Owner's minisign public key for protocol.txt; the API snapshot's value wins when present. */
   minisignPubkey?: string | null;
-  sponsor: string;
+  /** Name of the sign-in GitHub App a contributor sees on the device-flow approval page (ADR 0019). */
+  githubAppName?: string;
+  /** Issue form file for eligibility exception requests (ADR 0019). */
+  exceptionTemplate?: string;
 }
 
 const raw = JSON.parse(readFileSync(join(REPO_ROOT, "config", "project.json"), "utf8")) as ProjectJson;
@@ -53,3 +56,9 @@ export const blobUrl = (path: string, ref = "main") => `${repoUrl()}/blob/${ref}
 export const historyUrl = (path: string) => `${repoUrl()}/commits/main/${enc(path)}`;
 export const githubUser = (login: string) => `https://github.com/${encodeURIComponent(login)}`;
 export const discussionSearchUrl = (id: string) => `${repoUrl()}/discussions?discussions_q=${encodeURIComponent(id)}`;
+
+/** GitHub App shown on the device approval page (config/project.json `githubAppName`). */
+const appName = config.githubAppName ?? "shrincs-review-login";
+export const GITHUB_APP = { name: appName, url: `https://github.com/apps/${encodeURIComponent(appName)}` };
+/** New-issue URL for the eligibility exception request form (ADR 0019). */
+export const EXCEPTION_ISSUE_URL = `${repoUrl()}/issues/new?template=${encodeURIComponent(config.exceptionTemplate ?? "eligibility-exception.yml")}`;

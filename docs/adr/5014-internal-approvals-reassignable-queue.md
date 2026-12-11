@@ -19,7 +19,7 @@ returned to the queue. The sweeper closes stale PRs with `lease_release: "time-e
   `{pr, authors, approvers: [{user_id, known, tier, maintainer, involved, reasons[]}]}`. `tier` is the effective
   tier (badge holders and maintainers rank T3). Authors = `author` + `co_authors` + the PR author the API recorded.
   An approver is involved when any reason applies: `author` (REQ-203), `lease-holder` (holds or held a lease linked
-  to the PR), `shared-employer-or-funder` with an author (REQ-205/593), `conflicts-register` (REQ-204),
+  to the PR), (`shared-employer-or-funder` removed by ADR 0019), `conflicts-register` (REQ-204),
   `reviewed-author-twice-in-30d` (one-way ring rule, REQ-593), `flagged-cluster` with an author, `suspended`.
   Unknown people are `T0`, not involved (they can never count). The gate still decides what counts (2 uninvolved
   T3 or a maintainer); maintainer status is reported but does not clear involvement.

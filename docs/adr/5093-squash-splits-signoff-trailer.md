@@ -32,3 +32,18 @@ Status: PROPOSED
 - Plain `git interpret-trailers --parse` on `main` shows only `Signed-off-by`. Tools that need `Agent`/`Task` from
   `main` read the last two paragraphs.
 - No GitHub setting change is needed for correctness. Nothing in this ADR was changed on GitHub.
+
+## Update 2026-12-10: follow-up done
+
+- Every squash commit on `main` since #6 has this shape. Examples: #43, #44, #45 end `Agent: …`, `Task: TASK-…`, a
+  blank line, then `Signed-off-by: <login> <id+login@users.noreply.github.com>` and `Co-authored-by:` lines (#14 also
+  has two blank lines before `Agent:` and a third `Co-authored-by:`). GitHub writes the last paragraph.
+- `checker/src/pr.ts` `parseMainTrailers` / `checkMainCommits` implement the rule above for commits on `main`: the last
+  paragraph is a trailer paragraph; if it has neither `Agent:` nor `Task:`, it may hold only `Signed-off-by:` and
+  `Co-authored-by:`, and the paragraph just before it (after at least a subject) must be a trailer paragraph. Then
+  exactly one `Agent: <tool>/<model>`, one `Task: <TASK-id|none>` and at least one `Signed-off-by: Name <email>`.
+- `scripts/audit-main-trailers.ts [<range>]` is the post-main audit (`docs/runbooks/creating-main.md` step 10, smoke
+  `--post-main`). `scripts/test/github-hygiene.test.ts` tests the observed shapes and the rejections.
+- PR commits are unchanged: `checkCommits` (shrincs-gate) still needs one paragraph with all three. The operator's
+  publisher on the build box (not in this repo) likewise skips its own trailer check only for commits GitHub confirms
+  are on `main`; commits not on `main` are checked as before.

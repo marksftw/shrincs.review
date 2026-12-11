@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateGovernance } from "../src/governance.ts";
+import { activeException, validateGovernance } from "../src/governance.ts";
 import { isValidId, typeOfId } from "../src/ids.ts";
 import { validateRecord, type RecordKind } from "../src/schema.ts";
 import { COMMIT, SHA, agent, common, conRec, decisionRec, findingData, pinRec, rec, reviewRec, spcRec } from "./fixtures.ts";
@@ -236,8 +236,7 @@ describe("deliverable nodes", () => {
     expect(rules("question", "graph/questions/QST-000001.md", qst)).toEqual([]);
     const cov = { id: "COV-LSE-000001", task: "TASK-000001", lease: "LSE-000001", targets: ["SPC-a"], authors: [1], created: "2026-12-01" };
     expect(rules("coverage", "findings/coverage/COV-LSE-000001.md", cov)).toEqual([]);
-    expect(rules("person", "people/u5.md", { id: "u5", login: "alice", employers: [], funders: ["acme"] })).toEqual([]);
-    expect(rules("person", "people/u5.md", { id: "u5", login: "alice", employers: ["None"], funders: [] })).toContain("schema.format");
+    expect(rules("person", "people/u5.md", { id: "u5", login: "alice" })).toEqual([]);
     expect(SHA.length).toBe(40);
   });
 });
@@ -247,17 +246,41 @@ describe("governance yaml", () => {
     const ok = validateGovernance({
       maintainers: [{ id: 1, login: "m", since: "2026-12-01", reason: "founder", granted_by: "owner" }],
       badges: [{ id: 2, login: "b", path: 1, reason: "r", granted_by: "m", date: "2026-12-01" }],
-      tier_overrides: [{ id: 3, login: "t", tier: "T3", reason: "r", by: "m", date: "2026-12-01" }],
+      exceptions: [{ id: 3, login: "t", tier: "T1", reason: "r", issue: 4, granted_by: "m", granted_at: "2026-12-01", expires: "2027-03-01" }],
       conflicts: [{ name: "Someone", relationship: "author", source: "paper", date: "2026-12-01" }],
     });
     expect(ok).toEqual([]);
     const bad = validateGovernance({
       maintainers: [],
       badges: [{ id: 2, login: "b", path: 7, reason: "r", granted_by: "m", date: "2026-12-01" }],
-      tier_overrides: [],
+      exceptions: [],
       conflicts: [{ relationship: "author", source: "paper", date: "2026-12-01" }],
     } as never);
     expect(bad.map((i) => i.rule).sort()).toEqual(["governance.conflict-party", "schema.range"]);
+  });
+});
+
+describe("eligibility exceptions (ADR 0019)", () => {
+  const base = { id: 3, login: "t", tier: "T1", reason: "r", issue: 4, granted_by: "m", granted_at: "2026-12-01", expires: "2027-03-01" };
+  const check = (exceptions: unknown[]) => validateGovernance({ maintainers: [], badges: [], conflicts: [], exceptions } as never).map((i) => i.rule).sort();
+  it("accepts a complete entry", () => expect(check([base])).toEqual([]));
+  it("rejects a missing expiry", () => expect(check([{ ...base, expires: undefined }]).length).toBeGreaterThan(0));
+  it("rejects an expiry not after the grant", () => expect(check([{ ...base, expires: "2026-12-01" }])).toContain("governance.exception-expiry"));
+  it("rejects unknown tiers", () => expect(check([{ ...base, tier: "T9" }]).length).toBeGreaterThan(0));
+  it("rejects duplicates", () => expect(check([base, { ...base, login: "t2" }])).toContain("governance.exception-duplicate"));
+  it("rejects date-times, terms over 366 days and a second id for the same login", () => {
+    expect(check([{ ...base, granted_at: "2026-12-01T12:00:00Z" }])).toContain("governance.exception-date");
+    expect(check([{ ...base, expires: "2028-01-01" }])).toContain("governance.exception-term");
+    expect(check([base, { ...base, id: 99, login: "T" }])).toContain("governance.exception-duplicate");
+    expect(check([base, { ...base, id: 99, login: "other" }])).toEqual([]);
+  });
+  it("rejects a missing issue number", () => expect(check([{ ...base, issue: undefined }]).length).toBeGreaterThan(0));
+  it("activeException honours granted_at and expires", () => {
+    const g = { exceptions: [base as never] };
+    expect(activeException(g, 3, new Date("2026-11-30T12:00:00Z"))).toBeUndefined();
+    expect(activeException(g, 3, new Date("2026-12-01T00:00:00Z"))?.tier).toBe("T1");
+    expect(activeException(g, 3, new Date("2027-03-01T00:00:00Z"))).toBeUndefined();
+    expect(activeException(g, 4, new Date("2026-12-05T00:00:00Z"))).toBeUndefined();
   });
 });
 
@@ -280,7 +303,7 @@ describe("lead decisions on pins and governance (integration)", () => {
       validateGovernance({
         maintainers: [{ id: 1, login: "m", since: "2026-12-01", reason: "founder", granted_by: "owner", unverified: true }],
         badges: [{ id: 2, login: "b", path: 1, reason: "r", granted_by: "m", date: "2026-12-01", unverified: true }],
-        tier_overrides: [],
+        exceptions: [],
         conflicts: [],
       }),
     ).toEqual([]);

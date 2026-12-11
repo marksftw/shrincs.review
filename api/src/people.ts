@@ -1,10 +1,14 @@
 // People, tiers (01 §2.3, policy/tiers.yaml), probation, limits, conflicts and badges.
-import type { Tier } from "@shrincs/checker";
+import { activeException, type SnapshotThroughput, type Tier, type TierException } from "@shrincs/checker";
+import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
-import { all, get, run } from "./db.ts";
+import { all, get, run, tx } from "./db.ts";
 import type { Viewer } from "./github.ts";
 import { ApiError, DAY, TIER_RANK, iso, parseJson, utcDay } from "./util.ts";
 import { getControl } from "./controls.ts";
+import { throughputOf, type PersonThroughput } from "./throughput.ts";
+
+export type TierSource = "computed" | "exception" | "maintainer";
 
 export interface PersonRow {
   id: number;
@@ -13,10 +17,6 @@ export interface PersonRow {
   tier: string;
   tier_inputs: string;
   tier_checked_at: string | null;
-  employers: string;
-  funders: string;
-  author_ties: string | null;
-  profile_declared: number;
   capability: string;
   cooldown_until: string | null;
   probation_started: string | null;
@@ -55,10 +55,9 @@ export function isBadge(ctx: Ctx, id: number): boolean {
   return ctx.governance.badges.some((b) => b.id === id && !b.revoked);
 }
 
-/** Listed in the conflicts register as SHRINCS author/affiliate/funder (REQ-204), or self-declared ties. */
+/** Listed in the maintainer-curated conflicts register (governance/conflicts.yaml, REQ-204). No self-declarations (ADR 0019). */
 export function isConflicted(ctx: Ctx, p: PersonRow): boolean {
-  if (ctx.governance.conflicts.some((c) => c.id === p.id || (c.login && c.login.toLowerCase() === p.login.toLowerCase()))) return true;
-  return !!p.author_ties && p.author_ties.trim() !== "";
+  return ctx.governance.conflicts.some((c) => c.id === p.id || (c.login && c.login.toLowerCase() === p.login.toLowerCase()));
 }
 
 /** Entry bar (C28) from public GitHub data only. */
@@ -120,27 +119,90 @@ export function computeTier(ctx: Ctx, entryMet: boolean, inputs: Record<string, 
   return isT3 ? "T3" : "T2";
 }
 
-/** Tier override from governance files (REQ-206) or an admin control, latest wins. */
-export function tierOverride(ctx: Ctx, id: number): Tier | null {
-  const ctl = getControl<{ tier: Tier }>(ctx, `tier:${id}`);
-  if (ctl) return ctl.value.tier;
-  const files = ctx.governance.tier_overrides.filter((o) => o.id === id).sort((a, b) => a.date.localeCompare(b.date));
-  return files.length ? (files[files.length - 1]?.tier ?? null) : null;
+/**
+ * The eligibility exception in force (governance/exceptions.yaml, ADR 0019). It is the ONE source of a tier granted
+ * outside the computed rule: the old governance/tier-overrides.yaml and the admin `tier-override` control are gone.
+ */
+export function tierException(ctx: Ctx, id: number): TierException | undefined {
+  return activeException(ctx.governance, id, ctx.now());
 }
 
-/** Recompute and store the tier; returns [old, new]. Caller writes the audit entry. */
-export function refreshTier(ctx: Ctx, id: number, entryInputs?: Record<string, number | string | boolean>): { prior: string; tier: Tier; inputs: Record<string, unknown> } {
+/** Entry-bar keys stored in tier_inputs by entryBar(), as written there. */
+const ENTRY_KEYS = new Set(["account_age_days", "contributions", "distinct_months", "window_days", "entry_bar_met"]);
+
+/**
+ * Recompute and store the tier; returns [old, new]. The caller writes the person.tier audit entry; this function
+ * writes the person.tier-exception entries (applied / expired / changed) itself, inside the caller's transaction.
+ */
+export function refreshTier(ctx: Ctx, id: number, entryInputs?: Record<string, number | string | boolean>, requestId = "system"): { prior: string; tier: Tier; inputs: Record<string, unknown> } {
   const p = requirePerson(ctx, id);
   const now = ctx.now();
-  const stored = parseJson<Record<string, number | string | boolean>>(p.tier_inputs, {});
-  const entry = entryInputs ?? stored;
+  const stored = parseJson<Record<string, unknown>>(p.tier_inputs, {});
+  const entry = entryInputs ?? Object.fromEntries(Object.entries(stored).filter(([k]) => ENTRY_KEYS.has(k)));
   const proj = projectInputs(ctx, id, now);
-  let tier = computeTier(ctx, entry.entry_bar_met === true, proj);
-  const override = tierOverride(ctx, id);
-  if (override) tier = override;
-  const inputs = { ...entry, ...proj, override: override ?? false };
+  const computed = computeTier(ctx, entry.entry_bar_met === true, proj);
+  const ex = tierException(ctx, id);
+  const tier = ex ? ex.tier : computed;
+  const exception = ex ? { tier: ex.tier, issue: ex.issue, expires: ex.expires, granted_by: ex.granted_by } : false;
+  const inputs = { ...entry, ...proj, computed_tier: computed, exception };
   run(ctx.db, "UPDATE people SET tier = ?, tier_inputs = ?, tier_checked_at = ?, updated_at = ? WHERE id = ?", tier, JSON.stringify(inputs), iso(now), iso(now), id);
+  const before = stored.exception && typeof stored.exception === "object" ? (stored.exception as { tier: string; issue: number; expires: string }) : null;
+  const key = (e: { tier: string; issue: number; expires: string } | null) => (e ? `${e.tier}|${e.issue}|${e.expires}` : "");
+  if (key(before) !== key(ex ?? null)) {
+    const op = !before ? "applied" : !ex ? "expired" : "changed";
+    appendAudit(ctx.db, {
+      at: iso(now), actor: "system:tiers", op: `person.tier-exception.${op}`, object: `u${id}`,
+      prior_state: before ? before.tier : null, new_state: ex ? ex.tier : computed,
+      reason: ex ? `exception issue #${ex.issue}, expires ${ex.expires}` : `exception issue #${before?.issue} expired ${before?.expires}; computed tier applies`,
+      request_id: requestId, data: { exception: ex ?? null, prior_exception: before, computed_tier: computed },
+    });
+  }
   return { prior: p.tier, tier, inputs };
+}
+
+/**
+ * Apply or expire an exception without waiting for the next sign-in, when the stored state disagrees with
+ * governance/exceptions.yaml today. Cheap when nothing changed (one JSON parse). Returns the fresh row.
+ */
+export function syncException(ctx: Ctx, p: PersonRow, requestId: string): PersonRow {
+  const stored = parseJson<Record<string, unknown>>(p.tier_inputs, {});
+  const had = stored.exception && typeof stored.exception === "object" ? (stored.exception as { tier: string; issue: number; expires: string }) : null;
+  const ex = tierException(ctx, p.id);
+  const same = (had ? `${had.tier}|${had.issue}|${had.expires}` : "") === (ex ? `${ex.tier}|${ex.issue}|${ex.expires}` : "");
+  if (same) return p;
+  return tx(ctx.db, () => {
+    const t = refreshTier(ctx, p.id, undefined, requestId);
+    if (t.prior !== t.tier) {
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor: "system:tiers", op: "person.tier", object: `u${p.id}`, prior_state: t.prior, new_state: t.tier, reason: "exception-sync", request_id: requestId, data: { inputs: t.inputs } });
+    }
+    return requirePerson(ctx, p.id);
+  });
+}
+
+/** Where the effective tier comes from (ADR 0019). */
+export function tierSource(ctx: Ctx, p: PersonRow): TierSource {
+  if (isMaintainer(ctx, p.id) || (isBadge(ctx, p.id) && effectiveTier(ctx, p) !== p.tier)) return "maintainer";
+  if (tierException(ctx, p.id)) return "exception";
+  return "computed";
+}
+
+export interface MissingRequirement {
+  requirement: "account_age_days" | "min_contributions" | "min_distinct_months";
+  current: number;
+  required: number;
+}
+
+/** Entry-bar requirements not met, from the stored tier inputs (empty when eligible). */
+export function missingRequirements(ctx: Ctx, p: PersonRow): MissingRequirement[] {
+  if ((TIER_RANK[effectiveTier(ctx, p)] ?? 0) >= 1) return [];
+  const bar = ctx.policy.tiers.entry_bar as { account_age_days: number; min_contributions: number; min_distinct_months: number };
+  const inp = parseJson<Record<string, unknown>>(p.tier_inputs, {});
+  const rows: MissingRequirement[] = [
+    { requirement: "account_age_days", current: Number(inp.account_age_days ?? 0), required: bar.account_age_days },
+    { requirement: "min_contributions", current: Number(inp.contributions ?? 0), required: bar.min_contributions },
+    { requirement: "min_distinct_months", current: Number(inp.distinct_months ?? 0), required: bar.min_distinct_months },
+  ];
+  return rows.filter((r) => r.current < r.required);
 }
 
 /** Tier used for eligibility: badge holders and maintainers rank as T3 (01 §2.3). */
@@ -187,6 +249,13 @@ export interface Limits {
   open_prs: number;
   submissions_per_day: number | null;
   lease_penalty: boolean;
+  /** Throughput profile in force and the resolved per-person limits (ADR 0020). */
+  throughput: PersonThroughput;
+}
+
+/** Throughput profile and limits (ADR 0020). Capacity only: never read by eligibility, review or points code. */
+export function throughput(ctx: Ctx, p: PersonRow): PersonThroughput {
+  return throughputOf(ctx, p.id, limitsKey(ctx, p));
 }
 
 /** Per-tier limits, admin caps and REQ-216 hoarding penalty. */
@@ -204,7 +273,8 @@ export function limits(ctx: Ctx, p: PersonRow): Limits {
   const releases = get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'released' AND release_reason != 'submitted' AND ended_at >= ?", p.id, since)?.n ?? 0;
   const penalty = expiries > h.expiries_per_7d || releases > h.non_submitted_releases_per_7d;
   if (penalty && leases > 0) leases = Math.max(h.min_slots, leases - 1);
-  return { leases, open_prs: base.open_prs, submissions_per_day: base.submissions_per_day, lease_penalty: penalty };
+  const th = throughput(ctx, p);
+  return { leases, open_prs: th.limits.open_prs ?? base.open_prs, submissions_per_day: th.limits.submissions_per_day, lease_penalty: penalty, throughput: th };
 }
 
 export function upsertFromViewer(ctx: Ctx, v: Viewer): { person: PersonRow; created: boolean } {
@@ -226,8 +296,15 @@ export function publicPerson(ctx: Ctx, p: PersonRow) {
     tier_inputs: parseJson<Record<string, number | string | boolean>>(p.tier_inputs, {}),
     badge: isBadge(ctx, p.id),
     maintainer: isMaintainer(ctx, p.id),
-    employers: parseJson<string[]>(p.employers, []),
-    funders: parseJson<string[]>(p.funders, []),
     probation: p.probation_started !== null && probation(ctx, p).on,
+    throughput: publicThroughput(ctx, p),
+    tier_source: tierSource(ctx, p),
+    exception: ((ex) => (ex ? { tier: ex.tier, issue: ex.issue, expires: ex.expires } : null))(tierException(ctx, p.id)),
   };
+}
+
+/** Public view of a throughput profile (ADR 0020): name, expiry and the limits it sets; null when none is in force. */
+export function publicThroughput(ctx: Ctx, p: PersonRow): SnapshotThroughput | null {
+  const th = throughput(ctx, p);
+  return th.profile ? { profile: th.profile.name, expires: th.profile.expires, source: th.profile.source, limits: th.limits } : null;
 }

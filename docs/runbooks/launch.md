@@ -15,8 +15,11 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
    `infra/evidence/` in a PR: SSM works; the host role is denied `ec2:*`, `sqs:*` and `kms:*`; Litestream and the
    snapshot restore test; the proxy denies `example.com` from the API host. (The orchestrator-subnet test belongs to
    step 21, when the orchestrator is enabled.)
-3. [ ] **OWNER** The protocol document is signed and tagged: `minisign -S` on `protocol/protocol.txt` (v0.2.0),
-   `git tag -s protocol-v0.2.0`, push the tag. Put the minisign public key in `README.md` and `config` by PR.
+3. [ ] **OWNER** The protocol document is signed and tagged, on the owner's own machine (not the admin box, not CI):
+   `bun run sign-protocol <version> --key <minisign-secret-key>` for the current version in `protocol/protocol.txt`
+   (try `--dry-run` first). It checks the hashes at `origin/main`, makes and verifies the SSH-signed tag and the
+   minisign signature, pushes the tag and opens the `.minisig` PR; merge that PR. Prerequisites and details:
+   `protocol/README.md` "Signing". The minisign public key is already in `README.md` and `config/project.json`.
 4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
    (`infra/docs/runbooks/key-rotation.md`), and the downloaded key files are deleted.
 5. [ ] **OWNER** `main` exists and is the default branch (`docs/runbooks/creating-main.md` sections A and B are done). Rulesets go on only after that: Ruleset M targets the default branch, so applied while the default is still `build/2026-12-10` it would lock the build branch. Org settings and rulesets M, B1, B2 and T1 (two tag rulesets: `T1-protected-tags-protocol`, `T1-protected-tags-site-current`) are applied (`infra/modules/github/README.md`). Merge queue
@@ -106,7 +109,9 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 21. [ ] Turn on the orchestrator in dry-run mode only (`enable_orchestrator = true`, `ORCHESTRATOR_DRY_RUN=true`), and
     review a week of dry-run passes before you turn off dry-run (phase 5 exit criteria).
 22. [ ] Turn on the runner fleet only after the phase 4 isolation suite passes (`infra/tests/isolation`) on a baked
-    runner AMI (`enable_runner_fleet = true`).
+    runner AMI (`enable_runner_fleet = true`). Follow [runner-fleet.md](runner-fleet.md): bake, apply in
+    `runner_fleet_mode = "quarantine"`, run `infra/tests/phase4/run-phase4.sh all` until it prints `PHASE4 GO`, then
+    switch to `runner_fleet_mode = "live"`.
 
 ## D. After launch (owner)
 

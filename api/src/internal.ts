@@ -9,7 +9,7 @@ import { all, get, run } from "./db.ts";
 import { leaseRow, type LeaseRow } from "./leases.ts";
 import { effectiveTier, isConflicted, isMaintainer, type PersonRow } from "./people.ts";
 import { UNBOUNDED, liveState, slotCounts, type TaskRow } from "./tasks.ts";
-import { ApiError, DAY, iso, parseJson } from "./util.ts";
+import { ApiError, DAY, iso } from "./util.ts";
 
 // ---- GET /api/v1/queue ----------------------------------------------------------------------------------
 
@@ -66,8 +66,6 @@ export function approverInvolvement(ctx: Ctx, body: Record<string, unknown>): Ap
   // Holders of leases linked to this PR worked on it (REQ-203 "authored or co-authored").
   const holders = new Set(all<{ holder: number }>(ctx.db,
     "SELECT DISTINCT l.holder FROM leases l WHERE l.id IN (SELECT lease FROM submissions WHERE pr = ?) OR l.id = ?", pr as number, prRow?.lease ?? "").map((r) => r.holder));
-  const authorRows = authors.map((a) => get<PersonRow>(ctx.db, "SELECT * FROM people WHERE id = ?", a)).filter((x): x is PersonRow => !!x);
-  const authorSlugs = new Set(authorRows.flatMap((a) => [...parseJson<string[]>(a.employers, []), ...parseJson<string[]>(a.funders, [])]));
   const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
   const flagged = clusters(ctx);
   const out = approvers.map((id): ApproverInvolvement => {
@@ -76,8 +74,6 @@ export function approverInvolvement(ctx: Ctx, body: Record<string, unknown>): Ap
     if (authors.includes(id)) reasons.push("author");
     if (holders.has(id)) reasons.push("lease-holder");
     if (p) {
-      const slugs = [...parseJson<string[]>(p.employers, []), ...parseJson<string[]>(p.funders, [])];
-      if (slugs.some((s) => authorSlugs.has(s))) reasons.push("shared-employer-or-funder");
       if (isConflicted(ctx, p)) reasons.push("conflicts-register");
       if (p.suspended_reason) reasons.push("suspended");
       for (const a of authors) {

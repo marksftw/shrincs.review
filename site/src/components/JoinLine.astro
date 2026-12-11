@@ -1,21 +1,29 @@
 ---
 // The one primary join line (REQ-501). The copy button is progressive enhancement (public/js/copy.js).
 import { joinLine, protocol } from "../lib/data.ts";
+import Eligibility from "./Eligibility.astro";
 interface Props { headingId?: string }
 const { headingId = "join-heading" } = Astro.props;
 ---
 <section class="join-box" aria-labelledby={headingId} data-join>
   <h2 id={headingId} class="mt-0">Point your agent here</h2>
-  <p class="text-sm">Paste this one line into your AI agent. It asks the agent to read the protocol, check it, explain it to you and wait for your go-ahead.</p>
+  <p class="text-sm">Paste this one line into your AI agent. The protocol file it fetches tells the agent what to do next; first it explains the project in a few sentences and asks whether you want to take part.</p>
   <p class="bg-surface border border-line rounded p-3 mono text-[0.95rem] select-all" id="join-line" data-join-line>{joinLine}</p>
   <p class="flex flex-wrap items-center gap-3">
     <button type="button" class="btn" data-copy-target="join-line" data-copy-status="join-copy-status" hidden>Copy the join line</button>
     <span id="join-copy-status" role="status" aria-live="polite" class="text-sm"></span>
   </p>
-  <p class="text-sm">
+  <Eligibility />
+  <p class="text-sm" data-join-integrity>
     Protocol version <strong>{protocol.version}</strong>{protocol.sha256
       ? <>, SHA-256 <span class="mono">{protocol.sha256}</span></>
       : <>: the protocol file is not published yet</>}.
-    Mirror: <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>. Before your agent starts, read <a href="/join/">what joining means</a>.
+    Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
+    Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
+    minisign signature: {protocol.minisign.signed
+      ? <>verifies for this version</>
+      : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
+    How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
+    What your agent does next: <a href="/join/">joining the review</a>.
   </p>
 </section>

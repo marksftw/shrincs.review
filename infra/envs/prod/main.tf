@@ -44,6 +44,9 @@ locals {
   }
 
   brokers = module.github_app_broker.broker_function_names
+
+  # CONTRACT §1 / ADR 5094: only a live fleet takes PR events from webhook-ingest and gets its GitHub brokers.
+  runner_fleet_live = var.enable_runner_fleet && var.runner_fleet_mode == "live"
 }
 
 # Guard rails that need more than one variable.
@@ -141,15 +144,15 @@ module "github_app_broker" {
   task_api_base                 = local.task_api
   lambda_dist_dir               = var.lambda_dist_dir
   enable_prelaunch_brokers      = var.enable_prelaunch_brokers
-  enable_runner_fleet           = var.enable_runner_fleet
+  enable_runner_fleet           = local.runner_fleet_live # broker-dispatcher, broker-collector
   enable_orchestrator           = var.enable_orchestrator
   bot_app_id                    = var.bot_app_id
   bot_installation_id           = var.bot_installation_id
   bot_sender_ids                = var.bot_sender_ids
   orchestrator_app_id           = var.orchestrator_app_id
   orchestrator_installation_id  = var.orchestrator_installation_id
-  jobs_queue_arn                = one(module.runner_fleet[*].jobs_queue_arn)
-  jobs_queue_url                = one(module.runner_fleet[*].jobs_queue_url)
+  jobs_queue_arn                = local.runner_fleet_live ? one(module.runner_fleet[*].jobs_queue_arn) : null # quarantine: JOB_QUEUE_URL = "disabled", no SendMessage
+  jobs_queue_url                = local.runner_fleet_live ? one(module.runner_fleet[*].jobs_queue_url) : null
   orchestrator_events_queue_arn = one(module.orchestrator[*].events_queue_arn)
   orchestrator_events_queue_url = one(module.orchestrator[*].events_queue_url)
   site_deployer_function_name   = "${var.name_prefix}-site-deployer" # deterministic name of module.web_host's deployer
@@ -165,6 +168,8 @@ module "github_app_broker" {
 module "runner_fleet" {
   count                           = var.enable_runner_fleet ? 1 : 0
   source                          = "../../modules/runner-fleet"
+  mode                            = var.runner_fleet_mode
+  test_person_ids                 = var.runner_test_person_ids
   name_prefix                     = var.name_prefix
   region                          = var.region
   runner_vpc_id                   = module.network.runner_vpc_id

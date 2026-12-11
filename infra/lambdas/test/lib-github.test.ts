@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AnonymousTokenSource, StaticTokenSource } from "../lib/broker-client.ts";
 import { fakeFetch, jsonResponse, type FakeRoute } from "../lib/fakes.ts";
-import { API_VERSION, BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, hookDeliveryId, isJsonBody, parseHookDeliveries, parseLink } from "../lib/github.ts";
+import { API_VERSION, BudgetExhaustedError, assertOrgRepo, assertOrgWrite, GitHubClient, GitHubError, RateLimitedError, USER_AGENT, hookDeliveryId, isJsonBody, parseHookDeliveries, parseLink } from "../lib/github.ts";
 
 const API = "https://api.github.test";
 const REPO = "shrincsnet/shrincs.review";
@@ -220,5 +220,28 @@ describe("GitHubClient", () => {
   it("parses Link headers", () => {
     expect(parseLink('<https://a/x?page=2>; rel="next", <https://a/x?page=5>; rel="last"')).toEqual({ next: "https://a/x?page=2", last: "https://a/x?page=5" });
     expect(parseLink(null)).toEqual({});
+  });
+});
+
+describe("no writes outside the shrincsnet organisation (protocol F4, ADR 0018)", () => {
+  it("refuses a client for a repository outside the organisation", () => {
+    for (const repo of ["bitcoin/bips", "bitcoin/bitcoin", "SHRINCS/shrincs-bip", "alice/shrincs.review", "shrincsnet", "shrincsnet/a/b"]) {
+      expect(() => assertOrgRepo(repo)).toThrow(/outside the shrincsnet organisation/);
+      expect(() => new GitHubClient({ tokens: new StaticTokenSource("t"), repo, baseUrl: API })).toThrow(/protocol F4/);
+    }
+    expect(() => assertOrgRepo("shrincsnet/shrincs.review")).not.toThrow();
+    expect(() => assertOrgRepo("ShrincsNet/bitcoin-dev")).not.toThrow();
+  });
+  it("refuses non-read requests to paths outside the organisation, before any network call", async () => {
+    const { gh, f } = client([() => jsonResponse({})]);
+    for (const path of ["/repos/bitcoin/bips/issues/2407/comments", "/repos/SHRINCS/shrincs-bip/pulls", "/user/starred/bitcoin/bitcoin", "/repos/alice/shrincs.review/forks", "/gists"]) {
+      await expect(gh.request("POST", path, { body: {} })).rejects.toThrow(/protocol F4/);
+      await expect(gh.request("PUT", path)).rejects.toThrow(/protocol F4/);
+    }
+    expect(f.requests).toHaveLength(0);
+    expect(() => assertOrgWrite("GET", "/repos/bitcoin/bips/pulls/2407")).not.toThrow(); // reading is fine
+    expect(() => assertOrgWrite("POST", "/repos/shrincsnet/shrincs.review/check-runs")).not.toThrow();
+    expect(() => assertOrgWrite("POST", "/graphql")).not.toThrow();
+    expect(() => assertOrgWrite("POST", "/app/installations/1/access_tokens")).not.toThrow();
   });
 });

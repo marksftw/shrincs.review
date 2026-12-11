@@ -1,5 +1,5 @@
 name: Conflict-of-interest report
-description: Report an undeclared conflict of interest (01 §7.3, CONFLICTS.md).
+description: Report a conflict of interest for the maintainer-curated register, or someone reviewing their own work (CONFLICTS.md).
 title: "conflict: <person>"
 labels: ["kind:conflict"]
 body:
@@ -18,7 +18,7 @@ body:
     id: relationship
     attributes:
       label: Relationship
-      description: The undeclared relationship (employer, funder, co-author, reviewer of their own work, and so on) and the records it affects.
+      description: The relationship (SHRINCS author or co-author, author of a pinned review input, reviewer of their own work, and so on) and the records it affects.
     validations:
       required: true
   - type: textarea

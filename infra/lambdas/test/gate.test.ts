@@ -8,7 +8,7 @@ const msg = "FND-000010 sec: claim\n\nbody\n\nAgent: claude-code/claude-opus-5-5
 function base(over: Partial<GateInput> = {}): GateInput {
   return {
     event: "pull_request",
-    pr: { number: 5, head_sha: "b".repeat(40), branch: "t/TASK-000001/7/FND-000010", title: "FND-000010 sec: a short claim summary", body: "form", author_id: 42, author_login: "alice" },
+    pr: { number: 5, head_sha: "b".repeat(40), branch: "t/TASK-000001/7/FND-000010", title: "FND-000010 sec: a short claim summary", body: "form\n- [x] No writes outside the `shrincsnet` organisation: neither I nor my agent created anything outside it.\n", author_id: 42, author_login: "alice" },
     commits: [{ sha: "c".repeat(40), message: msg }],
     files: [{ path: "findings/FND-000010/finding.md", status: "added", bytes: 1000 }],
     contents: { "findings/FND-000010/finding.md": "A plain claim." },
@@ -27,6 +27,24 @@ describe("shrincs-gate", () => {
     expect(d.conclusion).toBe("success");
     expect(d.intake?.finding_id).toBe("FND-000010");
   });
+  it("fails a PR carrying more than 5 follow-up questions (ADR 0016)", () => {
+    const entry = "  - {title: t, question: q, why: w, targets: [SPC-root]}";
+    const md = (n: number) => `---\nid: FND-000010\ncreated: 2026-12-10T12:00:00Z\nfollow_ups:\n${Array.from({ length: n }, () => entry).join("\n")}\n---\nbody\n`;
+    const now = "2026-12-10T23:00:00Z";
+    expect(evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(5) } }), policy).conclusion).toBe("success");
+    const d = evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(6) } }), policy);
+    expect(d.conclusion).toBe("failure");
+    expect(d.reasons).toContain("schema");
+    expect(d.issues).toContainEqual({ path: "files", rule: "follow-up.cap-pr" });
+  });
+  it("fails a new record with follow-ups whose created date is back-dated (ADR 0016 rate limit and dedupe order)", () => {
+    const md = (created: string) => `---\nid: FND-000010\ncreated: ${created}\nfollow_ups:\n  - {title: t, question: q, why: w, targets: [SPC-root]}\n---\nbody\n`;
+    const now = "2026-12-10T23:00:00Z";
+    expect(evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md("2026-12-09T08:00:00Z") } }), policy).conclusion).toBe("success");
+    const d = evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md("2026-11-01T00:00:00Z") } }), policy);
+    expect(d.conclusion).toBe("failure");
+    expect(d.issues).toContainEqual({ path: "findings/FND-000010/finding.md", rule: "follow-up.created-stale" });
+  });
   it("closes T0 PRs without intake (REQ-212, REQ-1211)", () => {
     const d = evaluateGate(base({ author: { tier: "T0", open_prs: 0, maintainer: false } }), policy);
     expect(d.close).toBe("tier-t0");
@@ -44,6 +62,13 @@ describe("shrincs-gate", () => {
   });
   it("closes over the open-PR limit", () => {
     expect(evaluateGate(base({ author: { tier: "T1", open_prs: 4, maintainer: false } }), policy).close).toBe("limit-open-prs");
+  });
+  it("a throughput profile's open-PR limit raises, never lowers, the tier limit (ADR 0020)", () => {
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 4, maintainer: false, open_prs_limit: 20 } }), policy).close).not.toBe("limit-open-prs");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 21, maintainer: false, open_prs_limit: 20 } }), policy).close).toBe("limit-open-prs");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 3, maintainer: false, open_prs_limit: 1 } }), policy).close).not.toBe("limit-open-prs");
+    // T0 stays closed whatever the limit
+    expect(evaluateGate(base({ author: { tier: "T0", open_prs: 0, maintainer: false, open_prs_limit: 20 } }), policy).close).toBe("tier-t0");
   });
   it("closes blank bodies with no-form (REQ-721)", () => {
     expect(evaluateGate(base({ pr: { ...base().pr, body: "  " } }), policy).close).toBe("no-form");

@@ -37,6 +37,8 @@ export interface CollectorS3Port {
 
 export interface CollectorConfig {
   resultsBucket: string;
+  /** Unique ID of `shrincs-runner-io`; only `results/<runnerRoleId>:<instance-id>/result.tar.zst` is collected. */
+  runnerRoleId: string;
   artifactsBucket: string;
   /** Public origin of the artifacts bucket, e.g. https://artifacts.shrincs.review (no trailing slash). */
   artifactsBaseUrl: string;

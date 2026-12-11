@@ -22,7 +22,8 @@ query public data by login with the sign-in App's own zero-permission credential
 - T2/T3 from project records: accepted outputs = non-reversed positive ledger entries of acceptance events; reversal
   = a `reversal` ledger entry in 30 days; matched reviews, match rate and independence violations from
   `review_history` (fed by `review.result` internal events from the outcome engine).
-- Overrides: latest of `governance/tier-overrides.yaml` and admin `tier-override` control wins.
+- Overrides: latest of `governance/tier-overrides.yaml` and admin `tier-override` control wins. **Superseded by ADR
+  0019:** both are gone; `governance/exceptions.yaml` (with a required expiry) is the one source.
 - Badge holders and maintainers rank as T3 for eligibility and use the `E` / `M` limit rows.
 - Probation (T1): points < `points_below` or ≥3 refuted with <25% acceptance starts a 7-day pause of
   finding-producing kinds, lifted early by 4 matched reviews; it re-arms only after a new refutation.

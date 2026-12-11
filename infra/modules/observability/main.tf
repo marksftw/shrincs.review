@@ -195,22 +195,55 @@ resource "aws_cloudwatch_metric_alarm" "health" {
 
 # ---------------------------------------------------------------- sensitive control-plane changes (CloudTrail)
 
+# Two branches (`$or`): every non-`Get*` call to IAM, Route 53, Route 53 Domains, CloudTrail and GuardDuty, and only the
+# KMS control-plane calls below. KMS data-plane calls (Decrypt, Sign, GenerateDataKey, Encrypt, ...) are not alerts:
+# they run on every API request and emailed ops on each one, which used up the SES sandbox quota (200/day) and so
+# also stopped real alarms. This matches the rule the operator narrowed by hand on 2026-12-10 (README).
 resource "aws_cloudwatch_event_rule" "sensitive_changes" {
   name        = "${var.name_prefix}-sensitive-changes"
   description = "IAM, KMS key policy, Route 53, Route 53 Domains, CloudTrail and GuardDuty changes (03 §2.3 G)"
   event_pattern = jsonencode({
     "detail-type" = ["AWS API Call via CloudTrail"]
     detail = {
-      eventSource = [
-        "iam.amazonaws.com",
-        "route53.amazonaws.com",
-        "route53domains.amazonaws.com",
-        "cloudtrail.amazonaws.com",
-        "guardduty.amazonaws.com",
-        "kms.amazonaws.com",
-      ]
-      eventName = [
-        { "anything-but" = { prefix = "Get" } },
+      "$or" = [
+        {
+          eventSource = [
+            "iam.amazonaws.com",
+            "route53.amazonaws.com",
+            "route53domains.amazonaws.com",
+            "cloudtrail.amazonaws.com",
+            "guardduty.amazonaws.com",
+          ]
+          eventName = [
+            { "anything-but" = { prefix = "Get" } },
+          ]
+        },
+        {
+          eventSource = ["kms.amazonaws.com"]
+          eventName = [
+            "CreateKey",
+            "PutKeyPolicy",
+            "EnableKey",
+            "DisableKey",
+            "ScheduleKeyDeletion",
+            "CancelKeyDeletion",
+            "ImportKeyMaterial",
+            "DeleteImportedKeyMaterial",
+            "EnableKeyRotation",
+            "DisableKeyRotation",
+            "RotateKeyOnDemand",
+            "CreateGrant",
+            "RevokeGrant",
+            "CreateAlias",
+            "DeleteAlias",
+            "UpdateAlias",
+            "UpdateKeyDescription",
+            "ReplicateKey",
+            "UpdatePrimaryRegion",
+            "TagResource",
+            "UntagResource",
+          ]
+        },
       ]
     }
   })

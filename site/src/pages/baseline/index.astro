@@ -1,7 +1,10 @@
 ---
 import Base from "../../layouts/Base.astro";
 import Md from "../../components/Md.astro";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { activeBaselinePins, repo } from "../../lib/data.ts";
+import { CONTENT_ROOT } from "../../lib/config.ts";
 
 const pins = activeBaselinePins().sort((a, b) => {
   const fam = (f: string) => (f === "-" ? "Z" : f);
@@ -16,6 +19,11 @@ for (const p of pins) {
   const w = String(p.data.bip_window ?? "n/a");
   windows.set(w, [...(windows.get(w) ?? []), String(p.data.key)]);
 }
+// Spec-version map (ADR 0021): the ancestry chain of spec commits in use, from baseline/<CURRENT>/spec-versions.json.
+interface SpecVersion { commit: string; date: string; subject?: string; label: string; used_by: string[]; commits_to_next: number | null; commits_behind_r1?: number; signatures_valid_fp?: string }
+const svPath = join(CONTENT_ROOT, "baseline", repo.baselineCurrent, "spec-versions.json");
+const specVersions = existsSync(svPath) ? (JSON.parse(readFileSync(svPath, "utf8")) as { repo: string; source: string; chain: SpecVersion[] }) : null;
+const pinsOf = (b: string) => repo.pins.filter((p) => p.data.baseline === b).sort((a, c) => String(a.data.key).localeCompare(String(c.data.key)));
 const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not stated");
 ---
 <Base title="Baseline">
@@ -33,7 +41,7 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
       <table data-baseline-table>
         <caption>Pins of baseline {repo.baselineCurrent}</caption>
         <thead>
-          <tr><th scope="col">Pin</th><th scope="col">Role</th><th scope="col">Repository and commit</th><th scope="col">License</th><th scope="col">Family</th><th scope="col">Constant-time claim</th><th scope="col">Date pinned</th><th scope="col">Changed since previous pin</th></tr>
+          <tr><th scope="col">Pin</th><th scope="col">Role</th><th scope="col">Lane</th><th scope="col">Repository and commit</th><th scope="col">License</th><th scope="col">Family</th><th scope="col">Constant-time claim</th><th scope="col">Date pinned</th><th scope="col">Changed since previous pin</th></tr>
         </thead>
         <tbody>
           {pins.map((p) => {
@@ -43,6 +51,7 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
               <tr id={d.id} data-pin={d.id}>
                 <td><a href={`/node/${d.id}/`} class="mono">{d.id}</a><br /><span class="text-sm">{d.title}</span></td>
                 <td>{d.role}</td>
+                <td>{d.lane ?? "—"}</td>
                 <td>{url ? <a href={url} class="mono">{d.repo}</a> : <span class="mono">{d.repo}</span>}<br /><span class="mono text-xs" title={`object format ${d.object_format}`}>{d.commit}</span> <span class="text-xs muted">({d.object_format})</span></td>
                 <td>{d.license}</td>
                 <td>{d.family}</td>
@@ -57,6 +66,29 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
     </div>
   )}
 
+  {specVersions && (
+    <section aria-labelledby="sv-h" data-spec-versions>
+      <h2 id="sv-h">Spec-version map</h2>
+      <p class="text-sm max-w-3xl">Which commit of <code>{specVersions.repo}</code> each component implements or pins. Each commit is an ancestor of the
+        next: {specVersions.chain.map((c, i) => <><span class="mono">{c.commit.slice(0, 7)}</span>{c.commits_to_next !== null && i < specVersions.chain.length - 1 && <> → ({c.commits_to_next} commits) → </>}</>)}. {specVersions.source}</p>
+      <div class="overflow-x-auto">
+        <table class="max-w-4xl">
+          <thead><tr><th scope="col">Spec commit</th><th scope="col">Date</th><th scope="col">Commits behind {repo.baselineCurrent}</th><th scope="col">Used by</th><th scope="col">Pins</th><th scope="col"><code>signatures_valid.csv</code> fingerprint</th></tr></thead>
+          <tbody>{specVersions.chain.map((c) => (
+            <tr data-spec-commit={c.commit}>
+              <td><a class="mono text-xs" href={`https://github.com/${specVersions.repo}/tree/${c.commit}`}>{c.commit}</a></td>
+              <td>{c.date}</td>
+              <td>{c.commits_behind_r1 ?? "not stated"}</td>
+              <td>{c.label}</td>
+              <td>{c.used_by.map((id, i) => <>{i > 0 && ", "}<a class="mono text-xs" href={`/node/${id}/`}>{id}</a></>)}</td>
+              <td class="mono text-xs">{c.signatures_valid_fp ? c.signatures_valid_fp.slice(0, 12) + (c.signatures_valid_fp.length > 12 ? "…" : "") : "not stated"}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </section>
+  )}
+
   <section aria-labelledby="rev-h">
     <h2 id="rev-h">Revision map</h2>
     <p class="text-sm muted">Which specification commit (the pin's <code>bip_window</code>) each pinned artifact targets. Artifacts on an older window need window-aware cross-testing.</p>
@@ -68,10 +100,24 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
     )}
   </section>
 
+  {otherBaselines.length > 0 && (
+    <section aria-labelledby="older-h" data-older-baselines>
+      <h2 id="older-h">Earlier baselines</h2>
+      <p class="text-sm max-w-3xl">Earlier baselines stay readable and unchanged. Findings, reviews and coverage notes filed against them keep their
+        baseline and are not invalidated by a re-pin; tasks on an earlier baseline wait for a re-pin (<code>stale-baseline</code>).</p>
+      {otherBaselines.map((b) => (
+        <details>
+          <summary>Baseline {b}: {pinsOf(b).length} pins in <code>baseline/{b}/</code></summary>
+          <ul class="text-sm">{pinsOf(b).map((p) => <li><a class="mono" href={`/node/${p.data.id}/`}>{p.data.id}</a> <span class="mono text-xs">{p.data.repo}@{String(p.data.commit).slice(0, 12)}</span> {p.data.role}</li>)}</ul>
+        </details>
+      ))}
+    </section>
+  )}
+
   <section aria-labelledby="drift-h">
     <h2 id="drift-h">Upstream drift</h2>
     <p>The orchestrator's read-only upstream watch publishes a drift report (commits ahead, files touched, fingerprint changes) in its
-      <a href="/orchestrator/">run reports</a>. Re-pinning happens at most weekly, by reviewed pull request. The project never writes to upstream repositories.</p>
+      <a href="/orchestrator/">run reports</a>, and the operator runs a read-only drift check weekly that compares every pin with its branch head and the BIP PR head. Re-pinning happens at most weekly, by reviewed pull request. The project never writes anything outside the <code>shrincsnet</code> GitHub organisation (protocol F4).</p>
   </section>
   <p class="text-sm">Licences of every pinned artifact and the quotation rules: <a href="/about/licenses/">licenses</a>.</p>
 </Base>

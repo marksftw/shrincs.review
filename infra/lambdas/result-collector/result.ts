@@ -2,6 +2,8 @@
 // `results/<instance-id>/result.tar.zst` = zstd-compressed ustar archive with exactly:
 //   manifest.json  (schema below; ≤ 64 KiB)
 //   log.txt        (optional; raw job log, untrusted bytes)
+//   host.txt       (optional; quarantine test jobs only: the host agent's host report / host isolation output, read
+//                   by infra/tests/phase4/read-result.ts; the collector never puts it in check-run text)
 // Decompression uses node:zlib zstd (Node ≥ 22.15) with a hard output cap; the tar reader is ours (no links,
 // no directories outside the root, no other members), so nothing from the job is ever written to disk.
 import { zstdDecompressSync } from "node:zlib";
@@ -48,9 +50,9 @@ function cstr(b: Buffer, off: number, len: number): string {
   return raw.subarray(0, z === -1 ? len : z).toString("utf8");
 }
 
-const MEMBERS = new Set(["manifest.json", "log.txt"]);
+const MEMBERS = new Set(["manifest.json", "log.txt", "host.txt"]);
 
-/** Minimal ustar reader: regular files only, at most the two known members, checksums verified. */
+/** Minimal ustar reader: regular files only, each known member at most once, checksums verified. */
 export function readTar(buf: Buffer): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   let off = 0;

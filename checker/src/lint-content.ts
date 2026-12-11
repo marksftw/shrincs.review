@@ -20,7 +20,13 @@ function patterns(policy: ContentLintPolicy): RegExp[] {
   return res;
 }
 
-const URL_RE = /\bhttps?:\/\/([^\s/?#)>\]"'`<]+)/gi;
+// A full-length mainnet segwit v0/v1/v2 address (bech32 charset, at least 38 data characters). `bc1z...` placeholders
+// and testnet/signet `tb1...` or regtest `bcrt1...` addresses do not match.
+const MAINNET_ADDRESS = /\bbc1[pqz][02-9ac-hj-np-z]{38,}\b/i;
+// The `secrets` object returned by the shrincsnet MCP `wallet_create` tool, as JSON or YAML flow mapping.
+const MCP_SECRETS = /["']?\bsecrets["']?\s*:\s*\{/;
+
+const URL_RE =/\bhttps?:\/\/([^\s/?#)>\]"'`<]+)/gi;
 
 export function hostOf(authority: string): string {
   return authority.replace(/^[^@]*@/, "").replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
@@ -43,6 +49,9 @@ export function lintContent(text: string, path: string, policy: ContentLintPolic
   const blob = new RegExp(`[A-Za-z0-9+/=_-]{${policy.max_encoded_blob_chars},}`);
   if (blob.test(text)) out.push(flag(path, "content.encoded-blob", `encoded blob longer than ${policy.max_encoded_blob_chars} characters`));
   if (/<!--/.test(text)) out.push(flag(path, "content.html-comment", "hidden HTML comment"));
+  // Testing rules (AGENTS.md Hard rules, owner decision 2026-12-11): signet/regtest only, no committed wallet secrets.
+  if (MAINNET_ADDRESS.test(text)) out.push(flag(path, "content.mainnet-address", "looks like a mainnet bech32 address (bc1q/bc1p/bc1z); testing uses only the SHRINCSNET signet or regtest"));
+  if (MCP_SECRETS.test(text)) out.push(flag(path, "content.wallet-secrets", "looks like a wallet `secrets` object; MCP wallet secrets are test-only and never committed"));
   const allowed = new Set(policy.allowed_hosts.map((h) => h.toLowerCase()));
   const offList = new Set<string>();
   for (const m of text.matchAll(URL_RE)) {

@@ -1,4 +1,4 @@
-version: rates-1
+version: rates-3
 public_reads_per_minute: 120
 public_burst: 30
 contributor_mutations_per_minute: 30
@@ -13,5 +13,12 @@ idempotency_window_hours: 24
 backoff: { first_seconds: 30, factor: 2, cap_seconds: 900, max_attempts: 6, jitter: true }
 questions_per_day: 10
 pushes_per_hour: 20
+# Isolated-runner jobs per person per UTC day (ADR 4005). The host's JOB_QUOTA_PER_DAY sets the enforced default
+# (5 unless set); this published value is the floor for throughput profiles (policy/throughput.yaml, ADR 0020).
+job_quota_per_day: 5
 public_body_limit_bytes: 65536
 internal_body_limit_bytes: 524288
+# Follow-up questions on deliverables (ADR 0016). Enforced by the checker on the merged tree (`bun run validate`,
+# rules follow-up.*) and per PR by shrincs-gate (follow-up.cap-pr). per_person_window counts follow-ups whose carrying
+# record's first author is the person, over any rolling window_days (record `created` dates).
+follow_ups: { per_pr: 5, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3 }

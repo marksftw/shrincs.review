@@ -1,6 +1,6 @@
 version: labels-1
 namespaces:
-  kind: { setters: [app], labels: [finding, review, proof, vectors, adapter, model, explainer, graph, proposal, orchestrator, platform, appeal, conflict] }
+  kind: { setters: [app], labels: [finding, review, proof, vectors, adapter, model, explainer, graph, proposal, orchestrator, platform, appeal, conflict, exception] }
   state: { setters: [app], labels: [intake, intake-rejected, in-review, contested, escalated-review, maintainer-decision, accepted, refuted, duplicate, withdrawn, reopened, rescoped, redacted] }
   sev: { setters: [app], labels: [claimed-informational, claimed-low, claimed-medium, claimed-high, claimed-critical, verified-informational, verified-low, verified-medium, verified-high, verified-critical] }
   hygiene: { setters: [app], labels: [lease-unverified, content-flag, echo-review, stale-warning, superseded, conflict, first-run-approval] }

@@ -15,7 +15,7 @@ queue, squash message).
 
 | Ruleset | Target | Bypass list | Rules |
 |---|---|---|---|
-| `M-main` | default branch (`main`) | **empty** | no deletion, no force push; PR required (0 approvals, Code Owners review, dismiss stale approvals, squash only); required check `shrincs-gate` from `shrincs-review-bot`; merge queue (squash) |
+| `M-main` | default branch (`main`) | repository role **Admin** (always) | no deletion, no force push; PR required (0 approvals, Code Owners review, dismiss stale approvals, squash only); required check `shrincs-gate` from `shrincs-review-bot`; merge queue (squash) |
 | `B1-orchestrator-branches` | `refs/heads/orchestrator/**` | team `maintainers`, App `shrincs-review-orchestrator` | restrict creations, updates, deletions; block force pushes |
 | `B2-other-branches` | all branches except the default, `orchestrator/**` and `gh-readonly-queue/**` | team `maintainers` | restrict creations, updates, deletions; block force pushes |
 | `T1-protected-tags-protocol` | `refs/tags/protocol-v*` | team `maintainers` | restrict creations, updates, deletions; block force pushes |
@@ -23,6 +23,15 @@ queue, squash message).
 
 No ruleset has GitHub Actions or `shrincs-review-bot` as a bypass actor. The merge queue writes `main` itself.
 The `merge-queue` Lambda only enqueues PRs (ADR 5034), and `site-publish` never writes a git ref (ADR 5091).
+
+**M bypass (owner decision 2026-12-10, ADR 0010 and ADR 5092 "Update").** The repository role Admin bypasses M with
+`bypass_mode = "always"`. The sole maintainer authors most platform PRs and cannot give the Code Owners review on
+their own PR, nor be "a maintainer who is not the author". `pull_request` mode was tried first: with a merge queue
+required, GitHub did not offer the bypass merge option. Security trade-off: an admin can merge to `main` without
+`shrincs-gate`, review or the queue. Mitigations: the repo has one admin (the owner); every bypass shows in the
+ruleset's Rule insights (Settings → Rules → Insights, filter "Bypassed") and the org audit log;
+the post-merge trailer audit (`docs/runbooks/creating-main.md` step 10) flags a `main` commit without the trailers.
+Contributors never get the Admin role. Remove the bypass when a second maintainer can review.
 
 ## Manual checklist, in this order
 
@@ -46,7 +55,8 @@ The `merge-queue` Lambda only enqueues PRs (ADR 5034), and `site-publish` never 
      `Signed-off-by:` trailers would be lost (ADR 5092).
    - Allow auto-merge: off (`merge-queue` enqueues PRs itself). Automatically delete head branches: on.
 2. [ ] **Ruleset `M-main`** (Settings → Rules → Rulesets → New branch ruleset):
-   - Enforcement: **Active**. Bypass list: **empty**.
+   - Enforcement: **Active**. Bypass list: **Repository admin** role, mode **Always allow** (not "For pull
+     requests only", which offers no merge button while the merge queue is required).
    - Target branches: **Include default branch**.
    - **Restrict deletions** on. **Block force pushes** on.
    - **Require a pull request before merging:** required approvals **0**; **Dismiss stale pull request approvals
@@ -115,6 +125,7 @@ the first merge.
 Observed on the first merge (PR #6, ADR 5093): GitHub put `Signed-off-by:` in its own final paragraph, after a
 blank line, so `Agent:`/`Task:` are the paragraph before it. The preset above sets only the title (`PR_TITLE`).
 The body is `COMMIT_MESSAGES` either way, and no preset keeps the three together. Accept the split shape on `main`.
+`scripts/audit-main-trailers.ts` is the post-main audit that accepts it (on `main` only).
 
 ## UNVERIFIED
 

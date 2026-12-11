@@ -11,10 +11,14 @@ and, for rules that drive derived state, triggers recomputation (REQ-312).
 | `points.yaml` | Centipoint ledger values | §9.2 |
 | `tiers.yaml` | Tier bar and per-tier limits | §2.3 |
 | `leases.yaml` | Lease TTLs, heartbeats, extensions, grace, hoarding rules | §3.1.2, §5.6, REQ-216 |
-| `rates.yaml` | API rate limits and backoff | §6.4, REQ-602 |
+| `rates.yaml` | API rate limits, backoff and the published runner job quota | §6.4, REQ-602, ADR 4005 |
+| `throughput.yaml` | Named throughput profiles: higher per-person capacity limits, assigned in `governance/throughput.yaml`; never quorum, points or eligibility | ADR 0020 |
 | `dispatch.yaml` | Next-task ordering | REQ-543, REQ-546 |
 | `paths.yaml` | Allowed paths per task kind | REQ-563, REQ-771 |
 | `labels.yaml` | GitHub label namespaces | §7.4 |
 | `link-types.yaml` | Knowledge-graph link types and allowed ends | §11.3, REQ-1101, REQ-1103 |
 | `content-lint.yaml` | Content lint and allow-listed hosts | REQ-576, REQ-1218 |
 | `quotes.yaml` | Quotation limits | REQ-314 |
+
+The Task API reads `policy/` and `governance/` when it starts: a merged change takes effect at the next API release
+or restart. Expiry dates in `governance/throughput.yaml` need no restart; they are checked when each limit is read.

@@ -5,15 +5,14 @@ import type {
   FindingBundle, FindingState, NodeStatus, RecordFile, ReviewFrontMatter, Severity, Tier, CommonFrontMatter,
   GraveyardKind, GraveyardReason, RepoContent, DecisionFrontMatter,
 } from "./model.ts";
+import { activeException } from "./governance.ts";
 import { GRAVEYARD_REASONS, SEVERITIES } from "./model.ts";
 import type { Policy } from "./policy.ts";
 
 export interface ReviewerInfo {
   tier: Tier;
   badge: boolean;
-  employers?: string[];
-  funders?: string[];
-  /** Listed in the conflicts register as a SHRINCS author, affiliate or funder (REQ-204). */
+  /** Listed in the maintainer-curated conflicts register (governance/conflicts.yaml, REQ-204). */
   conflicted?: boolean;
 }
 
@@ -111,12 +110,6 @@ const tierAtLeast = (t: Tier, min: string) => (TIER_RANK[t] ?? 0) >= (TIER_RANK[
 const byCreated = <T extends { data: { created?: string; id?: string } }>(a: T, b: T) =>
   String(a.data.created ?? "").localeCompare(String(b.data.created ?? "")) || String(a.data.id ?? "").localeCompare(String(b.data.id ?? ""));
 
-function shareAny(a?: string[], b?: string[]): boolean {
-  if (!a?.length || !b?.length) return false;
-  const s = new Set(a);
-  return b.some((x) => s.has(x));
-}
-
 /**
  * Classify each review: counted or not, with the reason (§5.10, REQ-203, REQ-204, REQ-593, REQ-596).
  * Reviews are considered in (created, id) order so the earliest of a reviewer's duplicates counts.
@@ -129,7 +122,6 @@ export function classifyReviews(
   ctx: DeriveContext,
 ): CountedReview[] {
   const seen = new Set<number>();
-  const authorInfo = authors.map((a) => ctx.people(a));
   return [...reviews].sort(byCreated).map((r) => {
     const d = r.data;
     const reviewer = d.authors?.[0] ?? 0;
@@ -142,7 +134,6 @@ export function classifyReviews(
     else if (authors.includes(reviewer)) reason = "co-author";
     else if (seen.has(reviewer)) reason = "duplicate-reviewer";
     else if (info.conflicted) reason = "conflict-register";
-    else if (authorInfo.some((a) => shareAny(a.employers, info.employers) || shareAny(a.funders, info.funders))) reason = "shared-affiliation";
     else reason = ctx.notCounted?.(d.id);
     if (reason === undefined && d.subject === subjectId && d.review_round === round) seen.add(reviewer);
     return {
@@ -505,23 +496,20 @@ export function deriveAll(repo: RepoContent, ctx: DeriveContext, releasedLeases:
 }
 
 /**
- * A context built from repo records alone: badges and tier overrides from governance/, affiliations from people/,
+ * A context built from repo records alone: badges and eligibility exceptions from governance/,
  * the conflicts register. Live API facts (leases, escalation slots) default to "none active / not closed".
  */
 export function defaultContext(policy: Policy, repo: RepoContent, now = new Date()): DeriveContext {
   const g = repo.governance;
   const badges = new Set(g.badges.filter((b) => !b.revoked).map((b) => b.id));
-  const tiers = new Map(g.tier_overrides.map((t) => [t.id, t.tier]));
+  // Tier by exception (ADR 0019), in force on `now`; everyone else defaults to T1.
   const conflicted = new Set(g.conflicts.map((c) => c.id).filter((x): x is number => typeof x === "number"));
-  const people = new Map(repo.people.map((p) => [Number(String(p.data.id).slice(1)), p.data]));
   return {
     policy,
     now,
     people: (id) => ({
-      tier: tiers.get(id) ?? "T1",
+      tier: activeException(g, id, now)?.tier ?? "T1",
       badge: badges.has(id),
-      employers: people.get(id)?.employers ?? [],
-      funders: people.get(id)?.funders ?? [],
       conflicted: conflicted.has(id),
     }),
   };

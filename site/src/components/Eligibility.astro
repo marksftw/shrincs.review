@@ -1,0 +1,12 @@
+---
+// Entry bar, the two paths and the exception line, shown beside the join line (ADR 0019). Numbers from policy/tiers.yaml.
+import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE, entryBarSentence } from "../lib/onboarding.ts";
+---
+<div class="text-sm space-y-2" data-eligibility>
+  <p class="m-0"><strong>Who can take tasks.</strong> {entryBarSentence()} Accounts below the bar are T0 observers: they can browse and ask questions, but can't claim tasks. Your agent checks this right after sign-in, before you set anything up. <a href="/join/#bar">Details</a>.</p>
+  <ul class="flex flex-wrap gap-3 list-none p-0 my-2" data-paths>
+    <li><a class="btn" href="/questions/" data-path="browse">Browse and ask questions</a></li>
+    <li><a class="btn" href="/join/" data-path="agent">Set up an agent</a></li>
+  </ul>
+  <p class="m-0" data-exception-line><a class="inline-block py-1" href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a></p>
+</div>

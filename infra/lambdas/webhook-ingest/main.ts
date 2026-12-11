@@ -3,6 +3,7 @@
 // `audit/<delivery>` (write-once raw payload) → body-hash dedup with per-route completion under `dedup/` (ADR 5026) → fan-out:
 //   jobs → SQS JOB_QUEUE_URL; api → POST /internal/events (HMAC, delivery = X-GitHub-Delivery);
 //   hygiene / merge-queue / site-deployer → async Lambda invoke; orchestrator → SQS ORCHESTRATOR_QUEUE_URL.
+// A queue set to `disabled` is a logged no-op route (`webhook.route-disabled`), not a failure.
 // When a route fails, 502 is returned and the lock released; a redelivery (byte-identical body) re-runs only the routes
 // without a completion marker. A Lambda timeout leaves a lock that expires after DEDUP_LOCK_TTL_SECONDS.
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
@@ -24,6 +25,14 @@ export const OPTIONAL_ENV = ["SITE_WORKFLOW_PATH", "BOT_SENDER_IDS", "DEDUP_LOCK
 export const DEFAULT_SITE_WORKFLOW = ".github/workflows/site.yml";
 
 export type WebhookConfig = Record<(typeof REQUIRED_ENV)[number], string> & Partial<Record<(typeof OPTIONAL_ENV)[number], string>>;
+
+/**
+ * JOB_QUEUE_URL / ORCHESTRATOR_QUEUE_URL value for "no consumer" (`modules/github-app-broker` sets it when the fleet or
+ * the orchestrator is off). Both variables stay required: an empty or unset value is a configuration error at cold
+ * start (readEnv), never a silent no-op.
+ */
+export const DISABLED_QUEUE = "disabled";
+export const isDisabledQueue = (url: string): boolean => url.trim().toLowerCase() === DISABLED_QUEUE;
 
 /** BOT_SENDER_IDS: comma-separated numeric bot-user IDs; undefined when unset (login fallback). */
 export function parseBotSenderIds(v: string | undefined): Set<number> | undefined {
@@ -66,12 +75,16 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
   async function send(route: Route, ev: NormalizedEvent): Promise<void> {
     const msg = JSON.stringify(ev);
     switch (route) {
+      // A queue whose consumer is not deployed (or, for jobs, the runner fleet in quarantine mode, ADR 5094) is
+      // "disabled": the route is a logged no-op and counts as completed, instead of a failing SendMessage that 502s,
+      // skips the later routes and makes GitHub and the reconciler redeliver forever.
       case "jobs":
-        await ports.queue.send(cfg.JOB_QUEUE_URL, msg);
+      case "orchestrator": {
+        const url = route === "jobs" ? cfg.JOB_QUEUE_URL : cfg.ORCHESTRATOR_QUEUE_URL;
+        if (isDisabledQueue(url)) return void log.info("webhook.route-disabled", { route, kind: ev.kind, delivery: ev.delivery });
+        await ports.queue.send(url, msg);
         return;
-      case "orchestrator":
-        await ports.queue.send(cfg.ORCHESTRATOR_QUEUE_URL, msg);
-        return;
+      }
       case "api": {
         const body = toApiEvent(ev);
         if (body) await api.postEvent({ ...body, repo: ev.repo }, ev.delivery);

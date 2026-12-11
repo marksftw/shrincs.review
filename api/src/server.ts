@@ -15,13 +15,14 @@ function need(name: string): string {
 }
 
 const repoRoot = resolve(process.env.CONTENT_ROOT ?? join(import.meta.dirname, "..", ".."));
-const project = JSON.parse(readFileSync(join(repoRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string; minisignPubkey?: string | null };
+const project = JSON.parse(readFileSync(join(repoRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string; minisignPubkey?: string | null; exceptionTemplate?: string };
 const siteOrigin = process.env.SITE_ORIGIN ?? project.siteOrigin;
 const config = defaultConfig({
   siteOrigin,
   apiBase: process.env.API_BASE ?? project.apiBase,
   protocolVersion: process.env.PROTOCOL_VERSION ?? project.protocolVersion,
   contentRepo: process.env.CONTENT_REPO ?? project.contentRepo,
+  ...(project.exceptionTemplate ? { exceptionTemplate: project.exceptionTemplate } : {}),
   jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 5),
   minisignPubkey: process.env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
 });

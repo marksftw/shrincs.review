@@ -16,8 +16,9 @@ import {
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
+import { personRow, syncException, throughput } from "./people.ts";
 import { RateLimiter } from "./ratelimit.ts";
-import { INTAKE_CSP, buildSnapshot, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
+import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
 import { all } from "./db.ts";
 import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
@@ -49,8 +50,10 @@ export function createApp(deps: Deps): App {
   const nowMs = () => ctx.now().getTime();
   const addrKey = (c: Context<Env>): string => {
     // Key on the LAST X-Forwarded-For hop: CloudFront appends the real viewer address to it, and every earlier hop is
-    // viewer-controlled. Never trust CloudFront-Viewer-Address here: the API origin request policy forwards all viewer
-    // headers, and a viewer-supplied CloudFront-Viewer-Address reaches the origin unchanged.
+    // viewer-controlled. CloudFront overwrites a viewer-supplied CloudFront-Viewer-Address (tested on staging
+    // 2026-12-10: a forged value with the bucket drained still got 429), so that header would also be safe. Keying on
+    // the last XFF hop is defence in depth: it does not depend on the origin request policy or on CloudFront's
+    // header handling, and there is no single header to get wrong.
     const xff = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
     const raw = xff[xff.length - 1] || "unknown";
     return hmacHex(ctx.secrets.addressHashKey, raw).slice(0, 32); // keyed hash only (REQ-1318)
@@ -102,7 +105,17 @@ export function createApp(deps: Deps): App {
   function requireAuth(c: Context<Env>): Auth {
     const a = authenticate(ctx, c.req.header("authorization"), c.req.header("cookie"));
     if (!a) throw new ApiError("unauthenticated");
+    // ADR 0019: an exception that expired (or was granted) since the last refresh takes effect on the next call.
+    const p = personRow(ctx, a.person);
+    if (p) syncException(ctx, p, "auth-sync");
     return a;
+  }
+
+  /** A per-person throughput limit: the policy default unless the person's profile is in force (ADR 0020). */
+  function personLimit(person: number, key: "contributor_mutations_per_minute" | "next_task_min_interval_seconds", fallback: number): number {
+    const p = personRow(ctx, person);
+    const th = p ? throughput(ctx, p) : null;
+    return th?.profile ? (th.limits[key] ?? fallback) : fallback;
   }
 
   function publicRead(c: Context<Env>): void {
@@ -161,7 +174,9 @@ export function createApp(deps: Deps): App {
       if (used >= (rates.orchestrator_mutations_per_run ?? 100)) throw new ApiError("rate-limited", "orchestrator-run-cap", 3600);
       run(ctx.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `orch-calls:${auth.session.id}`, String(used + 1));
     } else {
-      limiter.take(`mut:${auth.person}`, rates.contributor_mutations_per_minute ?? 30, (rates.contributor_mutations_per_minute ?? 30) / 60_000, nowMs(), "contributor-mutations");
+      // Keyed by person, never by address (REQ-1318); a throughput profile raises this person's bucket (ADR 0020).
+      const perMin = personLimit(auth.person, "contributor_mutations_per_minute", rates.contributor_mutations_per_minute ?? 30);
+      limiter.take(`mut:${auth.person}`, perMin, perMin / 60_000, nowMs(), "contributor-mutations");
     }
     const key = c.req.header("idempotency-key");
     if (!key || key.length < 8 || key.length > 200) throw new ApiError("invalid-input", "Idempotency-Key header required (8-200 chars)");
@@ -232,6 +247,8 @@ export function createApp(deps: Deps): App {
   }));
   app.get("/api/v1/audit/verify", (c) => cached(c, () => ({ status: 200, body: verifyDbChain(ctx.db) })));
   app.get("/api/v1/snapshot", (c) => cached(c, () => ({ status: 200, body: buildSnapshot(ctx) })));
+  // ADR 0016: open follow-up questions (derived proposed leads), contributor text enveloped.
+  app.get("/api/v1/follow-ups", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), follow_ups: followUpItems(ctx) } })));
 
   // ---- auth --------------------------------------------------------------------------------------
   app.post("/api/v1/auth/device/start", async (c) => {
@@ -289,14 +306,14 @@ export function createApp(deps: Deps): App {
   });
 
   // ---- me ------------------------------------------------------------------------------------------
-  app.get("/api/v1/me", (c) => c.json(me(ctx, requireAuth(c).person)));
+  app.get("/api/v1/me", (c) => c.json(me(ctx, requireAuth(c).person, c.get("requestId"))));
   app.put("/api/v1/me/profile", (c) => mutate(c, (a, b) => updateProfile(ctx, a.person, b, c.get("requestId"))));
   app.get("/api/v1/me/attention", (c) => c.json(attention(ctx, requireAuth(c).person)));
   app.get("/api/v1/me/ledger", (c) => c.json(myLedger(ctx, requireAuth(c).person)));
 
   // ---- leasing -------------------------------------------------------------------------------------
   app.post("/api/v1/leases/next", (c) => mutate(c, (a, b) => {
-    limiter.interval(`next:${a.person}`, (rates.next_task_min_interval_seconds ?? 10) * 1000, nowMs(), "next-task-interval");
+    limiter.interval(`next:${a.person}`, personLimit(a.person, "next_task_min_interval_seconds", rates.next_task_min_interval_seconds ?? 10) * 1000, nowMs(), "next-task-interval");
     sweep(ctx);
     return nextTask(ctx, a.person, b, c.get("requestId"));
   }));

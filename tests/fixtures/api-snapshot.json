@@ -581,8 +581,6 @@
       },
       "badge": true,
       "maintainer": true,
-      "employers": [],
-      "funders": [],
       "probation": false
     },
     {
@@ -597,10 +595,6 @@
       },
       "badge": false,
       "maintainer": false,
-      "employers": [
-        "example-labs"
-      ],
-      "funders": [],
       "probation": false
     },
     {
@@ -615,8 +609,6 @@
       },
       "badge": false,
       "maintainer": false,
-      "employers": [],
-      "funders": [],
       "probation": false
     },
     {
@@ -631,8 +623,6 @@
       },
       "badge": true,
       "maintainer": false,
-      "employers": [],
-      "funders": [],
       "probation": false
     },
     {
@@ -647,8 +637,6 @@
       },
       "badge": false,
       "maintainer": false,
-      "employers": [],
-      "funders": [],
       "probation": false
     },
     {
@@ -663,8 +651,6 @@
       },
       "badge": false,
       "maintainer": false,
-      "employers": [],
-      "funders": [],
       "probation": false
     },
     {
@@ -679,8 +665,6 @@
       },
       "badge": false,
       "maintainer": false,
-      "employers": [],
-      "funders": [],
       "probation": false
     }
   ],

@@ -46,3 +46,19 @@ merge_group)"), OQ-09; ADR 1005, 5034, 5052
 - Observed on the first merge: the squash body splits `Signed-off-by:` into its own paragraph. See ADR 5093.
 - Plan-visible: `module.github[0].github_repository_ruleset.main` is updated in place
   (`allowed_merge_methods`).
+
+## Update 2026-12-10 (owner decision): Ruleset M bypass
+
+- The owner applied by hand, and the module now encodes: Ruleset M has one bypass actor, the repository role
+  **Admin** (`actor_type = "RepositoryRole"`, `actor_id = 5`), `bypass_mode = "always"`. The decision above said
+  "no bypass"; that is superseded.
+- Why `always`: with **Require merge queue** on, `bypass_mode = "pull_request"` did not give the admin the merge
+  option. Why a bypass at all: the sole maintainer can't approve their own PR as code owner, nor be the
+  non-author maintainer approval `shrincs-gate` wants on platform paths (ADR 0010 update).
+- **Security trade-off.** Admin bypass "always" means an admin can merge to (or push to) `main` without any check,
+  review or queue. Mitigations: a single admin (the owner); every bypass in Rule insights and the org audit log;
+  the post-merge trailer audit on `main` (`docs/runbooks/creating-main.md` step 10). No App, team or workflow
+  bypasses M. The normal path stays the queue (approve, `shrincs-gate` green, enqueue); the
+  bypass is for the owner's own PRs.
+- Plan-visible: `module.github[0].github_repository_ruleset.main` updated in place (one `bypass_actors` block
+  added). If the operator's live change matches, the plan after import/refresh shows no change.

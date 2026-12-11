@@ -62,6 +62,29 @@ describe("Ec2Compute.runInstance networkInterface", () => {
   });
 });
 
+describe("S3ObjectStore.getStream", () => {
+  it("hands on the SDK body as a web stream with its length; 404 is undefined", async () => {
+    const c = sdk(() => ({ ContentLength: 3, Body: { transformToWebStream: () => stream([3]) } }));
+    const r = await new S3ObjectStore(c).getStream("b", "test-fixtures/x.tar.gz");
+    expect(r?.length).toBe(3);
+    let n = 0;
+    for await (const ch of r!.body as unknown as AsyncIterable<Uint8Array>) n += ch.byteLength;
+    expect(n).toBe(3);
+    expect(c.seen[0]).toMatchObject({ name: "GetObjectCommand", input: { Bucket: "b", Key: "test-fixtures/x.tar.gz" } });
+    const nf = sdk(() => { throw Object.assign(new Error("nope"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } }); });
+    expect(await new S3ObjectStore(nf).getStream("b", "k")).toBeUndefined();
+    const denied = sdk(() => { throw Object.assign(new Error("denied"), { name: "AccessDenied", $metadata: { httpStatusCode: 403 } }); });
+    await expect(new S3ObjectStore(denied).getStream("b", "k")).rejects.toThrow("denied");
+  });
+  it("MemoryObjectStore.getStream mirrors it", async () => {
+    const m = new MemoryObjectStore();
+    await m.put("b", "k", Buffer.from("abc"));
+    const r = await m.getStream("b", "k");
+    expect(r?.length).toBe(3);
+    expect(await m.getStream("b", "missing")).toBeUndefined();
+  });
+});
+
 describe("S3ObjectStore.head", () => {
   it("returns ContentLength, undefined on 404, and rethrows other errors", async () => {
     const c = sdk(() => ({ ContentLength: 1234 }));

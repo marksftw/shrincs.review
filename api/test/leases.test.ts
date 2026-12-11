@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { isEnvelope } from "@shrincs/checker";
+import { isEnvelope, type Tier } from "@shrincs/checker";
 import { setControl } from "../src/controls.ts";
 import { refreshTier } from "../src/people.ts";
 import { AGENT, MIN, makeEnv, type TestEnv } from "./helpers.ts";
 
+/** Grant a tier the only way the API now allows: an eligibility exception (ADR 0019). */
 function setTier(env: TestEnv, id: number, tier: string): void {
-  setControl(env.ctx, `tier:${id}`, { tier }, "test", "u1");
+  const list = env.ctx.governance.exceptions.filter((e) => e.id !== id);
+  list.push({ id, login: `u${id}`, tier: tier as Tier, reason: "test", issue: 1, granted_by: "u1", granted_at: "2000-01-01", expires: "2999-01-01" });
+  env.ctx.governance.exceptions = list;
   refreshTier(env.ctx, id);
 }
 
-const profile: { employers: string[]; funders: string[]; capability: { tracks: string[]; tools: string[] } } = { employers: [], funders: [], capability: { tracks: ["cryptography", "engineering"], tools: ["python"] } };
+const profile: { capability: { tracks: string[]; tools: string[] } } = { capability: { tracks: ["cryptography", "engineering"], tools: ["python"] } };
 
 async function contributor(env: TestEnv, id: number, login: string, prof = profile): Promise<string> {
   const t = await env.signIn(id, login);
@@ -71,17 +74,13 @@ describe("leasing", () => {
   it("review packets envelope the finding and evidence; independence exclusions apply (REQ-593)", async () => {
     const env = makeEnv();
     env.clock.advance(16 * MIN);
-    const finder = await contributor(env, 9001, "finder", { ...profile, employers: ["acme-corp"] });
+    const finder = await contributor(env, 9001, "finder");
     setTier(env, 9001, "T2");
-    const colleague = await contributor(env, 300, "colleague", { ...profile, employers: ["acme-corp"] });
-    setTier(env, 300, "T2");
     const reviewer = await contributor(env, 301, "rev");
     setTier(env, 301, "T2");
     // finder: own work excluded -> gets a research task instead
     const own = (await (await env.req("POST", "/api/v1/leases/next", { token: finder, body: { agent: AGENT } })).json()) as Record<string, any>;
     expect(own.task.kind).not.toBe("finding-review");
-    const col = (await (await env.req("POST", "/api/v1/leases/next", { token: colleague, body: { agent: AGENT } })).json()) as Record<string, any>;
-    expect(col.task.kind).not.toBe("finding-review");
     const ok = (await (await env.req("POST", "/api/v1/leases/next", { token: reviewer, body: { agent: AGENT } })).json()) as Record<string, any>;
     expect(ok.task.kind).toBe("finding-review");
     expect(ok.reserved_ids[0]).toMatch(/^REV-/);

@@ -8,9 +8,10 @@ import Md from "../../components/Md.astro";
 import StateLabel from "../../components/StateLabel.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
 import {
-  agentsOf, allPeopleIds, findings, formatPoints, nodeIndex, personInfo, pointsOf, repo, reviewMatch, snapshot,
+  agentsOf, allPeopleIds, findings, formatPoints, nodeIndex, personInfo, pointsOf, repo, reviewMatch, snapshot, snapshotTime,
 } from "../../lib/data.ts";
-import { githubUser } from "../../lib/config.ts";
+import { githubUser, repoUrl } from "../../lib/config.ts";
+const issueUrl = (n: number) => `${repoUrl()}/issues/${n}`;
 
 export const getStaticPaths = (() => {
   const out: { params: { key: string }; props: { id: number; redirect: string | null } }[] = [];
@@ -41,6 +42,17 @@ const otherWork = [...nodeIndex.values()].filter((n) => n.authors.includes(id) &
 const ledger = snapshot.ledger.filter((e) => e.person === id).sort((a, b) => b.seq - a.seq);
 const leases = snapshot.leases.filter((l) => l.holder === id && l.state === "active");
 const asked = [...nodeIndex.values()].filter((n) => n.data.asker === id);
+// Throughput profile (ADR 0020): the API's view when the snapshot has one, else the governance file at snapshot time.
+const tpLive = snapshot.people.find((x) => x.id === id)?.throughput ?? null;
+const tpGrant = (repo.governance.throughput ?? []).find((t) => t.id === id);
+const tpDay = (snapshotTime || "1970-01-01").slice(0, 10);
+const tpText = tpLive
+  ? `${tpLive.profile}, expires ${tpLive.expires.slice(0, 10)}${tpLive.source === "control" ? " (temporary maintainer grant)" : ""}`
+  : tpGrant && tpGrant.granted_at.slice(0, 10) <= tpDay
+    ? tpGrant.expires.slice(0, 10) > tpDay
+      ? `${tpGrant.profile}, expires ${tpGrant.expires.slice(0, 10)} (granted ${tpGrant.granted_at.slice(0, 10)} by ${tpGrant.granted_by}: ${tpGrant.reason})`
+      : `none (${tpGrant.profile} expired ${tpGrant.expires.slice(0, 10)})`
+    : "none";
 ---
 {redirect ? (
   <html lang="en">
@@ -62,13 +74,11 @@ const asked = [...nodeIndex.values()].filter((n) => n.data.asker === id);
   <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1" data-person-facts>
     <dt>GitHub</dt><dd>{p.login ? <a href={githubUser(p.login)}>github.com/{p.login}</a> : "login not known yet"}</dd>
     <dt>Numeric ID</dt><dd class="mono">{id} (stable link: <a href={`/people/u${id}/`}>/people/u{id}/</a>)</dd>
-    <dt>Tier</dt><dd>{p.tier ?? "not reported by the task API"}{p.probation && " (on probation for finding leases)"}</dd>
+    <dt>Tier</dt><dd data-tier>{p.tier ?? p.exception?.tier ?? "not reported by the task API"}{p.tier_source === "exception" && <span data-tier-exception> (tier by exception{p.exception && <>, until <time datetime={p.exception.expires}>{p.exception.expires}</time>, <a href={issueUrl(p.exception.issue)}>request #{p.exception.issue}</a></>})</span>}{p.probation && " (on probation for finding leases)"}</dd>
     <dt>Tier inputs</dt><dd>{Object.keys(p.tier_inputs).length ? Object.entries(p.tier_inputs).map(([k, v]) => `${k}: ${v}`).join("; ") : "not reported"}</dd>
     <dt>Expert badge</dt><dd>{badges.length ? badges.map((b) => <>path {b.path}, granted {b.date} by {b.granted_by}: {b.reason}{b.revoked && ` (revoked ${b.revoked})`}</>) : p.badge ? "yes" : "no"}</dd>
     <dt>Maintainer</dt><dd>{maint ? `since ${maint.since}: ${maint.reason}` : p.maintainer ? "yes" : "no"}</dd>
-    <dt>Employers</dt><dd>{p.employers.length ? p.employers.join(", ") : "none declared"}</dd>
-    <dt>Funders</dt><dd>{p.funders.length ? p.funders.join(", ") : "none declared"}</dd>
-    <dt>Ties to SHRINCS authors</dt><dd>{file?.data.shrincs_author_ties ?? (conflicts.length ? conflicts.map((c) => c.relationship).join("; ") : "none declared")}</dd>
+    <dt>Throughput profile</dt><dd data-throughput>{tpText}{!tpText.startsWith("none") && " (higher capacity limits only; no effect on review, points or eligibility)"}</dd>
     <dt>Points</dt><dd data-points>{formatPoints(pointsOf(id))} (sum of ledger entries)</dd>
     <dt>Declared agents and models</dt><dd>{agentsOf(id).join("; ") || "none declared"}</dd>
   </dl>

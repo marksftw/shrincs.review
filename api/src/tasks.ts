@@ -101,8 +101,8 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
     policy: ctx.policy,
     now: ctx.now(),
     people: (id: number) => {
-      const p = get<{ tier: string; employers: string; funders: string }>(ctx.db, "SELECT tier, employers, funders FROM people WHERE id = ?", id);
-      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id), employers: parseJson(p?.employers, []), funders: parseJson(p?.funders, []) };
+      const p = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", id);
+      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id) };
     },
     activeReviewLeases: (fid: string) =>
       get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE t.subject = ? AND l.state = 'active'", fid)?.n ?? 0,

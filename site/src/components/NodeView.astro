@@ -6,7 +6,8 @@ import Ref from "./Ref.astro";
 import Md from "./Md.astro";
 import Links from "./Links.astro";
 import StateLabel from "./StateLabel.astro";
-import { hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
+import FollowUpList from "./FollowUpList.astro";
+import { followUps, hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../lib/config.ts";
 
 interface Props { node: NodeEntry }
@@ -15,7 +16,9 @@ const status = nodeStatus(node.id);
 const canonical = hrefFor(node.id);
 const task = tasks.find((t) => t.id === node.id);
 // Fields shown elsewhere on the page or structural.
-const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins"]);
+const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups"]);
+// Follow-up text is contributor data: shown only through FollowUpList (untrusted container, ADR 0016), never as a raw fact.
+const ownFollowUps = followUps.filter((f) => f.source === node.id);
 const facts = Object.entries(node.data).filter(([k, v]) => !SKIP.has(k) && v !== null && v !== undefined && v !== "");
 const pins = (Array.isArray(node.data.pins) ? node.data.pins : []) as { pin: string; path: string; blob?: string; lines?: string; symbol?: string; permalink?: string }[];
 const fmt = (v: unknown): string => (typeof v === "string" ? v : JSON.stringify(v));
@@ -69,6 +72,12 @@ const isPeopleKey = (k: string) => ["asker", "answerer", "asker_credit", "holder
   </dl>
 </section>
 
+{ownFollowUps.length > 0 && (
+  <section aria-labelledby="fu-h">
+    <h2 id="fu-h">Follow-up questions raised here</h2>
+    <FollowUpList items={ownFollowUps} showState />
+  </section>
+)}
 {pins.length > 0 && (
   <section aria-labelledby="pins-h">
     <h2 id="pins-h">Pinned references</h2>

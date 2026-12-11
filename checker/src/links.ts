@@ -198,7 +198,8 @@ export function checkRequiredLinks(index: RepoIndex, links: SemanticLink[]): Iss
         need(n, outTo(["asks-about"]).length > 0, "an asks-about link to at least one node");
         break;
       case "lead":
-        need(n, outTo(["derived-from"], ["question", "finding"]).length > 0, "a derived-from link to a question or finding");
+        // ADR 0016: a lead promoting follow-ups names its source in `from_follow_ups` instead.
+        need(n, outTo(["derived-from"], ["question", "finding"]).length > 0 || (Array.isArray(n.data.from_follow_ups) && n.data.from_follow_ups.length > 0), "a derived-from link to a question or finding");
         break;
       case "graveyard":
         need(n, outTo(["refutes", "about"]).some((l) => !subject || l.to === subject), "a refutes or about link to its subject");

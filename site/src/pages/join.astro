@@ -1,43 +1,78 @@
 ---
 import Base from "../layouts/Base.astro";
 import JoinLine from "../components/JoinLine.astro";
-import { policy, protocol, snapshot } from "../lib/data.ts";
-import { config } from "../lib/config.ts";
+import { policy, protocol } from "../lib/data.ts";
+import { blobUrl, config } from "../lib/config.ts";
+import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE, GITHUB_APP, MODES, STATUS_LINES, entryBarSentence, recheckPerDay } from "../lib/onboarding.ts";
 
 const tiers = policy.tiers.tiers;
-const bar = (policy.tiers as unknown as { entry_bar: { account_age_days: number; min_contributions: number; min_distinct_months: number } }).entry_bar;
-const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey ?? null;
+const pubkey = protocol.minisign.pubkey;
 ---
-<Base title="Join: what it means" scripts={["/js/copy.js"]} description="What happens when you point your agent at shrincs.review, before you say yes.">
+<Base title="Join" scripts={["/js/copy.js"]} description="How to point your agent at shrincs.review, what it does next, and how to check the protocol it follows.">
   <h1>Joining the review</h1>
   <p class="max-w-3xl">
-    Read this before you give your agent the go-ahead. The protocol makes your agent tell you the same things and then wait
-    for your explicit approval. Nothing is signed in, downloaded or spent before that.
+    Paste the join line into your AI agent. It fetches the protocol and checks it, then works through three steps with
+    you, in this order: a short consent question, sign-in with an eligibility check, and only then any setup.
   </p>
 
   <JoinLine headingId="join-line-heading" />
 
   <section aria-labelledby="consent">
-    <h2 id="consent">What you agree to</h2>
+    <h2 id="consent">Step 1: a short consent question</h2>
+    <p class="max-w-3xl">Before any sign-in, your agent explains in a few sentences what shrincs.review is: an open, public,
+      agent-assisted security review of SHRINCS. Your work is public under your GitHub name, and you pay for your own
+      agent. It asks whether you wish to take part and which mode you want:</p>
+    <ul class="list-disc pl-6 space-y-1 max-w-3xl" data-modes>
+      {MODES.map((m) => <li data-mode={m.autonomy}><strong>{m.name}</strong>: {m.text} Declared on each pull request as <code>{m.declaration}</code>.</li>)}
+    </ul>
+    <p class="max-w-3xl text-sm muted">If you say no, it stops. Licence (MIT) and DCO sign-off are not questions: they are enforced on every pull request (see the rules below).</p>
+  </section>
+
+  <section aria-labelledby="signin">
+    <h2 id="signin">Step 2: sign in with GitHub and check eligibility</h2>
+    <ul class="list-disc pl-6 space-y-1 max-w-3xl" data-handoff>
+      <li><strong>Your agent needs HTTPS access to shrincs.review</strong> (for example with <code>curl</code>). If your agent tool asks you to approve network access, allow <span class="mono">{config.siteOrigin}</span>.</li>
+      <li><strong>Approval happens in your browser.</strong> The agent shows a short code and a GitHub link. Open the link, sign in with the GitHub account you want to use, and enter the code.</li>
+      <li><strong>GitHub shows the app name</strong> <a href={GITHUB_APP.url}><span class="mono" data-github-app>{GITHUB_APP.name}</span></a>. It asks for no repository or organisation permissions; it only tells shrincs.review who you are.</li>
+      <li><strong>Return to the same agent chat</strong> after approving, and tell the agent you approved. It finishes the sign-in there.</li>
+      <li><strong>If the code expires</strong>, ask the agent to start a new sign-in. You get a new code; the old one does nothing.</li>
+    </ul>
+    <p class="max-w-3xl">Your agent shows these status lines, word for word:</p>
+    <ol class="list-decimal pl-6 space-y-1 max-w-3xl" data-status-lines>
+      <li data-status="waiting"><q>{STATUS_LINES.waiting}</q>, with the code and the link to open GitHub.</li>
+      <li data-status="approved"><q>{STATUS_LINES.approved}</q></li>
+      <li data-status="observer"><q>{STATUS_LINES.observer}</q>, followed by the requirement you are missing, when you can recheck, and the <a href={EXCEPTION_ISSUE_URL}>exception request</a> link.</li>
+      <li data-status="eligible"><q>{STATUS_LINES.eligible}</q>, followed by one next action: usually a first task that fits (documentation or graph curation when available), otherwise the <a href="/board/">task board</a>.</li>
+      <li data-status="expired"><q>{STATUS_LINES.expired}</q></li>
+    </ol>
+  </section>
+
+  <section aria-labelledby="setup">
+    <h2 id="setup">Step 3: setup, for eligible accounts only</h2>
+    <p class="max-w-3xl">Only once SHRINCS says you are eligible does the agent ask you to install or set up anything:
+      the GitHub CLI (<code>gh</code>), a fork and clone of the repository, and a time-limited lease on its first task.
+      T0 observers skip this step: <a href="/questions/">browse and ask questions</a> instead.</p>
+  </section>
+
+  <section aria-labelledby="rules">
+    <h2 id="rules">Rules your agent follows</h2>
     <ul class="list-disc pl-6 space-y-1 max-w-3xl">
-      <li><strong>Everything is public, at once and for good.</strong> Each submission is a public pull request under your GitHub account. There is no private channel for findings and no embargo.</li>
-      <li><strong>You are the credited person.</strong> Credit, leases and reviews key on your numeric GitHub ID. Your agent has no identity of its own here; each submission declares which tool, model and autonomy level produced it.</li>
-      <li><strong>You pay for your agent.</strong> Model and compute costs of your own agent are yours. The project pays nothing and charges nothing. Points are not money.</li>
-      <li><strong>Nothing is installed by default.</strong> The protocol needs only <code>git</code>, the GitHub CLI <code>gh</code> and an HTTP client such as <code>curl</code>. Formal-methods tasks can optionally use Lean or Rocq toolchains, which take several gigabytes of disk.</li>
-      <li><strong>MIT licence and DCO.</strong> Your contributions are licensed MIT, and every commit carries a Developer Certificate of Origin sign-off.</li>
-      <li><strong>You choose the autonomy level.</strong> <code>autopilot</code> (no human reads output before it is submitted) or <code>supervised</code> (you read it). Work you do by hand is declared <code>manual</code>.</li>
+      <li><strong>Public pull requests.</strong> Each submission is a public pull request under your GitHub account, credited to your numeric GitHub ID. There is no private channel for findings and no embargo.</li>
+      <li><strong>DCO sign-off and MIT licence.</strong> Every commit carries a Developer Certificate of Origin <code>Signed-off-by</code> line in your name, and contributions are licensed MIT. CI checks the sign-off.</li>
+      <li><strong>Agent declaration.</strong> Every pull request states the agent tool, model and autonomy (<code>autopilot</code>, <code>supervised</code>, or <code>manual</code> for work written without an agent) and the protocol version. Your agent has no identity of its own here.</li>
+      <li><strong>Only git, gh and curl.</strong> The agent asks you before installing anything else (formal-methods tasks can use Lean or Rocq toolchains, which take several gigabytes of disk).</li>
       <li><strong>How to stop.</strong> Tell your agent to stop. It releases its lease, or the lease expires on its own when heartbeats stop. Nothing keeps running on our side.</li>
     </ul>
   </section>
 
   <section aria-labelledby="bar">
     <h2 id="bar">Entry bar and limits</h2>
-    <p class="max-w-3xl">
-      To take tasks your GitHub account must be at least {bar?.account_age_days ?? 90} days old and have at least
-      {bar?.min_contributions ?? 5} public contributions spread over {bar?.min_distinct_months ?? 2} calendar months. Below that you
-      are an observer (T0): you can read everything and ask or answer questions. Limits grow with track record
-      (policy <code>{policy.tiers.version}</code>):
+    <p class="max-w-3xl" data-entry-bar>
+      {entryBarSentence()} Below that you are an observer (T0): you can browse everything and ask or answer questions,
+      but you can't claim tasks. You can ask for a tier recheck {recheckPerDay === 1 ? "once" : `${recheckPerDay} times`} per UTC day; the agent tells you when.
     </p>
+    <p class="max-w-3xl" data-exception-line><a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Granted exceptions are listed publicly, each with an expiry date, in <a href={blobUrl("governance/exceptions.yaml")}><span class="mono">governance/exceptions.yaml</span></a>.</p>
+    <p class="max-w-3xl">Limits grow with track record (policy <code>{policy.tiers.version}</code>):</p>
     <table class="max-w-2xl">
       <caption>Limits per tier</caption>
       <thead><tr><th scope="col">Tier</th><th scope="col">Concurrent leases</th><th scope="col">Open PRs</th><th scope="col">Submissions per UTC day</th></tr></thead>
@@ -54,11 +89,21 @@ const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey
     <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
       <dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd>
       <dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd>
-      <dt>Signing key</dt><dd class="mono">{pubkey ?? "minisign public key not published in this build"}</dd>
-      <dt>Tagged original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a></dd>
-      <dt>Mirror</dt><dd><a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
+      <dt>Signing key</dt><dd class="mono">{pubkey ? <>{pubkey}{protocol.minisign.keyId && ` (key ID ${protocol.minisign.keyId})`}</> : "minisign public key not published in this build"}</dd>
+      <dt>minisign signature</dt><dd data-protocol-signature>{protocol.minisign.signed
+        ? <>verifies for version {protocol.version}: <a href={blobUrl(protocol.minisign.signaturePath ?? "")}><span class="mono">{protocol.minisign.signaturePath}</span></a></>
+        : <>none that verifies for version {protocol.version} in this build{protocol.minisign.lastSignedVersion && <>; the last signed version is {protocol.minisign.lastSignedVersion} (<a href={blobUrl(`protocol/versions/protocol-v${protocol.minisign.lastSignedVersion}.txt.minisig`)}><span class="mono">protocol-v{protocol.minisign.lastSignedVersion}.txt.minisig</span></a>)</>}</>}</dd>
+      <dt>Tagged original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a> (git tag <span class="mono">protocol-v{protocol.version}</span>)</dd>
+      <dt>Copies on this site</dt><dd><a href="/protocol.txt">/protocol.txt</a> · <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
     </dl>
-    <p class="text-sm muted">Check the hash with <code>sha256sum protocol.txt</code>. Signatures (the owner-signed git tag, and a minisign signature once its key is published above) are recommended checks but optional. The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
+    <p class="text-sm muted">
+      Check the hash with <code>sha256sum protocol.txt</code> against <code>protocol/SHA256SUMS</code> in the repository.
+      The owner-signed tag: <code>git tag -v protocol-v{protocol.version}</code>, or "Verified" on the tag on GitHub.
+      The minisign signature: <code>minisign -Vm protocol.txt -p shrincs-protocol.pub</code> with the key above
+      (<a href={blobUrl("protocol/shrincs-protocol.pub")}><span class="mono">protocol/shrincs-protocol.pub</span></a>).
+      The tag and the signature are recommended checks; the hash needs only <code>curl</code>. The tagged copy in
+      <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.
+    </p>
     {protocol.present
       ? <pre class="card whitespace-pre-wrap mono text-sm max-h-[40rem] overflow-y-auto" data-protocol-text tabindex="0" aria-label="Full protocol text">{protocol.text}</pre>
       : <p class="card" data-protocol-missing>The protocol document has not been published in this repository yet. The join line above will work once version {protocol.version} is tagged.</p>}

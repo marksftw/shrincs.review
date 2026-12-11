@@ -41,7 +41,14 @@ Contributor (Bearer token, `Idempotency-Key` on mutations): `GET /me`, `PUT /me/
 
 Maintainer (browser session ≤15 min, Origin + `X-CSRF-Token` for cookies): `POST /admin/leases/:id/reassign`
 (also orchestrator), `/admin/leases/:id/revoke`, `/admin/prs/:pr/approve-runner`, `/admin/control`
-(`pause|resume|mode|cap|tier-override|suspend|flag-cluster|redact|reimport`, each with `reason`).
+(`pause|resume|mode|cap|suspend|flag-cluster|redact|reimport|throughput`, each with `reason`;
+`throughput` takes `person`, `profile`, `days` 1-7 or 0 to clear: a temporary grant, ADR 0020). Tiers outside the
+computed rule come only from `governance/exceptions.yaml` (ADR 0019).
+
+Sign-in standing (ADR 0019): `GET /me`, the device-flow poll success body and `POST /auth/recheck-tier` carry `tier`,
+`eligible`, `tier_source` (`computed|exception|maintainer`), `missing_requirements`
+(`[{requirement, current, required}]`), `recheck_after` (ISO or null) and `next_action` (`{code, url}`; codes
+`request-exception`, `first-task`, `next-task`). `PUT /me/profile` takes the capability profile only.
 
 Internal (HMAC): `POST /internal/events` (`pr.opened|pr.synchronized|pr.closed|pr.merged|pr.checks|lease.link|push|ledger.post|ledger.reverse|review.result|question.needs-expert|orchestrator.run`),
 `POST /internal/quotas/consume`, `GET /internal/leases/verify`, `POST /internal/orchestrator/credential`.

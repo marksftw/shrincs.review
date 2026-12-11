@@ -55,7 +55,7 @@ describe("input validation hardening", () => {
     const env = makeEnv();
     // Seed a few audit rows.
     const t = await env.signIn(501, "auditor");
-    await env.req("PUT", "/api/v1/me/profile", { token: t, body: { employers: [], funders: [], capability: { tracks: ["cryptography"], tools: [] } } });
+    await env.req("PUT", "/api/v1/me/profile", { token: t, body: { capability: { tracks: ["cryptography"], tools: [] } } });
     // Negative/zero limit falls back to 100 (instead of passing negative limit to listAudit, which returned 1 row with next_after: null).
     const rNeg = await env.req("GET", "/api/v1/audit?limit=-1&after=-50");
     expect(rNeg.status).toBe(200);

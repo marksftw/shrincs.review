@@ -17,7 +17,7 @@ Some data the §12 table lists has no field in `checker/src/model.ts` or `snapsh
 - **Orchestrator approval rate.** Not in the snapshot; the page links to the PR list on GitHub instead.
 - **Intake vs repo.** If an ID exists both in `intake[]` and in the repo, the repo record wins (the PR merged).
 - **Logins.** Resolved from snapshot people, then `people/u<id>.md`, governance rosters, intake and lease records; unknown logins fall back to `u<id>`, and the person page then lives at `/people/u<id>/` itself.
-- **Protocol versions.** `/swarm/protocol-<version>.txt` is generated for every `protocol-v*` git tag in `CONTENT_ROOT` plus the working-tree version (parsed from a `Version:` line in the first 15 lines, else `config.protocolVersion`). A missing file yields a plain-text "not yet published, do nothing" placeholder.
+- **Protocol versions.** `/swarm/protocol-<version>.txt` is generated for every `protocol-v*` git tag in `CONTENT_ROOT`, every byte copy `protocol/versions/protocol-v<version>.txt` (added 2026-12-10, so released versions stay served without their tags in the build checkout) plus the working-tree version (parsed from a `Version:` line in the first 15 lines, else `config.protocolVersion`). A missing file yields a plain-text "not yet published, do nothing" placeholder.
 
 ## Consequences
 Each gap above is listed in the WP2 report as a contract request for the lead.

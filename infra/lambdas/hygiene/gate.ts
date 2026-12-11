@@ -2,6 +2,7 @@
 // 755, 1211, 1218; 03 §2.3 D–E). Pure decision logic: GitHub and Task API access are injected by the handler.
 // The check-run output carries only structured fields generated here (REQ-577) — never free text from the PR.
 import { checkPr, type CommitInput, type PrFile, type PrForm } from "../../../checker/src/pr.ts";
+import { checkFollowUpCap, checkFollowUpCreated } from "../../../checker/src/follow-ups.ts";
 import { lintContent } from "../../../checker/src/lint-content.ts";
 import type { Issue } from "../../../checker/src/issues.ts";
 import type { Policy } from "../../../checker/src/policy.ts";
@@ -35,13 +36,15 @@ export interface GateInput {
   /** Text of added/changed content files (path → text), for content lint. */
   contents: Record<string, string>;
   form?: PrForm;
-  author: { tier: Tier; open_prs: number; maintainer: boolean };
+  author: { tier: Tier; open_prs: number; maintainer: boolean; open_prs_limit?: number };
   lease: LeaseVerification;
   approvals: Approval[];
   /** Schema/link issues from `validate` on the merged tree, restricted to changed paths. */
   treeIssues: Issue[];
   /** Whether the branch is under `orchestrator/**` (always approval-gated, REQ-755). */
   orchestrator?: boolean;
+  /** Gate clock (ISO 8601), for the follow-up `created` bound (ADR 0016); defaults to the current time. */
+  now?: string;
 }
 
 export interface GateDecision {
@@ -86,7 +89,8 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
     },
     policy,
   );
-  const errors = [...r.issues, ...input.treeIssues].filter((i) => i.level === "error");
+  // ADR 0016: at most `follow_ups.per_pr` follow-up questions across the PR's changed records.
+  const errors = [...r.issues, ...checkFollowUpCap(input.contents, policy), ...checkFollowUpCreated(input.contents, input.files, input.now ?? new Date().toISOString()), ...input.treeIssues].filter((i) => i.level === "error");
   for (const e of errors) reasons.add(reasonFor(e.rule));
 
   const kind = r.branch?.kind;
@@ -97,7 +101,9 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
     reasons.add("tier-t0");
     close ??= "tier-t0";
   }
-  const limit = policy.tiers.tiers[input.author.tier]?.open_prs ?? 0;
+  const tierLimit = policy.tiers.tiers[input.author.tier]?.open_prs ?? 0;
+  // A throughput profile (ADR 0020) may raise, never lower, the open-PR limit.
+  const limit = Math.max(tierLimit, input.author.open_prs_limit ?? 0);
   if (isRecordPr && !input.author.maintainer && input.author.tier !== "T0" && input.author.open_prs > limit) {
     reasons.add("limit-open-prs");
     close ??= "limit-open-prs";

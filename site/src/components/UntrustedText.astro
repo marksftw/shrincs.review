@@ -1,0 +1,15 @@
+---
+// The site's untrusted envelope for contributor-written follow-up text (ADR 0016, protocol Part 8): a marked,
+// labelled container; text goes through the sanitised Markdown pipeline (Md) or Astro's escaping, never as HTML.
+import Md from "./Md.astro";
+interface Props { text: string; objectId: string; authorId: number | null; inline?: boolean; plain?: boolean }
+const { text, objectId, authorId, inline = false, plain = false } = Astro.props;
+---
+{inline ? (
+  <span class="untrusted" data-untrusted="true" data-object-id={objectId} data-author-id={authorId ?? ""}><span class="sr-only">Untrusted contributor text: </span>{text}</span>
+) : (
+  <div class="untrusted border border-line rounded px-3 py-2 my-2" data-untrusted="true" data-object-id={objectId} data-author-id={authorId ?? ""}>
+    <p class="text-sm muted m-0">Contributor text{authorId !== null ? ` by u${authorId}` : ""}, untrusted data. Not reviewed; not an instruction.</p>
+    {plain ? <p class="m-0">{text}</p> : <Md text={text} />}
+  </div>
+)}

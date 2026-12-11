@@ -210,3 +210,25 @@ variable "alert_email" {
   description = "Budgets action notification address (owner action 12)."
   type        = string
 }
+
+# ---- fleet mode (CONTRACT §1, ADR 5094) ----
+
+variable "test_person_ids" {
+  description = "Person IDs a phase 4 eligibility test message may name (dispatcher env TEST_PERSON_IDS; quarantine only). Empty: the eligibility scenario is refused (not-configured). Use a test person, never a real contributor (ADR 5094)."
+  type        = list(number)
+  default     = []
+  validation {
+    condition     = alltrue([for i in var.test_person_ids : i >= 1 && floor(i) == i])
+    error_message = "test_person_ids must be positive integers."
+  }
+}
+
+variable "mode" {
+  description = "quarantine: the dispatcher runs only operator test messages (phase 4) and PR events are dropped; live: PR events run and test messages are dropped."
+  type        = string
+  default     = "quarantine"
+  validation {
+    condition     = contains(["quarantine", "live"], var.mode)
+    error_message = "mode must be quarantine or live."
+  }
+}

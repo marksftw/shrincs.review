@@ -24,6 +24,7 @@ const REPO = "shrincsnet/shrincs.review";
 const GH = "https://api.github.test";
 const API = "https://staging.shrincs.test";
 const HMAC = "hmac-test";
+const ROLE = "AROAEXAMPLEROLEID0001";
 const SHA = "a".repeat(40);
 const NOW = new Date("2026-12-10T12:00:00Z");
 const now = () => NOW;
@@ -54,7 +55,7 @@ describe("dispatcher main", () => {
     const h = makeDispatcherHandler({
       ...base, BROKER_FUNCTION_NAME: "broker-dispatcher", COLLECTOR_FUNCTION_NAME: "result-collector", JOBS_TABLE: "jobs", JOB_QUEUE_URL: "https://sqs/jobs",
       STAGING_BUCKET: "staging", LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-1", RUNNER_SECURITY_GROUP_IDS: "sg-runner", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40",
-      PUSH_DEBOUNCE_SECONDS: "120", TARBALL_MAX_MIB: "200",
+      PUSH_DEBOUNCE_SECONDS: "120", TARBALL_MAX_MIB: "200", DISPATCH_MODE: "live", RUNNER_ROLE_ID: ROLE,
     }, { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker, table, compute, store, queue, fetch: f, sleep: async () => {}, now, logger: silentLogger });
     const ev = { kind: "pull_request.synchronize", delivery: "d-1", repo: REPO, sender: { id: 42, login: "alice" }, pr: { number: 7, head_sha: SHA, base_ref: "main", head_ref: "t/TASK-000001/3/FND-000010", head_repo: "alice/x", title: "x", author_id: 42, author_login: "alice", state: "open", merged: false, merge_commit_sha: null } };
     expect(await h({ Records: [{ messageId: "m1", body: JSON.stringify(ev) }] })).toEqual({ batchItemFailures: [] });
@@ -65,10 +66,39 @@ describe("dispatcher main", () => {
     expect(inst!.input).toMatchObject({ launchTemplate: { id: "lt-1" }, market: "spot", tags: { "shrincs:role": "job", "shrincs:pr": "7" } });
     expect(inst!.input.networkInterface).toEqual({ subnetId: "subnet-1", securityGroupIds: ["sg-runner"] });
     expect(inst!.input.subnetId).toBeUndefined();
-    expect((await store.get("staging", `jobs/${inst!.id}/input.tar.gz`))?.length).toBe(4096);
+    expect((await store.get("staging", `jobs/${ROLE}:${inst!.id}/input.tar.gz`))?.length).toBe(4096);
     expect(invoker.calls.filter((c) => c.async)).toEqual([{ name: "result-collector", payload: { type: "job-started", instance_id: inst!.id }, async: true }]);
     expect(await table.get("jobs", { job_id: jobId(7, "harness-untrusted", SHA) })).toMatchObject({ state: "RUNNING", instance_id: inst!.id });
     expect(quota).toEqual([true]);
+    const jobJson = JSON.parse((await store.get("staging", `jobs/${ROLE}:${inst!.id}/job.json`))!.toString());
+    expect(jobJson).toEqual({ schema: "shrincs-job-1", job_id: jobId(7, "harness-untrusted", SHA), instance_id: inst!.id, job_type: "harness-untrusted", timeout_minutes: 15, evidence_dirs: ["findings/FND-000010/evidence"], test: null });
+  });
+
+  it("quarantine: a test message streams the fixture from S3 (no GitHub, no Task API) and writes job.json", async () => {
+    const { createHash } = await import("node:crypto");
+    const table = new MemoryTable({ jobs: ["job_id"] });
+    const compute = new FakeCompute();
+    const store = new MemoryObjectStore();
+    const fixture = Buffer.from("tarball-bytes");
+    const sha = createHash("sha256").update(fixture).digest("hex");
+    await store.put("staging", `test-fixtures/${sha}.tar.gz`, fixture);
+    const f = fakeFetch(); // any GitHub or Task API call would fail the test
+    const h = makeDispatcherHandler({
+      ...base, BROKER_FUNCTION_NAME: "broker-dispatcher", COLLECTOR_FUNCTION_NAME: "result-collector", JOBS_TABLE: "jobs", JOB_QUEUE_URL: "https://sqs/jobs",
+      STAGING_BUCKET: "staging", LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-1", RUNNER_SECURITY_GROUP_IDS: "sg-runner", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40",
+      PUSH_DEBOUNCE_SECONDS: "120", TARBALL_MAX_MIB: "200", DISPATCH_MODE: "quarantine", RUNNER_ROLE_ID: ROLE,
+    }, { secrets: new StaticSecrets({}), invoker: new FakeInvoker({}), table, compute, store, queue: new MemoryQueue(), fetch: f, sleep: async () => {}, now, logger: silentLogger });
+    const body = JSON.stringify({ type: "test", test_id: "p4-wiring", scenario: "isolation", job_type: "harness-untrusted", fixture_sha256: sha, selftest: ["host-isolation"] });
+    expect(await h({ Records: [{ messageId: "t1", body }] })).toEqual({ batchItemFailures: [] });
+    const [inst] = [...compute.instances.values()];
+    expect(inst!.input.tags).toMatchObject({ "shrincs:test": "true", "shrincs:test-scenario": "isolation", "shrincs:role": "job" });
+    expect((await store.get("staging", `jobs/${ROLE}:${inst!.id}/input.tar.gz`))?.equals(fixture)).toBe(true);
+    expect(JSON.parse((await store.get("staging", `jobs/${ROLE}:${inst!.id}/job.json`))!.toString())).toMatchObject({ job_id: "test-p4-wiring", instance_id: inst!.id, test: { scenario: "isolation", selftest: ["host-isolation"], hold_seconds: 0 } });
+    expect(await table.get("jobs", { job_id: "test-p4-wiring" })).toMatchObject({ state: "RUNNING", pr: 0, test: { scenario: "isolation" } });
+    // A PR event in quarantine is dropped.
+    const ev = { kind: "pull_request.synchronize", delivery: "d-2", repo: REPO, sender: { id: 42, login: "alice" }, pr: { number: 8, head_sha: SHA, base_ref: "main", head_ref: "x", head_repo: "alice/x", title: "x", author_id: 42, author_login: "alice", state: "open", merged: false, merge_commit_sha: null } };
+    expect(await h({ Records: [{ messageId: "t2", body: JSON.stringify(ev) }] })).toEqual({ batchItemFailures: [] });
+    expect(await table.get("jobs", { job_id: "latest#8" })).toBeUndefined();
   });
 });
 
@@ -84,12 +114,12 @@ describe("result-collector main", () => {
     await table.put("jobs", { kind: "instance", job_id: instanceKey(iid), target: "j1", expires_at: 0 });
     const store = new MemoryObjectStore();
     const manifest = { schema: "shrincs-result-1", instance_id: iid, job_type: "harness-untrusted", status: "passed", exit_code: 0, duration_s: 3 };
-    await store.put("results", `results/${iid}/result.tar.zst`, zstdCompressSync(writeTar([["manifest.json", Buffer.from(JSON.stringify(manifest))], ["log.txt", Buffer.from("ok\x1b[31m\n")]])));
+    await store.put("results", `results/${ROLE}:${iid}/result.tar.zst`, zstdCompressSync(writeTar([["manifest.json", Buffer.from(JSON.stringify(manifest))], ["log.txt", Buffer.from("ok\x1b[31m\n")]])));
     const patches: unknown[] = [];
     const f = fakeFetch(gh("PATCH", `/repos/${REPO}/check-runs/55`, (r) => (patches.push(JSON.parse(r.body)), jsonResponse({ id: 55 }))));
-    const h = makeCollectorHandler({ ...base, BROKER_FUNCTION_NAME: "broker-collector", JOBS_TABLE: "jobs", RESULTS_BUCKET: "results", ARTIFACTS_BUCKET: "artifacts", ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review", RESULT_MAX_MIB: "100" },
+    const h = makeCollectorHandler({ ...base, BROKER_FUNCTION_NAME: "broker-collector", JOBS_TABLE: "jobs", RESULTS_BUCKET: "results", ARTIFACTS_BUCKET: "artifacts", ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review", RUNNER_ROLE_ID: ROLE, RESULT_MAX_MIB: "100" },
       { invoker: new FakeInvoker({ "broker-collector": brokerToken }), table, store, fetch: f, sleep: async () => {}, now, logger: silentLogger });
-    expect(await h({ Records: [{ s3: { bucket: { name: "results" }, object: { key: `results/${iid}/result.tar.zst`, size: 100 } } }] })).toEqual({ out: ["collected:j1"] });
+    expect(await h({ Records: [{ s3: { bucket: { name: "results" }, object: { key: `results/${ROLE}:${iid}/result.tar.zst`, size: 100 } } }] })).toEqual({ out: ["collected:j1"] });
     const log = store.objects.get(`artifacts/logs/j1/${iid}.txt`)!;
     expect(log.contentType).toBe("text/plain; charset=utf-8");
     expect(log.body.toString()).not.toContain("\x1b");
@@ -103,14 +133,14 @@ describe("result-collector main", () => {
     await table.put("jobs", { ...job({ instance_id: iid, check_run_id: 55 }) });
     await table.put("jobs", { kind: "instance", job_id: instanceKey(iid), target: "j1", expires_at: 0 });
     const store = new MemoryObjectStore();
-    await store.put("results", `results/${iid}/result.tar.zst`, Buffer.alloc(1024 * 1024 + 1));
+    await store.put("results", `results/${ROLE}:${iid}/result.tar.zst`, Buffer.alloc(1024 * 1024 + 1));
     store.gets = 0;
     const patches: unknown[] = [];
     const f = fakeFetch(gh("PATCH", `/repos/${REPO}/check-runs/55`, (r) => (patches.push(JSON.parse(r.body)), jsonResponse({ id: 55 }))));
-    const h = makeCollectorHandler({ ...base, BROKER_FUNCTION_NAME: "broker-collector", JOBS_TABLE: "jobs", RESULTS_BUCKET: "results", ARTIFACTS_BUCKET: "artifacts", ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review", RESULT_MAX_MIB: "1" },
+    const h = makeCollectorHandler({ ...base, BROKER_FUNCTION_NAME: "broker-collector", JOBS_TABLE: "jobs", RESULTS_BUCKET: "results", ARTIFACTS_BUCKET: "artifacts", ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review", RUNNER_ROLE_ID: ROLE, RESULT_MAX_MIB: "1" },
       { invoker: new FakeInvoker({ "broker-collector": brokerToken }), table, store, fetch: f, sleep: async () => {}, now, logger: silentLogger });
     // The event claims a small size; only HeadObject reveals the real one.
-    expect(await h({ Records: [{ s3: { bucket: { name: "results" }, object: { key: `results/${iid}/result.tar.zst`, size: 10 } } }] })).toEqual({ out: ["result-too-large:j1"] });
+    expect(await h({ Records: [{ s3: { bucket: { name: "results" }, object: { key: `results/${ROLE}:${iid}/result.tar.zst`, size: 10 } } }] })).toEqual({ out: ["result-too-large:j1"] });
     expect(store.gets).toBe(0);
     expect(patches[0]).toMatchObject({ status: "completed", conclusion: "failure" });
     expect(await table.get("jobs", { job_id: "j1" })).toMatchObject({ state: "FAILED", reason: "result-too-large" });

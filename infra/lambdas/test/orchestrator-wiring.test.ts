@@ -54,7 +54,9 @@ describe("egress proxy configuration (lib/proxy.ts)", () => {
     expect(bypassesProxy({ url: c.url, noProxy: ["*"] }, "api.github.com")).toBe(true);
   });
 
-  it("fetch tunnels through the proxy (CONNECT api.github.com:443)", async () => {
+  // undici's ProxyAgent tunnels only on Node (the Lambda runtime). Bun (CI has no Node) ships its own fetch/undici
+  // shim that ignores the dispatcher, so this one assertion is Node-only; the SDK clients below are checked everywhere.
+  it.skipIf(process.versions.bun !== undefined)("fetch tunnels through the proxy (CONNECT api.github.com:443)", async () => {
     const f = proxiedFetch(proxyConfig({ HTTPS_PROXY: proxyUrl }));
     await expect(f("https://api.github.com/repos/shrincsnet/shrincs.review", {})).rejects.toThrow();
     expect(tunnels).toContain("api.github.com:443");

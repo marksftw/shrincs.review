@@ -1,0 +1,7 @@
+# Eligibility exceptions (ADR 0019, GOVERNANCE.md "Eligibility exceptions"). The one source of truth for a tier
+# granted outside the computed rule (policy/tiers.yaml). Requested through the "Eligibility exception request" issue
+# form; changed only by a maintainer-approved platform PR (CODEOWNERS /governance/**).
+# Each entry: id (GitHub numeric ID), login, tier (T0-T3), reason, issue (request issue number), granted_by,
+# granted_at (YYYY-MM-DD), expires (YYYY-MM-DD, required; the computed tier applies again from that date).
+# One entry per id. The Task API applies it at sign-in and tier refresh and audits every apply and expiry.
+exceptions: []

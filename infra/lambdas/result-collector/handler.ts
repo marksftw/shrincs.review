@@ -5,6 +5,8 @@
 //   - `{instance_id, outcome: "timed_out" | "failure" | "cancelled", reason}` from the reaper or dispatcher.
 // Only the instance ID (and an enumerated reason) is taken from an invoke payload; every other fact comes from
 // the DynamoDB job row. Check-run text is built only from collector-generated structured fields plus a log link.
+// Phase 4 test rows (`job.test`, quarantine only, ADR 5094) are claimed and recorded exactly like real jobs, but never
+// reach the checks port (GitHub) and never write to the public artifacts bucket.
 import { checkName, jobByInstance, INSTANCE_ID_RE, type JobRecord, type JobState } from "../dispatcher/jobs.ts";
 import type { CollectorDeps, UpdateCheckRunParams } from "./ports.ts";
 import { decompress, parseManifest, readTar, ResultError, type ResultManifest } from "./result.ts";
@@ -12,7 +14,7 @@ import { sanitizeLog, wrapLog } from "./sanitize.ts";
 
 export const REASONS = [
   "superseded", "input-too-large", "staging-failed", "timeout", "terminated-without-result", "cap-exceeded",
-  "spot-interrupted", "orphaned",
+  "spot-interrupted", "orphaned", "fixture-mismatch",
 ] as const;
 export type Reason = (typeof REASONS)[number];
 
@@ -27,7 +29,8 @@ export type CollectorEvent =
 
 type Conclusion = "success" | "failure" | "timed_out" | "cancelled";
 
-const KEY_RE = /^results\/(i-[0-9a-f]{8,17})\/result\.tar\.zst$/;
+// `results/<runner role unique id>:<instance id>/result.tar.zst`, the VM's `${aws:userid}` (CONTRACT §0).
+const KEY_RE = /^results\/(AROA[A-Z0-9]{12,}):(i-[0-9a-f]{8,17})\/result\.tar\.zst$/;
 
 /** Structured check-run output (REQ-577). Never includes text from the job or its log. */
 export function checkOutput(job: JobRecord, conclusion: Conclusion | "in_progress"): { title: string; summary: string } {
@@ -76,6 +79,7 @@ export class Collector {
     const job = await jobByInstance(this.d.jobs, instanceId);
     if (!job) return "unknown-instance";
     if (job.state !== "RUNNING" || job.collected_at) return "not-running";
+    if (job.test) return "test-job"; // no check run for a test row
     const out = checkOutput(job, "in_progress");
     if (job.check_run_id !== undefined) {
       if (job.attempt === 1) return "check-exists";
@@ -103,6 +107,7 @@ export class Collector {
   }
 
   private async complete(job: JobRecord, conclusion: Conclusion): Promise<void> {
+    if (job.test) return; // test rows never touch GitHub
     const p = this.completion(job, conclusion);
     if (job.check_run_id !== undefined) await this.d.checks.updateCheckRun(job.check_run_id, p);
     else {
@@ -131,8 +136,8 @@ export class Collector {
   async fromS3(bucket: string, rawKey: string, size: number | undefined): Promise<string> {
     const key = decodeURIComponent(rawKey.replace(/\+/g, " "));
     const m = KEY_RE.exec(key);
-    if (bucket !== this.d.config.resultsBucket || !m) return "ignored:key";
-    const instanceId = m[1]!;
+    if (bucket !== this.d.config.resultsBucket || !m || m[1] !== this.d.config.runnerRoleId) return "ignored:key";
+    const instanceId = m[2]!;
     const job = await jobByInstance(this.d.jobs, instanceId);
     if (!job) return "unknown-instance";
     if (!(await this.claim(job, ["RUNNING"]))) return "duplicate";
@@ -156,7 +161,7 @@ export class Collector {
     }
     const now = iso(this.d.now());
     let log_url: string | undefined;
-    if (manifest) {
+    if (manifest && !job.test) {
       const { text, truncated } = sanitizeLog(logBytes ?? new Uint8Array(), this.d.config.logMaxBytes);
       const logKey = `logs/${job.job_id}/${instanceId}.txt`;
       await this.d.s3.putObject({

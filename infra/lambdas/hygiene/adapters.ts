@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { loadGovernance, loadRepo } from "../../../checker/src/loader.ts";
 import { loadPolicy, type Policy } from "../../../checker/src/policy.ts";
 import { validateContent } from "../../../checker/src/validate.ts";
+import { FOLLOW_UP_TREE_RULES } from "../../../checker/src/follow-ups.ts";
 import type { Issue } from "../../../checker/src/issues.ts";
 import type { GovernanceRoster, Tier } from "../../../checker/src/model.ts";
 import type { CommitInput, PrFile } from "../../../checker/src/pr.ts";
@@ -118,8 +119,16 @@ export async function validateHeadTree(trees: HeadTrees, trusted: TrustedConfig,
   const repo = loadRepo(root, issues);
   repo.governance = trusted.governance;
   issues.push(...validateContent(repo, trusted.policy));
+  return keepTreeIssues(issues, paths);
+}
+
+/**
+ * Tree issues the gate acts on: those on paths the PR changed, plus follow-up dedupe/rate-limit/promotion errors,
+ * which can land on a record the PR did not touch (ADR 0016; e.g. a back-dated record sorts before older ones).
+ */
+export function keepTreeIssues(issues: Issue[], paths: string[]): Issue[] {
   const changed = new Set(paths);
-  return issues.filter((i) => changed.has(i.path));
+  return issues.filter((i) => changed.has(i.path) || FOLLOW_UP_TREE_RULES.has(i.rule));
 }
 
 // ---------------------------------------------------------------- GithubPort
@@ -135,7 +144,7 @@ export function makeGithubPort(gh: GitHubClient, trees: HeadTrees, trusted: Trus
   return {
     async getPr(n): Promise<PrDetails> {
       const p = await pull(n);
-      return { number: p.number, head_sha: p.head.sha, head_ref: p.head.ref, title: p.title, body: p.body, author_id: p.user?.id ?? 0, author_login: p.user?.login ?? "" };
+      return { number: p.number, head_sha: p.head.sha, head_ref: p.head.ref, title: p.title, body: p.body, author_id: p.user?.id ?? 0, author_login: p.user?.login ?? "", state: p.state };
     },
     async listCommits(n): Promise<CommitInput[]> {
       return (await gh.listPrCommits(n)).map((c) => ({ sha: c.sha, message: c.commit.message }));
@@ -214,6 +223,8 @@ export interface SnapshotPerson {
   login: string;
   tier: Tier;
   maintainer?: boolean;
+  /** Throughput profile in force (ADR 0020); `limits.open_prs` raises the gate's open-PR limit. */
+  throughput?: { profile: string; expires: string; limits: { open_prs?: number | null } } | null;
 }
 
 /** People from the public API snapshot, cached for `ttlMs` (the API has no per-person internal route yet). */
@@ -268,7 +279,8 @@ export function makeTaskApiPort(api: TaskApiClient, gh: GitHubClient, people: Pe
       const p = (await people.get(api)).get(id);
       if (!p) throw new Error("person not in snapshot"); // handler falls back to "unknown → T1, mark not close"
       const open_prs = await gh.searchIssuesCount(`repo:${gh.repo} is:pr is:open author:${p.login}`);
-      return { tier: p.tier, open_prs };
+      const open_prs_limit = p.throughput?.limits.open_prs;
+      return typeof open_prs_limit === "number" ? { tier: p.tier, open_prs, open_prs_limit } : { tier: p.tier, open_prs };
     },
     async approvers(pr, ids, subject) {
       if (!subject) {

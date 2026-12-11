@@ -36,10 +36,10 @@ describe("initial consensus (§5.11 step 2)", () => {
     expect(o.reviews.map((r) => r.reason)).toEqual(["self-review", "co-author", "wrong-round", undefined, "duplicate-reviewer"]);
     expect(o.state).toBe("in-review");
   });
-  it("excludes conflicted, shared-affiliation and externally flagged reviewers", () => {
+  it("excludes conflicted and externally flagged reviewers; no self-declared affiliation rule (ADR 0019)", () => {
     const reviews = [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")];
-    const c = ctx({ 1: { employers: ["acme"] }, 2: { conflicted: true }, 3: { employers: ["acme"] } }, { notCounted: (id) => (id === reviews[2]?.data.id ? "ring" : undefined) });
-    expect(deriveFinding(bundle(findingData(F), reviews), c).reviews.map((r) => r.reason)).toEqual(["conflict-register", "shared-affiliation", "ring"]);
+    const c = ctx({ 2: { conflicted: true } }, { notCounted: (id) => (id === reviews[2]?.data.id ? "ring" : undefined) });
+    expect(deriveFinding(bundle(findingData(F), reviews), c).reviews.map((r) => r.reason)).toEqual(["conflict-register", undefined, "ring"]);
   });
   it("high claims need a human badge holder (supervised/manual and confirmed)", () => {
     const f = findingData(F, { claimed_severity: "high" });
@@ -190,11 +190,14 @@ describe("node status (REQ-1108) and graveyard (REQ-341, REQ-342)", () => {
     const repo = emptyRepo({
       findings: [bundle(findingData(F), [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid"), reviewRec(F, 4, "valid")])],
       nodes: [conRec("a")],
-      governance: { maintainers: [], badges: [], tier_overrides: [{ id: 2, login: "x", tier: "T3", reason: "r", by: "m", date: "2026-12-01" }], conflicts: [] },
+      governance: { maintainers: [], badges: [], exceptions: [{ id: 2, login: "x", tier: "T3", reason: "r", issue: 7, granted_by: "m", granted_at: "2026-12-01", expires: "2027-03-01" }], conflicts: [] },
     });
-    const all = deriveAll(repo, defaultContext(policy, repo));
+    const all = deriveAll(repo, defaultContext(policy, repo, new Date("2026-12-10T00:00:00Z")));
     expect(all.findings[0]?.state).toBe("accepted");
     expect(all.findings[0]?.reviews[0]?.tier).toBe("T3");
+    // Expired: back to the default tier.
+    const later = deriveAll(repo, defaultContext(policy, repo, new Date("2027-03-01T00:00:00Z")));
+    expect(later.findings[0]?.reviews[0]?.tier).toBe("T1");
     expect(all.nodes["CON-a"]).toBe("draft");
     expect(all.rule_version).toBe(policy.quorum.version);
   });

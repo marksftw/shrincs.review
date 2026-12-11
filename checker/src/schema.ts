@@ -1,4 +1,5 @@
 // Front-matter schemas per record type (01 §3, §11.2, §11.4; 02 §7.1, §7.4). Hand-written, no runtime deps.
+import { FIRST_PARTY_REPOS, isFirstPartyRepo } from "./first-party.ts";
 import { basename, dirname } from "node:path";
 import {
   anyOf, array, bool, checkControlChars, checkFields, date, int, line, literal, maxLen, object, oneOf, opt, pattern, prob, record, req, str,
@@ -24,7 +25,6 @@ const URL: V = (v, c, f) => {
 };
 const HEX = pattern(HEX_OID, "a full 40- or 64-hex object ID (REQ-1104)");
 const ids = (prefix: string): V => pattern(seqId(prefix), `a ${prefix}- ID with 6+ digits`);
-const SLUG_LIST = array(pattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "a lowercase slug (REQ-205)"));
 const AUTHOR_IDS = array(int(1), { min: 1 });
 /** Any reference target: a node ID of a known shape (format checked again by link validation). */
 const TARGET_ID = pattern(/^(?:[A-Z]+-[A-Za-z0-9-]+)$/, "a node ID");
@@ -68,6 +68,29 @@ const PIN_REF_LOOSE = object(
 );
 
 const SOURCE = object({ url: req(URL), accessed: req(date) }, { closed: true });
+
+/** Derived follow-up lead IDs (ADR 0016): `LEAD-auto-<source record ID>-<1-based index>`. */
+export const LEAD_AUTO_ID = /^LEAD-auto-[A-Z]+-[A-Za-z0-9-]+-\d+$/;
+
+/**
+ * One follow-up question (ADR 0016). Closed: there is no field for credit, points or lease claims.
+ * The per-record count cap and the cross-record rules (targets, dedupe, rate limit) live in follow-ups.ts.
+ */
+export const FOLLOW_UP = object(
+  {
+    title: req((v, c, f) => {
+      line(v, c, f);
+      maxLen(120)(v, c, f);
+    }),
+    question: req(maxLen(1000)),
+    why: req(maxLen(1000)),
+    targets: req(array(TARGET_ID, { min: 1, max: 10 })),
+    severity_guess: opt(SEVERITY),
+    suggested_kind: opt(oneOf(TASK_KINDS)),
+  },
+  { closed: true },
+);
+const FOLLOW_UPS = { follow_ups: opt(array(FOLLOW_UP)) };
 
 /** Common front matter, 01 §11.2. */
 function common(type: NodeType, idV: V, pinsRequired = false, pinRef: V = PIN_REF): Record<string, FieldSpec> {
@@ -118,6 +141,7 @@ const FINDING: Record<string, FieldSpec> = {
   author_response: opt(str),
   // ADR-1002: the finder's one pre-quorum amendment (a/<FND-id>) bumps this input from 1 to 2.
   review_round: opt(int(1, 2)),
+  ...FOLLOW_UPS,
 };
 
 const REVIEW: Record<string, FieldSpec> = {
@@ -135,6 +159,7 @@ const REVIEW: Record<string, FieldSpec> = {
   reproduction_logs: opt(array(URL)),
   reviewer_confidence: req(prob),
   human_confirmed: opt(bool),
+  ...FOLLOW_UPS,
 };
 
 const DECISION_KINDS = ["veto", "reopen", "appeal", "contested-adjudication", "redaction", "credit"] as const satisfies readonly DecisionFrontMatter["kind"][];
@@ -197,7 +222,8 @@ const TASK: Record<string, FieldSpec> = {
 const LEAD: Record<string, FieldSpec> = {
   ...common("lead", ids("LEAD"), false, PIN_REF_LOOSE),
   hypothesis: req(line),
-  source_questions: req(array(str, { min: 1 })),
+  source_questions: opt(array(str, { min: 1 })),
+  from_follow_ups: opt(array(pattern(LEAD_AUTO_ID, "a LEAD-auto-<record>-<n> ID"), { min: 1 })),
   targets: req(array(TARGET_ID, { min: 1 })),
   suggested_kind: req(oneOf(TASK_KINDS)),
   proposed_by: req(str),
@@ -216,6 +242,7 @@ const GRAVEYARD: Record<string, FieldSpec> = {
   where_it_broke: req(str),
   reusable_parts: opt(str),
   lease: opt(ids("LSE")),
+  ...FOLLOW_UPS,
 };
 
 const PIN: Record<string, FieldSpec> = {
@@ -226,7 +253,15 @@ const PIN: Record<string, FieldSpec> = {
   key: req(pattern(new RegExp(`^${PIN_KEY_SRC}$`), "a key such as bip or famB-spec")),
   baseline: req(BASELINE),
   role: req(str),
+  // R1 on (ADR 0021): review lane, the branch the commit was taken from, and an upstream PR the commit sits on.
+  lane: opt(oneOf(["spec", "as-deployed"])),
+  // ADR 0023: the shrincsnet organisation's own code (only FIRST_PARTY_REPOS); clean-room limits do not apply to it.
+  first_party: opt(bool),
   repo: req(pattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "owner/name")),
+  branch: opt(line),
+  // "owner/name PR <n>", never "owner/name#n" (protocol F5).
+  upstream_pr: opt(pattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+ PR \d+$/, "owner/name PR <number>")),
+  upstream_state: opt(line),
   commit: req(HEX),
   object_format: req(oneOf(["sha1", "sha256"])),
   // Values: blob/tree OID, sha256 digest, or the literal `unverified` where docs/02 gives none (lead decision).
@@ -310,15 +345,13 @@ const COVERAGE: Record<string, FieldSpec> = {
   findings: opt(array(ids("FND"))),
   links: opt(array(LINK)),
   license: opt(literal("MIT")),
+  ...FOLLOW_UPS,
 };
 
 const PERSON: Record<string, FieldSpec> = {
   id: req(pattern(/^u\d+$/, "u<numeric id>")),
   login: req(pattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "a GitHub login")),
   bio: opt(str),
-  employers: req(SLUG_LIST),
-  funders: req(SLUG_LIST),
-  shrincs_author_ties: opt(str),
   updated: opt(date),
 };
 
@@ -331,10 +364,10 @@ const SCHEMAS: Record<RecordKind, Record<string, FieldSpec>> = {
   lead: LEAD,
   graveyard: GRAVEYARD,
   "baseline-pin": PIN,
-  concept: common("concept", pattern(/^CON-[a-z0-9-]+$/, "CON-<slug>")),
-  "spec-section": { ...common("spec-section", pattern(/^SPC-[a-z0-9-]+$/, "SPC-<slug>"), true), baseline: req(BASELINE) },
-  "code-location": { ...common("code-location", pattern(/^COD-[a-z0-9-]+$/, "COD-<slug>"), true), baseline: req(BASELINE) },
-  implementation: { ...common("implementation", pattern(/^IMP-[a-z0-9-]+$/, "IMP-<key>"), true), baseline: req(BASELINE) },
+  concept: { ...common("concept", pattern(/^CON-[a-z0-9-]+$/, "CON-<slug>")), ...FOLLOW_UPS },
+  "spec-section": { ...common("spec-section", pattern(/^SPC-[a-z0-9-]+$/, "SPC-<slug>"), true), baseline: req(BASELINE), ...FOLLOW_UPS },
+  "code-location": { ...common("code-location", pattern(/^COD-[a-z0-9-]+$/, "COD-<slug>"), true), baseline: req(BASELINE), ...FOLLOW_UPS },
+  implementation: { ...common("implementation", pattern(/^IMP-[a-z0-9-]+$/, "IMP-<key>"), true), baseline: req(BASELINE), ...FOLLOW_UPS },
   question: QUESTION,
   explainer: common("explainer", pattern(EXP_ID, "EXP-<nn>-<slug>")),
   proof: PROOF,
@@ -428,6 +461,11 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
     }
     if (d.outcome === "duplicate" && d.duplicate_of === undefined) out.push(err(path, "decision.duplicate-of", "duplicate_of: is required when the outcome is duplicate"));
   }
+  if (kind === "lead") {
+    const sq = Array.isArray(d.source_questions) ? d.source_questions.length : 0;
+    const fu = Array.isArray(d.from_follow_ups) ? d.from_follow_ups.length : 0;
+    if (sq === 0 && fu === 0) out.push(err(path, "schema.required", "source_questions: is required unless from_follow_ups names the follow-up leads promoted (ADR 0016)"));
+  }
   if (kind === "baseline-pin") {
     const m = PIN_ID.exec(String(d.id ?? ""));
     if (m) {
@@ -439,6 +477,10 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
       for (const [p, v] of Object.entries(d.paths as Record<string, unknown>)) {
         if (p.endsWith("/") && v !== "unverified") out.push(err(path, "pin.directory-path", `paths.${p}: directory entries must have the value unverified`));
       }
+    }
+    if (d.first_party !== undefined && d.first_party !== false) {
+      if (!isFirstPartyRepo(String(d.repo ?? ""))) out.push(err(path, "pin.first-party", `first_party: true is allowed only for ${FIRST_PARTY_REPOS.join(", ")} (ADR 0023)`));
+      if (d.lane !== "as-deployed") out.push(err(path, "pin.first-party", "first_party: true needs lane: as-deployed (ADR 0023)"));
     }
     const commit = String(d.commit ?? "");
     if (d.object_format === "sha1" && commit.length !== 40) out.push(err(path, "pin.object-format", "commit must be 40 hex digits for object_format sha1"));

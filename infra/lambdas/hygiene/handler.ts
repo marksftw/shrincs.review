@@ -20,6 +20,8 @@ export interface PrDetails {
   body: string | null;
   author_id: number;
   author_login: string;
+  /** `open` / `closed` from GitHub; review events carry no PR state, so they check this. */
+  state?: string;
 }
 
 export interface GithubPort {
@@ -52,7 +54,8 @@ export interface TaskApiPort {
   /** POST /internal/events (HMAC). */
   postEvent(ev: Record<string, unknown>): Promise<void>;
   /** Contributor tier and open PR count, from the API's people/prs tables. Throws when unreachable. */
-  person(id: number): Promise<{ tier: Tier; open_prs: number }>;
+  /** `open_prs_limit`: the per-person limit when a throughput profile raises it (ADR 0020); else the tier default. */
+  person(id: number): Promise<{ tier: Tier; open_prs: number; open_prs_limit?: number }>;
   /** Tier and involvement of each approver with this PR's subject (REQ-813). */
   approvers(pr: number, ids: number[], subject?: { author: number; commits: CommitInput[] }): Promise<{ user_id: number; tier: Tier; involved: boolean }[]>;
 }
@@ -107,7 +110,7 @@ async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "merge_grou
   const pr = await gh.getPr(number);
   const [commits, files, rawApprovals, lease] = await Promise.all([gh.listCommits(number), gh.listFiles(number), gh.listApprovals(number), verify(deps, pr)]);
   const maintainer = await gh.isMaintainer(pr.author_id);
-  let author: { tier: Tier; open_prs: number };
+  let author: { tier: Tier; open_prs: number; open_prs_limit?: number };
   try {
     author = await deps.api.person(pr.author_id);
   } catch {
@@ -179,9 +182,30 @@ export interface HygieneResult {
   skipped?: "base-missing";
 }
 
-/** Entry point for `pull_request.*` and `merge_group.checks_requested` events routed to `hygiene`. */
+/** Review actions that change which approvals count, so the gate (e.g. `platform-approval-required`) is re-run. */
+export const REVIEW_REEVALUATE = /^pull_request_review\.(?:submitted|dismissed)$/;
+
+/**
+ * Entry point for `pull_request.*`, `pull_request_review.submitted|dismissed` and `merge_group.checks_requested`
+ * events routed to `hygiene`.
+ */
 export async function handleHygiene(event: NormalizedEvent, deps: HygieneDeps): Promise<HygieneResult> {
   const res: HygieneResult = { evaluated: [], closed: [], intake: [] };
+  if (event.review && REVIEW_REEVALUATE.test(event.kind)) {
+    // A maintainer approval (or a dismissal) changes the approvals the gate counts: re-post `shrincs-gate` and the
+    // labels for the PR's current head. No close and no intake here; those stay on pull_request events.
+    const n = event.review.pr;
+    if (!Number.isInteger(n) || n <= 0) return res;
+    // A plain comment review changes no approval (listApprovals ignores COMMENTED), so it costs no API calls.
+    if (event.kind === "pull_request_review.submitted" && event.review.state.toLowerCase() === "commented") return res;
+    const current = await deps.github.getPr(n);
+    if (current.state !== undefined && current.state !== "open") return res;
+    const { pr, decision } = await evaluatePr(deps, "pull_request", n);
+    res.evaluated.push(pr.number);
+    await deps.github.postCheckRun({ name: CHECK_NAME, head_sha: pr.head_sha, conclusion: decision.conclusion, output: checkOutput(decision) });
+    if (decision.labels.add.length || decision.labels.remove.length) await deps.github.setLabels(pr.number, decision.labels);
+    return res;
+  }
   if (event.merge_group) {
     // One check run on the synthetic merge-group SHA: success only when every PR in the batch passes.
     const nums = await deps.github.prsForMergeGroup(event.merge_group.head_sha);

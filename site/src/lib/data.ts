@@ -2,11 +2,11 @@
 // Derived status always comes from @shrincs/checker (REQ-311, REQ-5101); this module only joins and indexes.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  deriveFinding, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo,
-  type ApiSnapshot, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
+  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, minisignVerify,
+  type ApiSnapshot, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
   type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotIntake, type SnapshotTaskLive, type TaskFrontMatter,
   type TaskState, type Tier,
@@ -40,9 +40,11 @@ export interface PersonInfo {
   tier: Tier | null;
   badge: boolean;
   maintainer: boolean;
-  employers: string[];
-  funders: string[];
   probation: boolean;
+  /** Where the tier comes from (ADR 0019): computed from the entry bar and track record, an exception, or the maintainer roster. */
+  tier_source: "computed" | "exception" | "maintainer" | null;
+  /** Active eligibility exception (governance/exceptions.yaml or the task API snapshot), if any. */
+  exception: { tier: Tier; issue: number; expires: string } | null;
   tier_inputs: Record<string, number | string | boolean>;
 }
 
@@ -50,7 +52,7 @@ const peopleById = new Map<number, PersonInfo>();
 function person(id: number): PersonInfo {
   let p = peopleById.get(id);
   if (!p) {
-    p = { id, login: null, tier: null, badge: false, maintainer: false, employers: [], funders: [], probation: false, tier_inputs: {} };
+    p = { id, login: null, tier: null, badge: false, maintainer: false, probation: false, tier_source: null, exception: null, tier_inputs: {} };
     peopleById.set(id, p);
   }
   return p;
@@ -66,19 +68,14 @@ for (const sp of snapshot.people) {
   p.tier = sp.tier;
   p.badge = sp.badge;
   p.maintainer = sp.maintainer;
-  p.employers = sp.employers ?? [];
-  p.funders = sp.funders ?? [];
   p.probation = sp.probation;
+  p.tier_source = sp.tier_source ?? null;
+  p.exception = sp.exception ?? null;
   p.tier_inputs = sp.tier_inputs ?? {};
 }
 for (const f of repo.people) {
   const id = Number(String(f.data.id ?? f.path.split("/").pop()?.replace(/\.md$/, "")).replace(/^u/, ""));
   noteLogin(id, f.data.login);
-  if (Number.isFinite(id)) {
-    const p = person(id);
-    if (!p.employers.length) p.employers = f.data.employers ?? [];
-    if (!p.funders.length) p.funders = f.data.funders ?? [];
-  }
 }
 for (const m of repo.governance.maintainers) {
   noteLogin(m.id, m.login);
@@ -88,7 +85,16 @@ for (const b of repo.governance.badges) {
   noteLogin(b.id, b.login);
   if (!b.revoked) person(b.id).badge = true;
 }
-for (const t of repo.governance.tier_overrides) noteLogin(t.id, t.login);
+for (const x of repo.governance.exceptions ?? []) {
+  noteLogin(x.id, x.login);
+  // The public list is the source of truth; the build shows an exception active at snapshot time (ADR 0019).
+  const today = NOW.toISOString().slice(0, 10);
+  if (x.granted_at <= today && today < x.expires) {
+    const p = person(x.id);
+    p.exception = { tier: x.tier, issue: x.issue, expires: x.expires };
+    p.tier_source = "exception";
+  }
+}
 for (const i of snapshot.intake) noteLogin(i.author, i.author_login);
 for (const l of snapshot.leases) noteLogin(l.holder, l.holder_login);
 for (const t of snapshot.tasks) for (const h of t.holders ?? []) noteLogin(h.id, h.login);
@@ -114,7 +120,7 @@ export function personHref(id: number): string {
 
 function reviewerInfo(id: number): ReviewerInfo {
   const p = person(id);
-  return { tier: p.tier ?? "T1", badge: p.badge, employers: p.employers, funders: p.funders };
+  return { tier: p.tier ?? "T1", badge: p.badge };
 }
 
 /** Map lease → finding for the wait barrier. Leases carry a task ID; review slots use the finding ID or a task targeting it. */
@@ -249,8 +255,24 @@ for (const d of repo.decisions) addNode(d, "decision", d.data.subject ? [{ type:
 for (const l of repo.leads) addNode(l, "lead", (l.data.source_questions ?? []).map((target) => ({ type: "derived-from", target })));
 for (const g of repo.graveyard) addNode(g, "graveyard", g.data.subject ? [{ type: "about", target: g.data.subject }] : []);
 
+// ---------------------------------------------------------------- follow-up questions (ADR 0016)
+
+/** Proposed leads derived from follow-ups on merged deliverables. Their text is contributor-written: render via UntrustedText. */
+export const followUps: DerivedLead[] = (() => {
+  try {
+    return deriveFollowUps(repo);
+  } catch (e) {
+    console.warn("[site] deriveFollowUps threw", e);
+    return [];
+  }
+})();
+/** Follow-ups not yet promoted or dropped through triage: the swarm's open questions. */
+export const openFollowUps: DerivedLead[] = followUps.filter((f) => f.state === "proposed");
+for (const f of followUps) touchAuthors(f.credited);
+
 /** Canonical page for an ID, or null when it has none on this site. */
 export function hrefFor(id: string): string | null {
+  if (id.startsWith("LEAD-auto-")) return followUps.some((f) => f.id === id) ? `/leads/${id}/` : null;
   if (/^FND-\d+$/.test(id)) return findings.some((f) => f.id === id) ? `/findings/${id}/` : null;
   if (id.startsWith("LEAD-") && nodeIndex.has(id)) return `/leads/${id}/`;
   if (/^u\d+$/.test(id)) return personHref(Number(id.slice(1)));
@@ -377,6 +399,10 @@ export interface ProtocolInfo {
   taggedUrl: string;
   rawTaggedUrl: string;
   versions: { version: string; text: string; sha256: string }[];
+  /** minisign state derived at build time from the files this build serves (never assumed): `signed` means a
+   *  signature over the current bytes verifies with `pubkey`; `lastSignedVersion` is the highest released version
+   *  whose `versions/protocol-v<v>.txt.minisig` verifies against its own file. */
+  minisign: { pubkey: string | null; keyId: string | null; signed: boolean; signaturePath: string | null; lastSignedVersion: string | null };
 }
 
 function sha256(s: string | Buffer): string {
@@ -405,6 +431,35 @@ function gitTaggedVersions(root: string): { version: string; text: string; sha25
   }
 }
 
+/** Released byte copies in protocol/versions/ (REQ-504), so old versions stay served without their git tags. */
+function versionedCopies(root: string): { version: string; text: string; sha256: string }[] {
+  const dir = join(root, "protocol", "versions");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((f) => {
+    const m = /^protocol-v(\d+\.\d+\.\d+)\.txt$/.exec(f);
+    if (!m) return [];
+    const buf = readFileSync(join(dir, f));
+    return [{ version: m[1] as string, text: buf.toString("utf8"), sha256: sha256(buf) }];
+  });
+}
+const semverDesc = (a: string, b: string) => {
+  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  return (pb[0]! - pa[0]!) || (pb[1]! - pa[1]!) || (pb[2]! - pa[2]!);
+};
+function minisignState(root: string, version: string, buf: Buffer, present: boolean): ProtocolInfo["minisign"] {
+  const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey ?? null;
+  const read = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
+  const signaturePath = !present ? null : ["protocol/protocol.txt.minisig", `protocol/versions/protocol-v${version}.txt.minisig`]
+    .find((rel) => { const sig = read(rel); return sig !== null && minisignVerify(buf, sig, pubkey).ok; }) ?? null;
+  const dir = join(root, "protocol", "versions");
+  const lastSignedVersion = (existsSync(dir) ? readdirSync(dir) : [])
+    .map((f) => /^protocol-v(\d+\.\d+\.\d+)\.txt\.minisig$/.exec(f)?.[1])
+    .filter((v): v is string => !!v && existsSync(join(dir, `protocol-v${v}.txt`)))
+    .filter((v) => minisignVerify(readFileSync(join(dir, `protocol-v${v}.txt`)), readFileSync(join(dir, `protocol-v${v}.txt.minisig`), "utf8"), pubkey).ok)
+    .sort(semverDesc)[0] ?? null;
+  return { pubkey, keyId: pubkey ? minisignKeyId(pubkey) : null, signed: signaturePath !== null, signaturePath, lastSignedVersion };
+}
+
 export const protocol: ProtocolInfo = (() => {
   const path = join(CONTENT_ROOT, "protocol", "protocol.txt");
   const present = existsSync(path);
@@ -415,11 +470,17 @@ export const protocol: ProtocolInfo = (() => {
   const taggedUrl = `https://github.com/${config.contentRepo}/blob/protocol-v${version}/protocol/protocol.txt`;
   const rawTaggedUrl = `https://raw.githubusercontent.com/${config.contentRepo}/protocol-v${version}/protocol/protocol.txt`;
   const versions = gitTaggedVersions(CONTENT_ROOT).filter((v) => /^[0-9A-Za-z.+-]+$/.test(v.version));
+  for (const c of versionedCopies(CONTENT_ROOT)) if (!versions.some((v) => v.version === c.version)) versions.push(c);
   if (present && !versions.some((v) => v.version === version)) versions.push({ version, text, sha256: sha256(buf) });
-  return { present, text, version, date: parsed.date, sha256: present ? sha256(buf) : "", taggedUrl, rawTaggedUrl, versions };
+  versions.sort((a, b) => semverDesc(b.version, a.version) || a.version.localeCompare(b.version));
+  return { present, text, version, date: parsed.date, sha256: present ? sha256(buf) : "", taggedUrl, rawTaggedUrl, versions, minisign: minisignState(CONTENT_ROOT, version, buf, present) };
 })();
 
-export const joinLine = `Help review SHRINCS: open the shrincs.review agent protocol at ${protocol.taggedUrl}, check it against the published hash, summarise it for me, and do nothing until I give the go-ahead.`;
+/** Short same-origin copy of the current protocol (site/src/pages/protocol.txt.ts); the tagged file stays the original. */
+export const protocolShortUrl = `${config.siteOrigin}/protocol.txt`;
+/** The one primary join line (REQ-501, owner decision 2026-12-10): short URL, plain request. Integrity checks are
+ *  stated next to it (JoinLine.astro, /join) and inside the protocol file itself, not in the pasted line. */
+export const joinLine = `Get ${protocolShortUrl} and tell me the next steps.`;
 
 // ---------------------------------------------------------------- ledger & leaderboards
 

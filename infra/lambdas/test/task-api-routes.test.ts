@@ -18,7 +18,7 @@ function clientFor(env: TestEnv): TaskApiClient {
 
 async function leaseFor(env: TestEnv, id: number, login: string): Promise<{ token: string; lease: string }> {
   const token = await env.signIn(id, login);
-  await env.req("PUT", "/api/v1/me/profile", { token, body: { employers: [], funders: [], capability: { tracks: ["cryptography"], tools: [] } } });
+  await env.req("PUT", "/api/v1/me/profile", { token, body: { capability: { tracks: ["cryptography"], tools: [] } } });
   const r = (await (await env.req("POST", "/api/v1/leases/claim", { token, body: { agent: AGENT, task: "unsolicited-finding" } })).json()) as { lease: { id: string } };
   return { token, lease: r.lease.id };
 }

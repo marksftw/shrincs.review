@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { loadPolicy } from "@shrincs/checker";
 import { createApp, type App } from "../src/app.ts";
-import { defaultConfig } from "../src/context.ts";
+import { defaultConfig, type ApiConfig } from "../src/context.ts";
 import { openDb } from "../src/db.ts";
 import type { DeviceFlowPoll, DeviceFlowStart, GitHubClient, Viewer } from "../src/github.ts";
 import { hmacHex } from "../src/util.ts";
@@ -80,7 +80,7 @@ export interface TestEnv extends App {
 
 export const AGENT = { tool: "test-agent", model: "acme/model-1", autonomy: "supervised", operator_reviewed: true, protocol_version: "0.1.0" };
 
-export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => number } = {}): TestEnv {
+export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => number; config?: Partial<ApiConfig> } = {}): TestEnv {
   const clock = new FakeClock();
   const gh = new FakeGitHub();
   const hmacKey = randomBytes(32).toString("hex");
@@ -89,7 +89,7 @@ export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => n
     clock,
     github: gh,
     repoRoot: opts.root ?? FIXTURE,
-    config: defaultConfig(),
+    config: defaultConfig(opts.config),
     secrets: { internalHmacKey: hmacKey, addressHashKey: randomBytes(16).toString("hex"), botRequestKey: randomBytes(16).toString("hex") },
     random: opts.random ?? (() => 0),
     policy: POLICY,

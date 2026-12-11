@@ -102,6 +102,11 @@ const MIGRATIONS: string[] = [
   // v3: every rotated-out refresh token hash, so reuse of any earlier generation revokes its session (ADR 5060).
   `CREATE TABLE refresh_retired (hash TEXT PRIMARY KEY, session TEXT NOT NULL, at TEXT NOT NULL);
    CREATE INDEX refresh_retired_at ON refresh_retired(at);`,
+  // v4: drop employer, funder and author-tie self-declarations (ADR 0019). DROP COLUMN needs SQLite >= 3.35.
+  `ALTER TABLE people DROP COLUMN employers;
+   ALTER TABLE people DROP COLUMN funders;
+   ALTER TABLE people DROP COLUMN author_ties;
+   ALTER TABLE people DROP COLUMN profile_declared;`,
 ];
 
 export function openDb(path = ":memory:"): Db {

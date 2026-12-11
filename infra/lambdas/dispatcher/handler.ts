@@ -5,19 +5,38 @@
 //      paths, and for each needed job type check the caps, consume the quota (`/internal/quotas/consume`, which also
 //      reports maintainer exact-SHA approvals), launch the VM (Spot first) and stream the tarball to S3;
 //   3. ask result-collector to open the `in_progress` check run (the dispatcher's broker scope is contents:read).
+// DISPATCH_MODE (CONTRACT §1, ADR 5094): `live` runs PR events and drops `test` messages; `quarantine` drops PR events
+// and runs phase 4 `test` messages (fixture from `test-fixtures/` instead of a GitHub tarball, no person, no GitHub).
 import { createHash } from "node:crypto";
 import { TransformStream, type ReadableStream } from "node:stream/web";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import {
-  BOOT_GRACE_MIN, JOB_TYPES, instanceKey, jobHoursUsed, jobId, jobTypesFor, latestKey, runningCount, sourcesOf, utcDay,
-  type JobRecord, type Market,
+  BOOT_GRACE_MIN, HOLD_MAX_SECONDS, JOB_TYPES, MAX_EVIDENCE_DIRS, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA, evidenceDirs, instanceKey, jobHoursUsed, jobId,
+  jobTypesFor, latestKey, runningCount, sourcesOf, utcDay, type JobRecord, type Market, type Selftest, type TestScenario, type TestSpec,
 } from "./jobs.ts";
 import type { DispatcherDeps, RunInstancesRequest } from "./ports.ts";
+
+/** CONTRACT §2 test message (after validation). */
+export interface TestMessage {
+  type: "test";
+  test_id: string;
+  scenario: TestScenario;
+  job_type: string;
+  fixture_sha256?: string;
+  market: Market;
+  selftest: Selftest[];
+  hold_seconds: number;
+  deadline_minutes?: number;
+  eligibility?: { pr: number; head_sha: string; author_id: number };
+  deferrals: number;
+}
 
 export type DispatchMessage =
   | { type: "event"; event: NormalizedEvent }
   | { type: "debounced"; event: NormalizedEvent; deferrals: number }
-  | { type: "requeue"; job_id: string; market: "on-demand"; deferrals?: number };
+  | { type: "requeue"; job_id: string; market: "on-demand"; deferrals?: number }
+  | TestMessage
+  | { type: "invalid-test"; reason: string };
 
 export interface SqsEvent {
   Records: { messageId: string; body: string }[];
@@ -27,6 +46,51 @@ const JOB_EVENTS = new Set(["pull_request.opened", "pull_request.synchronize", "
 const SHA_RE = /^[0-9a-f]{40}$/;
 const CAPACITY_ERRORS = new Set(["InsufficientInstanceCapacity", "SpotMaxPriceTooLow", "MaxSpotInstanceCountExceeded", "InsufficientCapacity", "UnfulfillableCapacity"]);
 const TTL_DAYS = 30;
+
+const TEST_ID_RE = /^p4-[a-z0-9-]{1,48}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const TEST_KEYS = new Set(["type", "test_id", "scenario", "job_type", "fixture_sha256", "market", "selftest", "hold_seconds", "deadline_minutes", "eligibility", "deferrals"]);
+const isInt = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
+/**
+ * Strict validation of a `type: "test"` body (CONTRACT §2): unknown keys, wrong types and out-of-range values are
+ * rejected, never defaulted. `fixture_sha256` is required for VM scenarios and refused for `eligibility`;
+ * `eligibility` is required for that scenario and refused otherwise. Returns the reason string on rejection.
+ */
+export function parseTestMessage(o: Record<string, unknown>): TestMessage | string {
+  for (const k of Object.keys(o)) if (!TEST_KEYS.has(k)) return `unknown-key:${k.replace(/[^a-z0-9_-]/gi, "?").slice(0, 40)}`;
+  if (typeof o.test_id !== "string" || !TEST_ID_RE.test(o.test_id)) return "test_id";
+  if (typeof o.scenario !== "string" || !(TEST_SCENARIOS as readonly string[]).includes(o.scenario)) return "scenario";
+  const scenario = o.scenario as TestScenario;
+  if (typeof o.job_type !== "string" || !Object.hasOwn(JOB_TYPES, o.job_type)) return "job_type";
+  const market = o.market ?? "spot";
+  if (market !== "spot" && market !== "on-demand") return "market";
+  const selftest: unknown = o.selftest ?? [];
+  if (!Array.isArray(selftest) || new Set(selftest).size !== selftest.length || !selftest.every((t) => (SELFTESTS as readonly unknown[]).includes(t))) return "selftest";
+  const hold = o.hold_seconds ?? 0;
+  if (!isInt(hold, 0, HOLD_MAX_SECONDS)) return "hold_seconds";
+  if (o.deadline_minutes !== undefined && !isInt(o.deadline_minutes, 5, 25)) return "deadline_minutes";
+  const deferrals = o.deferrals ?? 0;
+  if (!isInt(deferrals, 0, 1000)) return "deferrals";
+  const msg: TestMessage = {
+    type: "test", test_id: o.test_id, scenario, job_type: o.job_type, market, selftest: selftest as Selftest[], hold_seconds: hold, deferrals,
+    ...(o.deadline_minutes !== undefined ? { deadline_minutes: o.deadline_minutes as number } : {}),
+  };
+  if (scenario === "eligibility") {
+    if (o.fixture_sha256 !== undefined) return "fixture_sha256";
+    const e = o.eligibility;
+    if (!e || typeof e !== "object" || Array.isArray(e)) return "eligibility";
+    const el = e as Record<string, unknown>;
+    if (Object.keys(el).some((k) => k !== "pr" && k !== "head_sha" && k !== "author_id")) return "eligibility";
+    if (!isInt(el.pr, 1, 2 ** 31) || typeof el.head_sha !== "string" || !SHA_RE.test(el.head_sha) || !isInt(el.author_id, 1, Number.MAX_SAFE_INTEGER)) return "eligibility";
+    msg.eligibility = { pr: el.pr, head_sha: el.head_sha, author_id: el.author_id };
+  } else {
+    if (o.eligibility !== undefined) return "eligibility";
+    if (typeof o.fixture_sha256 !== "string" || !SHA256_RE.test(o.fixture_sha256)) return "fixture_sha256";
+    msg.fixture_sha256 = o.fixture_sha256;
+  }
+  return msg;
+}
 
 /** Parse a queue body: a bare NormalizedEvent from webhook-ingest, or one of our own envelopes. */
 export function parseMessage(body: string): DispatchMessage | undefined {
@@ -38,6 +102,10 @@ export function parseMessage(body: string): DispatchMessage | undefined {
   }
   if (!v || typeof v !== "object") return undefined;
   const o = v as Record<string, unknown>;
+  if (o.type === "test") {
+    const t = parseTestMessage(o);
+    return typeof t === "string" ? { type: "invalid-test", reason: t } : t;
+  }
   if (o.type === "requeue" && typeof o.job_id === "string" && o.market === "on-demand") {
     return { type: "requeue", job_id: o.job_id, market: "on-demand", deferrals: typeof o.deferrals === "number" ? o.deferrals : 0 };
   }
@@ -53,6 +121,42 @@ export function parseMessage(body: string): DispatchMessage | undefined {
 export function jobWorthy(ev: NormalizedEvent): ev is NormalizedEvent & { pr: NonNullable<NormalizedEvent["pr"]> } {
   return JOB_EVENTS.has(ev.kind) && !!ev.pr && ev.pr.state === "open" && SHA_RE.test(ev.pr.head_sha) && Number.isInteger(ev.pr.number) && ev.pr.number > 0
     && Number.isInteger(ev.pr.author_id) && ev.pr.author_id > 0;
+}
+
+/**
+ * Passes bytes through and errors at end of stream (name `FixtureMismatch`) unless their sha256 is `expected`. Placed
+ * before the upload, so a mismatching fixture aborts the PutObject / multipart upload and no input object appears.
+ */
+export function verifySha256(expected: string): TransformStream<Uint8Array, Uint8Array> {
+  const h = createHash("sha256");
+  return new TransformStream({
+    transform(chunk, ctl) {
+      h.update(chunk);
+      ctl.enqueue(chunk);
+    },
+    flush() {
+      if (h.digest("hex") !== expected) throw named("FixtureMismatch", "fixture sha256 mismatch");
+    },
+  });
+}
+
+function named(name: string, msg: string): Error {
+  const e = new Error(msg);
+  e.name = name;
+  return e;
+}
+
+/** CONTRACT §3 `job.json`. `instance_id` is the bare instance ID; the host agent refuses unknown keys. */
+export function jobFile(job: JobRecord, instanceId: string, evidence: readonly string[]): string {
+  return JSON.stringify({
+    schema: "shrincs-job-1",
+    job_id: job.job_id,
+    instance_id: instanceId,
+    job_type: job.job_type,
+    timeout_minutes: JOB_TYPES[job.job_type]?.timeout_min ?? 90,
+    evidence_dirs: [...evidence],
+    test: job.test ? { scenario: job.test.scenario, selftest: [...job.test.selftest], hold_seconds: job.test.hold_seconds } : null,
+  });
 }
 
 /** Errors past `maxBytes` with name `InputTooLarge`; the bytes are streamed through, never held. */
@@ -86,7 +190,15 @@ export class Dispatcher {
   constructor(private readonly d: DispatcherDeps) {}
 
   async handle(msg: DispatchMessage): Promise<Outcome[]> {
+    const mode = this.d.config.mode;
+    if (msg.type === "test" || msg.type === "invalid-test") {
+      // Test messages only ever run in quarantine (ADR 5094): in live mode webhook-ingest also holds SendMessage.
+      if (mode !== "quarantine") return ["ignored:test-disabled"];
+      if (msg.type === "invalid-test") return [`rejected:${msg.reason}`];
+      return [await this.runTest(msg)];
+    }
     if (msg.type === "requeue") return [await this.requeue(msg.job_id, msg.deferrals ?? 0)];
+    if (mode !== "live") return ["quarantine:ignored"];
     const ev = msg.event;
     if (!jobWorthy(ev)) return ["ignored"];
     if (msg.type === "event") {
@@ -104,14 +216,22 @@ export class Dispatcher {
     const touched = files.filter((f) => f.status !== "removed").map((f) => f.filename);
     const types = jobTypesFor(touched, this.d.config.enabledJobTypes);
     if (types.length === 0) return [...out, "no-job"];
-    for (const t of types) out.push(await this.dispatchOne(ev, t, msg.deferrals));
+    const evidence = evidenceDirs(touched);
+    for (const t of types) {
+      // harness-untrusted runs per evidence dir; `FND-*` matching a non-numeric ID leaves nothing to run.
+      if (t === "harness-untrusted" && evidence.length === 0) out.push(`no-evidence:${t}`);
+      // More than the contract allows: fail the job visibly instead of running a subset (no VM, no quota).
+      else if (t === "harness-untrusted" && evidence.length > MAX_EVIDENCE_DIRS) out.push(await this.refuse(ev, t, "too-many-evidence-dirs", evidence.length));
+      else out.push(await this.dispatchOne(ev, t, msg.deferrals, t === "harness-untrusted" ? evidence : []));
+    }
     return out;
   }
 
   /** REQ-585: at most one job per PR and type; a newer push cancels the job for the old commit. */
   async cancelObsolete(pr: number, headSha: string): Promise<string[]> {
     const jobs = await this.d.jobs.scanJobs();
-    const old = jobs.filter((j) => j.pr === pr && j.head_sha !== headSha && (j.state === "QUEUED" || j.state === "RUNNING"));
+    // Test rows (pr 0) are never obsolete: real PR numbers are >= 1, and the explicit guard keeps it that way.
+    const old = jobs.filter((j) => !j.test && j.pr === pr && j.head_sha !== headSha && (j.state === "QUEUED" || j.state === "RUNNING"));
     const done: string[] = [];
     for (const j of old) {
       const ok = await this.d.jobs.updateItem(j.job_id, { state: "CANCELLED", reason: "superseded", finished_at: iso(this.d.now()) }, { state_in: sourcesOf("CANCELLED") });
@@ -128,7 +248,7 @@ export class Dispatcher {
   /** Cap check: running VMs and daily job-hours (03 §2.3 B). Returns a deferral reason or undefined. */
   private async capReason(jobType: string): Promise<string | undefined> {
     const jobs = await this.d.jobs.scanJobs();
-    if (runningCount(jobs) >= this.d.config.maxRunningVms) return "cap-running-vms";
+    if (runningCount(jobs, this.d.now()) >= this.d.config.maxRunningVms) return "cap-running-vms";
     const hours = jobHoursUsed(jobs, utcDay(this.d.now())) + (JOB_TYPES[jobType]?.timeout_min ?? 90) / 60;
     if (hours > this.d.config.maxJobHoursPerDay) return "cap-job-hours";
     return undefined;
@@ -143,7 +263,7 @@ export class Dispatcher {
     return `deferred:${reason}`;
   }
 
-  private async dispatchOne(ev: NormalizedEvent & { pr: NonNullable<NormalizedEvent["pr"]> }, jobType: string, deferrals: number): Promise<Outcome> {
+  private async dispatchOne(ev: NormalizedEvent & { pr: NonNullable<NormalizedEvent["pr"]> }, jobType: string, deferrals: number, evidence: string[]): Promise<Outcome> {
     const pr = ev.pr;
     const id = jobId(pr.number, jobType, pr.head_sha);
     const existing = await this.d.jobs.getItem(id);
@@ -157,19 +277,85 @@ export class Dispatcher {
     const now = this.d.now();
     const job: JobRecord = existing && existing.kind === "job" ? existing : {
       kind: "job", job_id: id, pr: pr.number, head_sha: pr.head_sha, job_type: jobType, author_id: pr.author_id,
-      market: "spot", attempt: 1, state: "QUEUED", created_at: iso(now), expires_at: ttl(now),
+      market: "spot", attempt: 1, state: "QUEUED", created_at: iso(now), expires_at: ttl(now), evidence_dirs: evidence,
     };
     if (!existing) await this.d.jobs.putItem(job, { ifAbsent: true });
     return this.launch(job, "spot");
+  }
+
+  /** A terminal FAILED row for a job refused before launch (no VM, no quota consumed). */
+  private async refuse(ev: NormalizedEvent & { pr: NonNullable<NormalizedEvent["pr"]> }, jobType: string, reason: string, count: number): Promise<Outcome> {
+    const pr = ev.pr;
+    const id = jobId(pr.number, jobType, pr.head_sha);
+    const existing = await this.d.jobs.getItem(id);
+    if (existing && existing.kind === "job" && existing.state !== "QUEUED") return `exists:${id}`;
+    const now = this.d.now();
+    this.d.log("dispatcher: job refused", { job_id: id, reason, evidence_dirs: count, max: MAX_EVIDENCE_DIRS });
+    if (existing && existing.kind === "job") {
+      await this.d.jobs.updateItem(id, { state: "FAILED", reason, finished_at: iso(now) }, { state_in: ["QUEUED"] });
+    } else {
+      await this.d.jobs.putItem({
+        kind: "job", job_id: id, pr: pr.number, head_sha: pr.head_sha, job_type: jobType, author_id: pr.author_id,
+        market: "spot", attempt: 1, state: "FAILED", reason, created_at: iso(now), finished_at: iso(now), expires_at: ttl(now),
+      }, { ifAbsent: true });
+    }
+    return `failed:${reason}`;
+  }
+
+  /** CONTRACT §2: a phase 4 test message (quarantine only). No person, no GitHub; caps still apply. */
+  private async runTest(m: TestMessage): Promise<Outcome> {
+    if (!this.d.config.enabledJobTypes.includes(m.job_type)) return "rejected:job-type-disabled";
+    const id = `test-${m.test_id}`;
+    const existing = await this.d.jobs.getItem(id);
+    if (existing && (existing.kind !== "job" || existing.state !== "QUEUED")) return `exists:${id}`;
+    if (m.scenario === "eligibility") {
+      // Checked before any quota is consumed: a repeated test_id (any existing row) never consumes again, and only
+      // the allowlisted test person(s) can be named, so a SendMessage holder cannot drain a real contributor's quota.
+      if (existing) return `exists:${id}`;
+      const allowed = this.d.config.testPersonIds;
+      if (allowed.length === 0) return "rejected:not-configured";
+      if (!allowed.includes(m.eligibility!.author_id)) return "rejected:author-not-allowed";
+    }
+    const now = this.d.now();
+    const test: TestSpec = {
+      scenario: m.scenario, selftest: m.selftest, hold_seconds: m.hold_seconds,
+      ...(m.fixture_sha256 ? { fixture_sha256: m.fixture_sha256 } : {}),
+      ...(m.deadline_minutes !== undefined ? { deadline_minutes: m.deadline_minutes } : {}),
+    };
+    const row: JobRecord = existing && existing.kind === "job" ? existing : {
+      kind: "job", job_id: id, pr: TEST_PR, head_sha: TEST_SHA, job_type: m.job_type, author_id: 0, market: m.market, attempt: 1,
+      state: "QUEUED", created_at: iso(now), expires_at: ttl(now), evidence_dirs: [...TEST_EVIDENCE_DIRS], test,
+    };
+    if (m.scenario === "eligibility") {
+      // The real Task API decision for the person named in the message; no VM, a terminal row at once.
+      const e = m.eligibility!;
+      const q = await this.d.api.consumeQuota({ job_id: id, person: e.author_id, job_type: m.job_type, pr: e.pr, head_sha: e.head_sha });
+      const verdict = q.allowed ? "eligible" : "not-eligible";
+      const done: JobRecord = { ...row, state: q.allowed ? "DONE" : "FAILED", reason: `${verdict}:${q.reason}`, finished_at: iso(now) };
+      if (!(await this.d.jobs.putItem(done, { ifAbsent: true }))) return `exists:${id}`;
+      return `${verdict}:${q.reason}`;
+    }
+    const cap = await this.capReason(m.job_type);
+    if (cap) {
+      const { deferrals, ...body } = m;
+      return this.defer(body, deferrals, cap);
+    }
+    if (!existing) await this.d.jobs.putItem(row, { ifAbsent: true });
+    return this.launch(row, m.market);
   }
 
   /** Reaper re-enqueue after a Spot interruption: one on-demand re-run that reuses the parent's check run. */
   private async requeue(parentId: string, deferrals: number): Promise<Outcome> {
     const parent = await this.d.jobs.getItem(parentId);
     if (!parent || parent.kind !== "job" || parent.attempt !== 1 || parent.requeued !== true) return "ignored";
-    const latest = await this.d.jobs.getItem(latestKey(parent.pr));
-    if (latest && latest.kind === "latest" && latest.head_sha !== parent.head_sha) return "superseded";
-    const id = jobId(parent.pr, parent.job_type, parent.head_sha, 2);
+    // A test parent re-runs only in quarantine; a real parent only in live.
+    if (parent.test && this.d.config.mode !== "quarantine") return "ignored:test-disabled";
+    if (!parent.test && this.d.config.mode !== "live") return "quarantine:ignored";
+    if (!parent.test) {
+      const latest = await this.d.jobs.getItem(latestKey(parent.pr));
+      if (latest && latest.kind === "latest" && latest.head_sha !== parent.head_sha) return "superseded";
+    }
+    const id = parent.test ? `${parent.job_id}-a2` : jobId(parent.pr, parent.job_type, parent.head_sha, 2);
     const existing = await this.d.jobs.getItem(id);
     if (existing && existing.kind === "job" && existing.state !== "QUEUED") return `exists:${id}`;
     const cap = await this.capReason(parent.job_type);
@@ -179,6 +365,8 @@ export class Dispatcher {
       kind: "job", job_id: id, pr: parent.pr, head_sha: parent.head_sha, job_type: parent.job_type, author_id: parent.author_id,
       market: "on-demand", attempt: 2, parent_job_id: parent.job_id, state: "QUEUED", created_at: iso(now), expires_at: ttl(now),
       ...(parent.check_run_id !== undefined ? { check_run_id: parent.check_run_id } : {}),
+      ...(parent.evidence_dirs ? { evidence_dirs: parent.evidence_dirs } : {}),
+      ...(parent.test ? { test: parent.test } : {}),
     };
     if (!existing) await this.d.jobs.putItem(job, { ifAbsent: true });
     return this.launch(job, "on-demand");
@@ -195,6 +383,8 @@ export class Dispatcher {
       { Key: "shrincs:head-sha", Value: job.head_sha },
       { Key: "shrincs:market", Value: market },
       { Key: "project", Value: "shrincs-review" },
+      // The FIS template (quarantine) selects Spot instances by these two tags; real jobs never carry them.
+      ...(job.test ? [{ Key: "shrincs:test", Value: "true" }, { Key: "shrincs:test-scenario", Value: job.test.scenario }] : []),
     ];
     return {
       LaunchTemplate: { LaunchTemplateId: template, Version: "$Default" },
@@ -227,10 +417,11 @@ export class Dispatcher {
     }
     const now = this.d.now();
     const timeout = JOB_TYPES[job.job_type]?.timeout_min ?? 90;
+    const deadlineMin = job.test?.deadline_minutes ?? timeout + BOOT_GRACE_MIN;
     await this.d.jobs.putItem({ kind: "instance", job_id: instanceKey(instanceId), target: job.job_id, expires_at: job.expires_at });
     const ok = await this.d.jobs.updateItem(job.job_id, {
       state: "RUNNING", instance_id: instanceId, market, started_at: iso(now), day: utcDay(now),
-      deadline_at: iso(new Date(now.getTime() + (timeout + BOOT_GRACE_MIN) * 60_000)),
+      deadline_at: iso(new Date(now.getTime() + deadlineMin * 60_000)),
     }, { state_in: sourcesOf("RUNNING") });
     if (!ok) {
       // Cancelled while we launched: do not leave the VM behind.
@@ -239,9 +430,16 @@ export class Dispatcher {
     }
     await this.d.lambda.invokeCollector({ type: "job-started", instance_id: instanceId });
     try {
-      await this.stage(job, instanceId);
+      // Per-VM prefix `<runner role unique id>:<instance id>` = the VM's `${aws:userid}` (CONTRACT §0).
+      const prefix = `jobs/${this.d.config.runnerRoleId}:${instanceId}`;
+      if (job.test) await this.stageFixture(job.test, prefix);
+      else await this.stage(job, prefix);
+      // The ready marker, strictly after the input (CONTRACT §3).
+      const evidence = job.test ? [...TEST_EVIDENCE_DIRS] : (job.evidence_dirs ?? []);
+      await this.d.s3.putObjectText({ Bucket: this.d.config.stagingBucket, Key: `${prefix}/job.json`, Body: jobFile(job, instanceId, evidence), ContentType: "application/json" });
     } catch (e) {
-      const reason = (e as Error).name === "InputTooLarge" ? "input-too-large" : "staging-failed";
+      const n = (e as Error).name;
+      const reason = n === "InputTooLarge" ? "input-too-large" : n === "FixtureMismatch" ? "fixture-mismatch" : "staging-failed";
       this.d.log("dispatcher: staging failed", { job_id: job.job_id, reason });
       await this.d.ec2.terminateInstances([instanceId]);
       await this.d.lambda.invokeCollector({ instance_id: instanceId, outcome: "failure", reason });
@@ -250,17 +448,31 @@ export class Dispatcher {
     return `launched:${job.job_id}`;
   }
 
+  /**
+   * Quarantine test input: stream `test-fixtures/<sha256>.tar.gz` to the job prefix, checking size (≤ tarball cap)
+   * and sha256 on the way. A missing or mismatching fixture ends the row FAILED with `fixture-mismatch`.
+   */
+  private async stageFixture(test: TestSpec, prefix: string): Promise<void> {
+    const sha = test.fixture_sha256!;
+    const obj = await this.d.s3.getObjectStream({ Bucket: this.d.config.stagingBucket, Key: `test-fixtures/${sha}.tar.gz` });
+    if (!obj) throw named("FixtureMismatch", "fixture missing");
+    if (obj.ContentLength !== undefined && obj.ContentLength > this.d.config.tarballMaxBytes) {
+      await obj.Body.cancel();
+      throw named("InputTooLarge", "fixture too large");
+    }
+    const body = obj.Body.pipeThrough(limitBytes(this.d.config.tarballMaxBytes)).pipeThrough(verifySha256(sha));
+    await this.d.s3.putObject({ Bucket: this.d.config.stagingBucket, Key: `${prefix}/input.tar.gz`, Body: body, ContentType: "application/gzip" });
+  }
+
   /** T-11: stream the tarball at head_sha to S3 (≤ tarballMaxBytes); never buffered or unpacked in Lambda. */
-  private async stage(job: JobRecord, instanceId: string): Promise<void> {
+  private async stage(job: JobRecord, prefix: string): Promise<void> {
     const { body, contentLength } = await this.d.github.downloadTarballArchive(job.head_sha);
     if (contentLength !== undefined && contentLength > this.d.config.tarballMaxBytes) {
       await body.cancel();
-      const e = new Error("input too large");
-      e.name = "InputTooLarge";
-      throw e;
+      throw named("InputTooLarge", "input too large");
     }
     const limited: ReadableStream<Uint8Array> = body.pipeThrough(limitBytes(this.d.config.tarballMaxBytes));
-    await this.d.s3.putObject({ Bucket: this.d.config.stagingBucket, Key: `jobs/${instanceId}/input.tar.gz`, Body: limited, ContentType: "application/gzip" });
+    await this.d.s3.putObject({ Bucket: this.d.config.stagingBucket, Key: `${prefix}/input.tar.gz`, Body: limited, ContentType: "application/gzip" });
   }
 }
 

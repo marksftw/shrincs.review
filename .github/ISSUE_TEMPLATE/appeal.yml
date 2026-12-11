@@ -34,5 +34,5 @@ body:
     attributes:
       label: Conflicts
       options:
-        - label: I have read CONFLICTS.md and declared any conflict of interest in my profile.
+        - label: I have read CONFLICTS.md and I am not appealing on behalf of a decision about my own work without saying so.
           required: true

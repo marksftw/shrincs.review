@@ -21,6 +21,7 @@ export const REQUIRED_ENV = [
   "ARTIFACTS_BUCKET",
   "ARTIFACTS_BASE_URL", // https://artifacts.shrincs.review
   "RESULT_MAX_MIB",
+  "RUNNER_ROLE_ID", // unique ID of shrincs-runner-io: result keys are results/<id>:<instance-id>/ (CONTRACT §0)
 ] as const;
 
 export function configFromEnv(env: Record<string, string | undefined>): CollectorConfig {
@@ -33,7 +34,9 @@ export function configFromEnv(env: Record<string, string | undefined>): Collecto
   };
   const base = env.ARTIFACTS_BASE_URL!.replace(/\/+$/, "");
   if (!/^https:\/\/[a-z0-9.-]+$/.test(base)) throw new Error("result-collector: ARTIFACTS_BASE_URL must be an https origin");
+  if (!/^AROA[A-Z0-9]{12,}$/.test(env.RUNNER_ROLE_ID!)) throw new Error("result-collector: RUNNER_ROLE_ID must be an IAM role unique ID (AROA...)");
   return {
+    runnerRoleId: env.RUNNER_ROLE_ID!,
     resultsBucket: env.RESULTS_BUCKET!, artifactsBucket: env.ARTIFACTS_BUCKET!, artifactsBaseUrl: base, repo: env.CONTENT_REPO!,
     resultMaxBytes: mib("RESULT_MAX_MIB", 100), unpackedMaxBytes: mib("RESULT_UNPACKED_MAX_MIB", 128), logMaxBytes: mib("LOG_MAX_MIB", 20),
   };

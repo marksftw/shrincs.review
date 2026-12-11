@@ -1,11 +1,44 @@
 # Third-party material: attribution and license record
 
-Everything in this repository is MIT-licensed project work (C2, C10, REQ-1319). **Nothing upstream is vendored.**
+Everything in this repository is MIT-licensed project work (C2, C10, REQ-1319). **Nothing upstream is vendored**
+(the one first-party exception, `shrincsnet/bitcoin-dev`, is described next).
 Every SHRINCS-related artifact below is *linked and pinned* by full commit hash in `baseline/R0/`. No upstream
 files, generated `V-up` test-vector rows, PDFs, proofs or images are committed to git (C17, REQ-314, REQ-334).
 Upstream code runs only inside isolated, no-network CI runners at build time.
 
 Attribution lines use the templates of docs/02 §3.3 (our own wording, MIT).
+
+## First party: `shrincsnet/bitcoin-dev` (owner decision 2026-12-11, ADR 0023)
+
+`shrincsnet/bitcoin-dev` (the SHRINCSNET node, `PIN-R1-net-node`, `first_party: true`) is the organisation's own code,
+not an upstream third party, so the no-vendoring and quotation limits above and in protocol F6 / 6.7 do not apply to
+it (protocol 0.3.0 section 2.3). Its own licence applies: MIT (Bitcoin Core). Practical effect:
+
+- its vectors, tests and code excerpts may be copied into findings, evidence and nodes with Template C attribution
+  naming the repository, the full commit and the path;
+- files it itself copied from SHRINCS upstream keep their upstream licence notice and are copied only with it intact.
+  Example: `test/functional/test_framework/crypto/shrincs.py`, a copy of `impl/shrincs.py`, marked
+  `CC0-1.0 OR MIT` from upstream. Quoting the *upstream* original (`SHRINCS/shrincs-bip`) stays under the limits
+  below;
+- nothing else is exempt. `shrincsnet/rust-miniscript-dev`, `shrincsnet/bdk-dev` and `shrincsnet/mempool` stay
+  link-and-pin sources under the limits below, like every `SHRINCS/*` repository.
+
+## Baseline R1 (2026-12-11, ADR 0021)
+
+The active baseline is R1 (`baseline/R1/`); the attribution lines and licence notes of each R1 pin are in its pin
+file. The R0 record below is unchanged and still governs quotations cited at R0. Changes at R1:
+
+- At `SHRINCS/shrincs-bip` `4a01ad55578d83931ffa4b29f6a8931691725a12`, `SHRINCS.md` still declares `CC0-1.0 OR MIT`
+  (line 13), but its Copyright section (line 3402) now covers "This document" only and no longer names the reference
+  code. `impl/shrincs.py` has no licence header. **`PIN-R1-bip-impl` is therefore treated as unlicensed (50/150
+  words)** until the owner decides otherwise; `SHRINCS.md` keeps the 300/800 limits.
+- `bitcoin/bips` PR 2407 (`PIN-R1-bip-pr`): `bip-XXXX.md` declares `CC0-1.0 OR MIT`; its copied implementation and
+  state guide follow the canonical pin.
+- As-deployed lane: `shrincsnet/bitcoin-dev` MIT (Template C); `shrincsnet/rust-miniscript-dev` CC0-1.0 (Template C);
+  `shrincsnet/bdk-dev` and `shrincsnet/mempool` have no licence asserted by GitHub (`NOASSERTION`), so 50/150 words
+  and Template A; the mempool fork is never vendored or adapted (upstream mempool is AGPL-3.0).
+
+## R0
 
 ## Recognised in-document grant: `CC0-1.0 OR MIT`
 

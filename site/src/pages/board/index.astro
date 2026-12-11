@@ -1,11 +1,18 @@
 ---
 import Base from "../../layouts/Base.astro";
 import BoardView from "../../components/BoardView.astro";
-import { tasks } from "../../lib/data.ts";
+import FollowUpList from "../../components/FollowUpList.astro";
+import { openFollowUps, tasks } from "../../lib/data.ts";
 ---
 <Base title="Task board" feed={{ href: "/activity/tasks.xml", title: "Task activity" }}>
   <h1>Task board</h1>
   <p class="max-w-3xl">Every task by state. Tasks are defined as files in the repo and handed out by the task API as time-limited leases.
     Review tasks often have several slots on purpose, so that several independent people look at the same area.</p>
   <BoardView rows={tasks} />
+  <section aria-labelledby="board-fu-h" class="mt-6">
+    <h2 id="board-fu-h">Proposed follow-ups (not tasks yet)</h2>
+    <p class="text-sm max-w-3xl">Follow-up questions from merged work wait here for triage, which turns them into <code>lead-research</code> tasks.
+      They cannot be leased. Counts: <strong>{openFollowUps.length}</strong> proposed follow-up leads.</p>
+    <FollowUpList items={openFollowUps} />
+  </section>
 </Base>

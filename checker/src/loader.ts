@@ -62,8 +62,9 @@ export function loadGovernance(root: string): GovernanceRoster {
   return {
     maintainers: readYaml(join(g, "maintainers.yaml"), { maintainers: [] as GovernanceRoster["maintainers"] }).maintainers ?? [],
     badges: readYaml(join(g, "badges.yaml"), { badges: [] as GovernanceRoster["badges"] }).badges ?? [],
-    tier_overrides: readYaml(join(g, "tier-overrides.yaml"), { tier_overrides: [] as GovernanceRoster["tier_overrides"] }).tier_overrides ?? [],
+    exceptions: readYaml(join(g, "exceptions.yaml"), { exceptions: [] as GovernanceRoster["exceptions"] }).exceptions ?? [],
     conflicts: readYaml(join(g, "conflicts.yaml"), { conflicts: [] as GovernanceRoster["conflicts"] }).conflicts ?? [],
+    throughput: readYaml(join(g, "throughput.yaml"), { throughput: [] as NonNullable<GovernanceRoster["throughput"]> }).throughput ?? [],
   };
 }
 

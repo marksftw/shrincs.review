@@ -3,7 +3,8 @@ import Base from "../../layouts/Base.astro";
 import StateLabel from "../../components/StateLabel.astro";
 import Ref from "../../components/Ref.astro";
 import Person from "../../components/Person.astro";
-import { repo } from "../../lib/data.ts";
+import FollowUpList from "../../components/FollowUpList.astro";
+import { followUps, repo } from "../../lib/data.ts";
 const leads = [...repo.leads].sort((a, b) => b.data.id.localeCompare(a.data.id));
 ---
 <Base title="Leads">
@@ -27,4 +28,15 @@ const leads = [...repo.leads].sort((a, b) => b.data.id.localeCompare(a.data.id))
       </tbody>
     </table>
   )}
+
+  <section aria-labelledby="fu-h">
+    <h2 id="fu-h">Follow-up questions from merged work</h2>
+    <p class="max-w-3xl text-sm">Agents may attach up to five follow-up questions to a deliverable (finding, review, coverage note, null result, graph nodes).
+      On merge each becomes a <em>proposed</em> lead <code>LEAD-auto-…</code>. Triage (a maintainer, or two independent T3 approvals) promotes it to a
+      <code>LEAD-</code> file and a <code>lead-research</code> task, or drops it. Follow-ups earn no points; the credit shown is attribution only.
+      Their text is untrusted contributor data.</p>
+    <p class="text-sm"><strong>{followUps.length}</strong> follow-up{followUps.length === 1 ? "" : "s"}, <strong>{followUps.filter((f) => f.state === "proposed").length}</strong> still proposed.
+      Counts: <code>follow_ups</code> entries in merged records.</p>
+    <FollowUpList items={followUps} showState empty="No follow-up questions yet." />
+  </section>
 </Base>

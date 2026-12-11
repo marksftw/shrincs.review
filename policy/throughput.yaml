@@ -1,0 +1,26 @@
+# Throughput profiles (ADR 0020). A profile raises per-person capacity limits for a high-volume contributor.
+# It is assigned only by an entry in governance/throughput.yaml (maintainer-approved platform PR) and always expires.
+#
+# Throughput only: a profile never changes review quorum, independence or conflict rules, who may review whom,
+# points or credit, tier-gated eligibility for task kinds, probation or suspension. At tier T0 it has no effect.
+#
+# Keys (a missing key = the person's tier or policy default):
+#   open_prs, submissions_per_day             tier defaults in policy/tiers.yaml
+#   contributor_mutations_per_minute,
+#   next_task_min_interval_seconds,
+#   heartbeat_min_interval_seconds,
+#   questions_per_day, pushes_per_hour,
+#   job_quota_per_day                         defaults in policy/rates.yaml
+# Validation (`bun run validate`, rules throughput.*): every count must be >= the highest default among T1, T2, T3
+# and E, and every *_interval_seconds must be <= its default (and >= 1), so a profile never lowers anyone's limits.
+version: throughput-1
+profiles:
+  partner:
+    open_prs: 20
+    submissions_per_day: 40
+    contributor_mutations_per_minute: 120
+    next_task_min_interval_seconds: 2
+    heartbeat_min_interval_seconds: 120
+    questions_per_day: 30
+    pushes_per_hour: 60
+    job_quota_per_day: 20

@@ -160,7 +160,7 @@ export function emptyRepo(extra: Partial<RepoContent> = {}): RepoContent {
     nodes: [],
     coverage: [],
     people: [],
-    governance: { maintainers: [], badges: [], tier_overrides: [], conflicts: [] },
+    governance: { maintainers: [], badges: [], exceptions: [], conflicts: [] },
     ...extra,
   };
 }

@@ -1,14 +1,16 @@
 import { ReadableStream } from "node:stream/web";
 import { describe, expect, it } from "vitest";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
-import { Dispatcher, limitBytes, makeHandler, parseMessage, type DispatchMessage } from "../dispatcher/handler.ts";
-import { canTransition, jobHoursUsed, jobId, jobTypesFor, sourcesOf, type JobRecord } from "../dispatcher/jobs.ts";
+import { createHash } from "node:crypto";
+import { Dispatcher, jobFile, limitBytes, makeHandler, parseMessage, parseTestMessage, verifySha256, type DispatchMessage } from "../dispatcher/handler.ts";
+import { canTransition, evidenceDirs, jobHoursUsed, jobId, jobTypesFor, runningCount, sourcesOf, vmMayBeAlive, type JobRecord, type TestSpec } from "../dispatcher/jobs.ts";
 import { REQUIRED_ENV, configFromEnv } from "../dispatcher/main.ts";
 import type { CompareFile, DispatcherDeps, QuotaConsumeRequest, RunInstancesRequest } from "../dispatcher/ports.ts";
 import { Clock, FakeJobsTable } from "./dispatcher-fakes.ts";
 
 const SHA1 = "a".repeat(40);
 const SHA2 = "b".repeat(40);
+const ROLE = "AROAEXAMPLEROLEID0001";
 
 function prEvent(sha = SHA1, kind = "pull_request.synchronize"): NormalizedEvent {
   return {
@@ -29,16 +31,17 @@ function bytes(n: number): ReadableStream<Uint8Array> {
   });
 }
 
-function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) => { allowed: boolean; reason: string }; tarball?: number; contentLength?: number; spotError?: string } = {}) {
+function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) => { allowed: boolean; reason: string }; tarball?: number; contentLength?: number; spotError?: string; mode?: "quarantine" | "live"; fixtures?: Record<string, Uint8Array>; fixtureLength?: number; testPersonIds?: number[] } = {}) {
   const clock = new Clock();
   const jobs = new FakeJobsTable();
-  const calls = { run: [] as RunInstancesRequest[], terminated: [] as string[], sent: [] as { body: any; delay: number }[], collector: [] as Record<string, unknown>[], put: [] as { Key: string; size: number }[], quota: [] as QuotaConsumeRequest[], logs: [] as string[] };
+  const calls = { run: [] as RunInstancesRequest[], terminated: [] as string[], sent: [] as { body: any; delay: number }[], collector: [] as Record<string, unknown>[], put: [] as { Key: string; size: number; sha256?: string }[], quota: [] as QuotaConsumeRequest[], logs: [] as string[], text: [] as { Key: string; Body: string }[], order: [] as string[], gets: [] as string[] };
   let iid = 0;
   const deps: DispatcherDeps = {
     config: {
+      mode: over.mode ?? "live", runnerRoleId: ROLE,
       stagingBucket: "shrincs-review-staging", launchTemplates: { "harness-untrusted": "lt-0abc" }, subnets: ["subnet-1", "subnet-2"], securityGroupIds: ["sg-runner"],
       maxRunningVms: 4, maxJobHoursPerDay: 40, debounceSeconds: 120, tarballMaxBytes: 1024 * 1024, enabledJobTypes: ["harness-untrusted"],
-      baseRef: "main", capRetrySeconds: 300, maxDeferrals: 2,
+      baseRef: "main", capRetrySeconds: 300, maxDeferrals: 2, testPersonIds: over.testPersonIds ?? [77],
     },
     github: {
       compareCommits: async () => ({ files: over.files ?? [{ filename: "findings/FND-000010/evidence/poc.py", status: "added" }, { filename: "findings/FND-000010/finding.md", status: "added" }] }),
@@ -66,8 +69,23 @@ function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) =
     s3: {
       putObject: async (r) => {
         let size = 0;
-        for await (const c of r.Body) size += c.byteLength;
-        calls.put.push({ Key: r.Key, size });
+        const h = createHash("sha256");
+        for await (const c of r.Body) {
+          size += c.byteLength;
+          h.update(c);
+        }
+        calls.put.push({ Key: r.Key, size, sha256: h.digest("hex") });
+        calls.order.push(r.Key);
+      },
+      putObjectText: async (r) => {
+        calls.text.push({ Key: r.Key, Body: r.Body });
+        calls.order.push(r.Key);
+      },
+      getObjectStream: async (r) => {
+        calls.gets.push(`${r.Bucket}/${r.Key}`);
+        const f = over.fixtures?.[r.Key];
+        if (!f) return undefined;
+        return { Body: new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(f), c.close()) }), ContentLength: over.fixtureLength ?? f.byteLength };
       },
     },
     sqs: { sendMessage: async (m) => void calls.sent.push({ body: JSON.parse(m.MessageBody), delay: m.DelaySeconds }) },
@@ -128,7 +146,11 @@ describe("dispatcher", () => {
     expect(run.ClientToken.length).toBeLessThanOrEqual(64);
     expect(run.TagSpecifications[0]!.Tags).toContainEqual({ Key: "shrincs:role", Value: "job" });
     const iid = "i-00000000000000001";
-    expect(calls.put).toEqual([{ Key: `jobs/${iid}/input.tar.gz`, size: 1000 }]);
+    expect(calls.put).toMatchObject([{ Key: `jobs/${ROLE}:${iid}/input.tar.gz`, size: 1000 }]);
+    // job.json is the ready marker: written after the input, with the touched evidence dirs (CONTRACT §3).
+    expect(calls.order).toEqual([`jobs/${ROLE}:${iid}/input.tar.gz`, `jobs/${ROLE}:${iid}/job.json`]);
+    expect(JSON.parse(calls.text[0]!.Body)).toEqual({ schema: "shrincs-job-1", job_id: id, instance_id: iid, job_type: "harness-untrusted", timeout_minutes: 15, evidence_dirs: ["findings/FND-000010/evidence"], test: null });
+    expect(run.TagSpecifications[0]!.Tags.map((t) => t.Key)).not.toContain("shrincs:test");
     expect(calls.collector).toEqual([{ type: "job-started", instance_id: iid }]);
     const j = jobs.job(id);
     expect(j).toMatchObject({ state: "RUNNING", instance_id: iid, market: "spot", day: "2026-12-10" });
@@ -283,9 +305,304 @@ describe("dispatcher", () => {
 describe("dispatcher main", () => {
   it("parses configuration", async () => {
     const env: Record<string, string> = Object.fromEntries(REQUIRED_ENV.map((k) => [k, "1"]));
-    Object.assign(env, { LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-a, subnet-b", RUNNER_SECURITY_GROUP_IDS: "sg-1", TARBALL_MAX_MIB: "200", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40", PUSH_DEBOUNCE_SECONDS: "120" });
+    Object.assign(env, { LAUNCH_TEMPLATES: '{"harness-untrusted":"lt-1"}', RUNNER_SUBNETS: "subnet-a, subnet-b", RUNNER_SECURITY_GROUP_IDS: "sg-1", TARBALL_MAX_MIB: "200", MAX_RUNNING_VMS: "4", MAX_JOB_HOURS_PER_DAY: "40", PUSH_DEBOUNCE_SECONDS: "120", DISPATCH_MODE: "quarantine", RUNNER_ROLE_ID: ROLE });
     const c = configFromEnv(env);
-    expect(c).toMatchObject({ subnets: ["subnet-a", "subnet-b"], securityGroupIds: ["sg-1"],tarballMaxBytes: 200 * 1024 * 1024, enabledJobTypes: ["harness-untrusted"], maxRunningVms: 4 });
+    expect(c).toMatchObject({ mode: "quarantine", runnerRoleId: ROLE, subnets: ["subnet-a", "subnet-b"], securityGroupIds: ["sg-1"],tarballMaxBytes: 200 * 1024 * 1024, enabledJobTypes: ["harness-untrusted"], maxRunningVms: 4 });
+    expect(configFromEnv({ ...env, DISPATCH_MODE: "live" }).mode).toBe("live");
+    expect(REQUIRED_ENV).toContain("DISPATCH_MODE");
+    expect(() => configFromEnv({ ...env, DISPATCH_MODE: "Live" })).toThrow(/DISPATCH_MODE/);
+    expect(() => configFromEnv({ ...env, RUNNER_ROLE_ID: "i-0123" })).toThrow(/RUNNER_ROLE_ID/);
     expect(() => configFromEnv({})).toThrow(/missing env/);
+    expect(c.testPersonIds).toEqual([]);
+    expect(configFromEnv({ ...env, TEST_PERSON_IDS: "77, 9001" }).testPersonIds).toEqual([77, 9001]);
+    for (const bad of ["0", "-1", "7x", "1.5", "99999999999999999"]) expect(() => configFromEnv({ ...env, TEST_PERSON_IDS: bad }), bad).toThrow(/TEST_PERSON_IDS/);
+  });
+});
+
+// ---------------------------------------------------------------- quarantine mode and test jobs (CONTRACT §1-§3, ADR 5094)
+
+const FIXTURE = new Uint8Array(Buffer.from("fixture-bytes-".repeat(100)));
+const FIX_SHA = createHash("sha256").update(FIXTURE).digest("hex");
+const fixtures = { [`test-fixtures/${FIX_SHA}.tar.gz`]: FIXTURE };
+const testMsg = (extra: Record<string, unknown> = {}) => ({ type: "test", test_id: "p4-ok-20261211t101500-ab12", scenario: "ok", job_type: "harness-untrusted", fixture_sha256: FIX_SHA, ...extra });
+const parsed = (extra: Record<string, unknown> = {}) => parseMessage(JSON.stringify(testMsg(extra)))!;
+const IID1 = "i-00000000000000001";
+
+describe("test message parsing (strict)", () => {
+  it("accepts a full message and applies only the documented defaults", () => {
+    expect(parsed()).toEqual({ type: "test", test_id: "p4-ok-20261211t101500-ab12", scenario: "ok", job_type: "harness-untrusted", fixture_sha256: FIX_SHA, market: "spot", selftest: [], hold_seconds: 0, deferrals: 0 });
+    expect(parsed({ market: "on-demand", selftest: ["host-isolation", "second-put"], hold_seconds: 300, deadline_minutes: 5 })).toMatchObject({ market: "on-demand", selftest: ["host-isolation", "second-put"], hold_seconds: 300, deadline_minutes: 5 });
+    expect(parsed({ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 3, head_sha: SHA1, author_id: 9 } })).toMatchObject({ scenario: "eligibility", eligibility: { pr: 3, head_sha: SHA1, author_id: 9 } });
+  });
+  it("rejects anything outside the contract", () => {
+    const bad: [Record<string, unknown>, string][] = [
+      [{ extra: 1 }, "unknown-key:extra"],
+      [{ test_id: "p4-UPPER" }, "test_id"],
+      [{ test_id: "x4-ok" }, "test_id"],
+      [{ test_id: `p4-${"a".repeat(49)}` }, "test_id"],
+      [{ scenario: "pwn" }, "scenario"],
+      [{ job_type: "constructor" }, "job_type"],
+      [{ job_type: "nope" }, "job_type"],
+      [{ market: "reserved" }, "market"],
+      [{ selftest: ["rm-rf"] }, "selftest"],
+      [{ selftest: ["second-put", "second-put"] }, "selftest"],
+      [{ selftest: "host-isolation" }, "selftest"],
+      [{ hold_seconds: 301 }, "hold_seconds"],
+      [{ hold_seconds: 900 }, "hold_seconds"],
+      [{ hold_seconds: 1.5 }, "hold_seconds"],
+      [{ deadline_minutes: 4 }, "deadline_minutes"],
+      [{ deadline_minutes: 26 }, "deadline_minutes"],
+      [{ fixture_sha256: "A".repeat(64) }, "fixture_sha256"],
+      [{ fixture_sha256: undefined }, "fixture_sha256"],
+      [{ eligibility: { pr: 1, head_sha: SHA1, author_id: 1 } }, "eligibility"],
+      [{ scenario: "eligibility" }, "fixture_sha256"],
+      [{ scenario: "eligibility", fixture_sha256: undefined }, "eligibility"],
+      [{ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 0, head_sha: SHA1, author_id: 1 } }, "eligibility"],
+      [{ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 1, head_sha: SHA1, author_id: 1, x: 1 } }, "eligibility"],
+    ];
+    for (const [extra, reason] of bad) expect(parseTestMessage(JSON.parse(JSON.stringify(testMsg(extra)))), JSON.stringify(extra)).toBe(reason);
+    expect(parsed({ extra: 1 })).toEqual({ type: "invalid-test", reason: "unknown-key:extra" });
+  });
+});
+
+describe("dispatcher mode gating", () => {
+  it("quarantine drops PR events and debounced copies without touching GitHub or the table", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine" });
+    expect(await d.handle({ type: "event", event: prEvent() })).toEqual(["quarantine:ignored"]);
+    expect(await d.handle({ type: "debounced", event: prEvent(), deferrals: 0 })).toEqual(["quarantine:ignored"]);
+    expect(calls.sent).toEqual([]);
+    expect(calls.quota).toEqual([]);
+    expect(jobs.items.size).toBe(0);
+  });
+  it("live drops test messages, valid or not", async () => {
+    const { d, calls, jobs } = setup({ mode: "live", fixtures });
+    expect(await d.handle(parsed())).toEqual(["ignored:test-disabled"]);
+    expect(await d.handle(parsed({ extra: 1 }))).toEqual(["ignored:test-disabled"]);
+    expect(calls.run).toEqual([]);
+    expect(calls.gets).toEqual([]);
+    expect(jobs.items.size).toBe(0);
+  });
+  it("quarantine reports an invalid test message as rejected", async () => {
+    const { d, calls } = setup({ mode: "quarantine", fixtures });
+    expect(await d.handle(parsed({ scenario: "pwn" }))).toEqual(["rejected:scenario"]);
+    expect(await d.handle(parsed({ job_type: "crosstest" }))).toEqual(["rejected:job-type-disabled"]);
+    expect(calls.run).toEqual([]);
+  });
+});
+
+describe("dispatcher test jobs (quarantine)", () => {
+  it("launches a tagged VM, streams the verified fixture, then writes job.json; no GitHub, no quota", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    expect(await d.handle(parsed({ selftest: ["second-put"], hold_seconds: 30 }))).toEqual(["launched:test-p4-ok-20261211t101500-ab12"]);
+    expect(calls.quota).toEqual([]);
+    expect(calls.gets).toEqual([`shrincs-review-staging/test-fixtures/${FIX_SHA}.tar.gz`]);
+    const tags = calls.run[0]!.TagSpecifications[0]!.Tags;
+    expect(tags).toContainEqual({ Key: "shrincs:role", Value: "job" });
+    expect(tags).toContainEqual({ Key: "shrincs:test", Value: "true" });
+    expect(tags).toContainEqual({ Key: "shrincs:test-scenario", Value: "ok" });
+    expect(tags).toContainEqual({ Key: "shrincs:pr", Value: "0" });
+    expect(calls.run[0]!.InstanceMarketOptions?.MarketType).toBe("spot");
+    expect(calls.put).toEqual([{ Key: `jobs/${ROLE}:${IID1}/input.tar.gz`, size: FIXTURE.byteLength, sha256: FIX_SHA }]);
+    expect(calls.order).toEqual([`jobs/${ROLE}:${IID1}/input.tar.gz`, `jobs/${ROLE}:${IID1}/job.json`]);
+    expect(JSON.parse(calls.text[0]!.Body)).toEqual({
+      schema: "shrincs-job-1", job_id: "test-p4-ok-20261211t101500-ab12", instance_id: IID1, job_type: "harness-untrusted", timeout_minutes: 15,
+      evidence_dirs: ["findings/FND-999999/evidence"], test: { scenario: "ok", selftest: ["second-put"], hold_seconds: 30 },
+    });
+    const j = jobs.job("test-p4-ok-20261211t101500-ab12");
+    expect(j).toMatchObject({ pr: 0, head_sha: "0".repeat(40), author_id: 0, state: "RUNNING", attempt: 1, test: { scenario: "ok", fixture_sha256: FIX_SHA, selftest: ["second-put"], hold_seconds: 30 } });
+    expect(Date.parse(j.deadline_at!) - Date.parse(j.started_at!)).toBe(25 * 60_000);
+    expect(calls.collector).toEqual([{ type: "job-started", instance_id: IID1 }]);
+    expect(await jobs.getItem("latest#0")).toBeUndefined();
+  });
+
+  it("deadline_minutes overrides the reaper deadline for that row only", async () => {
+    const { d, jobs } = setup({ mode: "quarantine", fixtures });
+    await d.handle(parsed({ scenario: "hang", deadline_minutes: 6 }));
+    const j = jobs.job("test-p4-ok-20261211t101500-ab12");
+    expect(Date.parse(j.deadline_at!) - Date.parse(j.started_at!)).toBe(6 * 60_000);
+  });
+
+  it("a sha256 mismatch terminates the VM, writes no job.json and fails the row with fixture-mismatch", async () => {
+    const other = "f".repeat(64);
+    const { d, calls } = setup({ mode: "quarantine", fixtures: { [`test-fixtures/${other}.tar.gz`]: FIXTURE } });
+    expect(await d.handle(parsed({ fixture_sha256: other }))).toEqual(["failed:fixture-mismatch"]);
+    expect(calls.put).toEqual([]); // the upload stream errored before completing
+    expect(calls.text).toEqual([]);
+    expect(calls.terminated).toEqual([IID1]);
+    expect(calls.collector.at(-1)).toEqual({ instance_id: IID1, outcome: "failure", reason: "fixture-mismatch" });
+  });
+
+  it("a missing fixture is a fixture-mismatch; an oversized one is input-too-large before streaming", async () => {
+    const a = setup({ mode: "quarantine" });
+    expect(await a.d.handle(parsed())).toEqual(["failed:fixture-mismatch"]);
+    const b = setup({ mode: "quarantine", fixtures, fixtureLength: 2 * 1024 * 1024 });
+    expect(await b.d.handle(parsed())).toEqual(["failed:input-too-large"]);
+    expect(b.calls.put).toEqual([]);
+    expect(b.calls.text).toEqual([]);
+  });
+
+  it("caps still apply to test jobs; the deferred copy is the same message", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    for (let i = 0; i < 4; i++) {
+      await jobs.putItem({ kind: "job", job_id: `x${i}`, pr: 100 + i, head_sha: SHA1, job_type: "harness-untrusted", author_id: 1, market: "spot", attempt: 1, state: "RUNNING", created_at: "", expires_at: 0, started_at: "2026-12-10T11:00:00Z", day: "2026-12-10" });
+    }
+    expect(await d.handle(parsed())).toEqual(["deferred:cap-running-vms"]);
+    const again = calls.sent.at(-1)!;
+    expect(again.body).toMatchObject({ type: "test", test_id: "p4-ok-20261211t101500-ab12", fixture_sha256: FIX_SHA, deferrals: 1 });
+    expect(parseMessage(JSON.stringify(again.body))).toMatchObject({ type: "test", deferrals: 1 });
+    expect(calls.run).toEqual([]);
+  });
+
+  it("is idempotent per test_id", async () => {
+    const { d, calls } = setup({ mode: "quarantine", fixtures });
+    await d.handle(parsed());
+    expect(await d.handle(parsed())).toEqual(["exists:test-p4-ok-20261211t101500-ab12"]);
+    expect(calls.run).toHaveLength(1);
+  });
+
+  it("eligibility: the real quota call, a terminal row, no VM", async () => {
+    const el = { scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 5, head_sha: SHA1, author_id: 77 } };
+    const ok = setup({ mode: "quarantine", quota: () => ({ allowed: true, reason: "ok" }) });
+    expect(await ok.d.handle(parsed(el))).toEqual(["eligible:ok"]);
+    expect(ok.calls.quota).toEqual([{ job_id: "test-p4-ok-20261211t101500-ab12", person: 77, job_type: "harness-untrusted", pr: 5, head_sha: SHA1 }]);
+    expect(ok.calls.run).toEqual([]);
+    expect(ok.jobs.job("test-p4-ok-20261211t101500-ab12")).toMatchObject({ state: "DONE", reason: "eligible:ok", pr: 0, author_id: 0, head_sha: "0".repeat(40) });
+    expect(await ok.d.handle(parsed(el))).toEqual(["exists:test-p4-ok-20261211t101500-ab12"]);
+    const no = setup({ mode: "quarantine", quota: () => ({ allowed: false, reason: "below-entry-bar" }) });
+    expect(await no.d.handle(parsed(el))).toEqual(["not-eligible:below-entry-bar"]);
+    expect(no.jobs.job("test-p4-ok-20261211t101500-ab12")).toMatchObject({ state: "FAILED", reason: "not-eligible:below-entry-bar" });
+    expect(no.calls.run).toEqual([]);
+  });
+
+  it("eligibility: refused unless TEST_PERSON_IDS names the author; no quota call when refused", async () => {
+    const el = (author_id: number) => parsed({ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 5, head_sha: SHA1, author_id } });
+    const off = setup({ mode: "quarantine", testPersonIds: [] });
+    expect(await off.d.handle(el(77))).toEqual(["rejected:not-configured"]);
+    const on = setup({ mode: "quarantine", testPersonIds: [77] });
+    expect(await on.d.handle(el(42))).toEqual(["rejected:author-not-allowed"]);
+    for (const x of [off, on]) {
+      expect(x.calls.quota).toEqual([]);
+      expect(x.jobs.items.size).toBe(0);
+    }
+  });
+
+  it("eligibility: an existing row under the same test_id (even QUEUED) never consumes quota again", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    await jobs.putItem({ kind: "job", job_id: "test-p4-ok-20261211t101500-ab12", pr: 0, head_sha: "0".repeat(40), job_type: "harness-untrusted", author_id: 0, market: "spot", attempt: 1, state: "QUEUED", created_at: "", expires_at: 0 });
+    expect(await d.handle(parsed({ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 5, head_sha: SHA1, author_id: 77 } }))).toEqual(["exists:test-p4-ok-20261211t101500-ab12"]);
+    expect(calls.quota).toEqual([]);
+  });
+
+  it("a Spot-interrupted test parent re-runs once on demand as -a2, keeping `test`; live mode ignores it", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    await d.handle(parsed({ scenario: "spot-requeue", test_id: "p4-spot-1" }));
+    expect(calls.run[0]!.TagSpecifications[0]!.Tags).toContainEqual({ Key: "shrincs:test-scenario", Value: "spot-requeue" });
+    await jobs.updateItem("test-p4-spot-1", { state: "FAILED", requeued: true, reason: "spot-interrupted" });
+    d["d"].config.mode = "live";
+    expect(await d.handle({ type: "requeue", job_id: "test-p4-spot-1", market: "on-demand" })).toEqual(["ignored:test-disabled"]);
+    d["d"].config.mode = "quarantine";
+    expect(await d.handle({ type: "requeue", job_id: "test-p4-spot-1", market: "on-demand" })).toEqual(["launched:test-p4-spot-1-a2"]);
+    expect(calls.run[1]!.InstanceMarketOptions).toBeUndefined();
+    expect(calls.run[1]!.TagSpecifications[0]!.Tags).toContainEqual({ Key: "shrincs:test", Value: "true" });
+    expect(jobs.job("test-p4-spot-1-a2")).toMatchObject({ attempt: 2, market: "on-demand", parent_job_id: "test-p4-spot-1", pr: 0, test: { scenario: "spot-requeue" } });
+    expect(calls.put.at(-1)).toMatchObject({ Key: `jobs/${ROLE}:i-00000000000000002/input.tar.gz`, sha256: FIX_SHA });
+    expect(calls.quota).toEqual([]);
+    expect(await d.handle({ type: "requeue", job_id: "test-p4-spot-1-a2", market: "on-demand" })).toEqual(["ignored"]); // attempt 2 never re-runs
+  });
+
+  it("quarantine ignores a requeue of a real job", async () => {
+    const { d, jobs } = setup({ mode: "quarantine" });
+    await jobs.putItem({ kind: "job", job_id: "r1", pr: 7, head_sha: SHA1, job_type: "harness-untrusted", author_id: 1, market: "spot", attempt: 1, state: "FAILED", requeued: true, created_at: "", expires_at: 0 });
+    expect(await d.handle({ type: "requeue", job_id: "r1", market: "on-demand" })).toEqual(["quarantine:ignored"]);
+  });
+
+  it("cancelObsolete never touches test rows, even for pr 0", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    await d.handle(parsed());
+    expect(await d.cancelObsolete(0, SHA1)).toEqual([]);
+    expect(jobs.job("test-p4-ok-20261211t101500-ab12").state).toBe("RUNNING");
+    expect(calls.terminated).toEqual([]);
+  });
+
+  it("a DONE test row still counts as a VM until finished_at + hold_seconds + 120 s", async () => {
+    const { d, calls, jobs, clock } = setup({ mode: "quarantine", fixtures });
+    d["d"].config.maxRunningVms = 1;
+    await d.handle(parsed({ hold_seconds: 300 }));
+    const id = "test-p4-ok-20261211t101500-ab12";
+    await jobs.updateItem(id, { state: "DONE", finished_at: clock.now().toISOString() });
+    expect(await d.handle(parsed({ test_id: "p4-second" }))).toEqual(["deferred:cap-running-vms"]);
+    clock.advance((300 + 119) * 1000);
+    expect(await d.handle(parsed({ test_id: "p4-second" }))).toEqual(["deferred:cap-running-vms"]);
+    clock.advance(2000);
+    expect(await d.handle(parsed({ test_id: "p4-second" }))).toEqual(["launched:test-p4-second"]);
+    expect(calls.run).toHaveLength(2);
+  });
+
+  it("vmMayBeAlive: real terminal rows and VM-less test rows do not count; time-less test rows do", () => {
+    const now = new Date("2026-12-10T12:00:00Z");
+    const base = { kind: "job", pr: 0, head_sha: SHA1, job_type: "harness-untrusted", author_id: 0, market: "spot", attempt: 1, created_at: "", expires_at: 0 } as const;
+    const test: TestSpec = { scenario: "ok", selftest: [], hold_seconds: 60 };
+    expect(vmMayBeAlive({ ...base, job_id: "a", state: "DONE", started_at: "2026-12-10T11:59:00Z", finished_at: "2026-12-10T11:59:30Z" }, now)).toBe(false);
+    expect(vmMayBeAlive({ ...base, job_id: "b", state: "DONE", test: { ...test, scenario: "eligibility" }, finished_at: "2026-12-10T11:59:30Z" }, now)).toBe(false);
+    expect(vmMayBeAlive({ ...base, job_id: "c", state: "FAILED", test, instance_id: IID1, started_at: "2026-12-10T11:50:00Z", finished_at: "2026-12-10T11:58:00Z" }, now)).toBe(true);
+    expect(vmMayBeAlive({ ...base, job_id: "d", state: "FAILED", test, instance_id: IID1, started_at: "2026-12-10T11:50:00Z", finished_at: "2026-12-10T11:56:59Z" }, now)).toBe(false);
+    expect(vmMayBeAlive({ ...base, job_id: "e", state: "TIMED_OUT", test, instance_id: IID1 }, now)).toBe(true);
+    expect(runningCount([{ ...base, job_id: "f", state: "RUNNING" }], now)).toBe(1);
+  });
+
+  it("a running test VM counts against the caps of real jobs", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    d["d"].config.maxRunningVms = 1;
+    await d.handle(parsed());
+    d["d"].config.mode = "live";
+    expect(await d.handle(await arrive(d, calls, prEvent()))).toEqual(["deferred:cap-running-vms"]);
+    expect(jobs.job("test-p4-ok-20261211t101500-ab12").state).toBe("RUNNING");
+  });
+});
+
+describe("job.json and evidence dirs", () => {
+  it("derives sorted unique FND-<digits> evidence dirs from touched paths", () => {
+    expect(evidenceDirs(["findings/FND-000010/evidence/b.py", "findings/FND-000002/evidence/x/a.py", "findings/FND-000010/evidence/a.py", "findings/FND-abc/evidence/x", "findings/FND-000003/finding.md", "findings/FND-000004/evidence"])).toEqual(["findings/FND-000002/evidence", "findings/FND-000010/evidence"]);
+    expect(evidenceDirs(Array.from({ length: 60 }, (_, i) => `findings/FND-${i}/evidence/x`))).toHaveLength(60); // never truncated
+  });
+  it("more than 50 evidence dirs fails the job visibly: FAILED row, no quota, no VM", async () => {
+    const files = Array.from({ length: 51 }, (_, i) => ({ filename: `findings/FND-${i}/evidence/x.py`, status: "added" }));
+    const { d, calls, jobs } = setup({ files });
+    expect(await d.handle(await arrive(d, calls, prEvent()))).toEqual(["failed:too-many-evidence-dirs"]);
+    expect(calls.quota).toEqual([]);
+    expect(calls.run).toEqual([]);
+    expect(calls.logs).toContain("dispatcher: job refused");
+    expect(jobs.job(jobId(7, "harness-untrusted", SHA1))).toMatchObject({ state: "FAILED", reason: "too-many-evidence-dirs" });
+    expect(await d.handle({ type: "debounced", event: prEvent(), deferrals: 0 })).toEqual(["exists:" + jobId(7, "harness-untrusted", SHA1)]);
+    // Exactly 50 still runs.
+    const ok = setup({ files: files.slice(0, 50) });
+    expect(await ok.d.handle(await arrive(ok.d, ok.calls, prEvent()))).toEqual(["launched:" + jobId(7, "harness-untrusted", SHA1)]);
+    expect(JSON.parse(ok.calls.text[0]!.Body).evidence_dirs).toHaveLength(50);
+  });
+  it("a harness PR whose evidence path has no numeric finding ID launches nothing", async () => {
+    const { d, calls } = setup({ files: [{ filename: "findings/FND-x/evidence/poc.py", status: "added" }] });
+    expect(await d.handle(await arrive(d, calls, prEvent()))).toEqual(["no-evidence:harness-untrusted"]);
+    expect(calls.quota).toEqual([]);
+    expect(calls.run).toEqual([]);
+  });
+  it("the on-demand re-run of a real job keeps the parent's evidence dirs", async () => {
+    const { d, calls, jobs } = setup();
+    await d.handle(await arrive(d, calls, prEvent()));
+    const id = jobId(7, "harness-untrusted", SHA1);
+    expect(jobs.job(id).evidence_dirs).toEqual(["findings/FND-000010/evidence"]); // stored at first dispatch
+    await jobs.updateItem(id, { state: "FAILED", requeued: true });
+    await d.handle({ type: "requeue", job_id: id, market: "on-demand" });
+    expect(JSON.parse(calls.text.at(-1)!.Body)).toMatchObject({ job_id: jobId(7, "harness-untrusted", SHA1, 2), evidence_dirs: ["findings/FND-000010/evidence"], test: null });
+  });
+  it("jobFile has exactly the contract keys", () => {
+    const j = { kind: "job", job_id: "x", pr: 1, head_sha: SHA1, job_type: "harness-untrusted", author_id: 1, market: "spot", attempt: 1, state: "RUNNING", created_at: "", expires_at: 0 } as JobRecord;
+    expect(Object.keys(JSON.parse(jobFile(j, IID1, [])))).toEqual(["schema", "job_id", "instance_id", "job_type", "timeout_minutes", "evidence_dirs", "test"]);
+  });
+  it("verifySha256 passes matching streams and errors at the end otherwise", async () => {
+    const src = () => new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(FIXTURE), c.close()) });
+    let n = 0;
+    for await (const c of src().pipeThrough(verifySha256(FIX_SHA))) n += c.byteLength;
+    expect(n).toBe(FIXTURE.byteLength);
+    await expect((async () => { for await (const _ of src().pipeThrough(verifySha256("0".repeat(64)))) void _; })()).rejects.toThrow(/mismatch/);
   });
 });

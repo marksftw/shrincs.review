@@ -159,6 +159,12 @@ export interface HeadableObjectStore extends ObjectStore {
   head(bucket: string, key: string): Promise<{ size: number } | undefined>;
 }
 
+/** ObjectStore that can read an object as a stream (GetObject body, never buffered). */
+export interface ReadableObjectStore {
+  /** The object body as a stream plus its length when known; undefined when the key does not exist. */
+  getStream(bucket: string, key: string): Promise<{ body: ReadableStream<Uint8Array>; length?: number } | undefined>;
+}
+
 /** ObjectStore that can upload a stream of unknown length (S3 multipart upload). */
 export interface StreamingObjectStore extends ObjectStore {
   /** Upload a stream; an error from the stream aborts the upload and rejects. Resolves the byte count. */

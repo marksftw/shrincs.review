@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { read, rel, resources, stripComments, tfFiles, walk } from "./hcl.ts";
+import { INFRA, jsonencodeLiteral, read, rel, resources, stripComments, tfFiles, walk } from "./hcl.ts";
 
 const tf = tfFiles().map((p) => ({ path: rel(p), text: read(p), code: stripComments(read(p)) }));
 const allText = walk()
@@ -128,5 +128,56 @@ describe("runner isolation in IaC (03 §2.3 B, §3.1)", () => {
     expect(net).not.toMatch(/aws_nat_gateway|aws_vpc_peering_connection/);
     const rt = resources(net, "aws_route_table").find((b) => b.name === "runners");
     expect(rt?.body).not.toMatch(/\broute\s*\{/);
+  });
+});
+
+describe("sensitive-changes EventBridge rule (03 §2.3 G; narrowed by the operator 2026-12-10)", () => {
+  const obs = read(`${INFRA}modules/observability/main.tf`);
+  const rule = resources(obs, "aws_cloudwatch_event_rule").find((b) => b.name === "sensitive_changes");
+  const KMS_CONTROL = [
+    "CreateKey", "PutKeyPolicy", "EnableKey", "DisableKey", "ScheduleKeyDeletion", "CancelKeyDeletion", "ImportKeyMaterial",
+    "DeleteImportedKeyMaterial", "EnableKeyRotation", "DisableKeyRotation", "RotateKeyOnDemand", "CreateGrant", "RevokeGrant",
+    "CreateAlias", "DeleteAlias", "UpdateAlias", "UpdateKeyDescription", "ReplicateKey", "UpdatePrimaryRegion", "TagResource", "UntagResource",
+  ];
+  const OTHER = ["iam.amazonaws.com", "route53.amazonaws.com", "route53domains.amazonaws.com", "cloudtrail.amazonaws.com", "guardduty.amazonaws.com"];
+  type Branch = Record<string, unknown[]>;
+  const pattern = jsonencodeLiteral(rule?.body ?? "") as { "detail-type": unknown[]; detail: Branch & { $or?: Branch[] } };
+
+  // The subset of EventBridge matching this pattern uses: exact strings, `anything-but: {prefix}`, and `$or` in `detail`.
+  const fieldMatches = (allowed: unknown[], v: string) =>
+    allowed.some((a) => {
+      if (typeof a === "string") return a === v;
+      const prefix = (a as { "anything-but"?: { prefix?: unknown } })["anything-but"]?.prefix;
+      return typeof prefix === "string" && !v.startsWith(prefix);
+    });
+  const matches = (eventSource: string, eventName: string) => {
+    const d: Record<string, string> = { eventSource, eventName };
+    const branches = pattern.detail.$or ?? [pattern.detail];
+    return fieldMatches(pattern["detail-type"], "AWS API Call via CloudTrail") && branches.some((b) => Object.entries(b).every(([k, allowed]) => fieldMatches(allowed, d[k] ?? "")));
+  };
+
+  it("is exactly the operator's pattern: detail-type plus detail.$or (non-KMS non-Get*, KMS control plane only)", () => {
+    expect(pattern).toEqual({
+      "detail-type": ["AWS API Call via CloudTrail"],
+      detail: {
+        $or: [
+          { eventSource: OTHER, eventName: [{ "anything-but": { prefix: "Get" } }] },
+          { eventSource: ["kms.amazonaws.com"], eventName: KMS_CONTROL },
+        ],
+      },
+    });
+    expect(rule?.body).toMatch(/name\s+= "\$\{var\.name_prefix\}-sensitive-changes"/);
+  });
+
+  it("no KMS data-plane call can match; KMS control-plane and other non-Get* changes still alert", () => {
+    for (const n of ["Decrypt", "Encrypt", "Sign", "Verify", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair", "ReEncrypt", "GetPublicKey", "DescribeKey", "ListAliases", "GenerateMac"]) {
+      expect(matches("kms.amazonaws.com", n), n).toBe(false);
+    }
+    for (const n of KMS_CONTROL) expect(matches("kms.amazonaws.com", n), n).toBe(true);
+    for (const s of OTHER) {
+      expect(matches(s, "GetRole"), s).toBe(false);
+      expect(matches(s, "PutRolePolicy"), s).toBe(true);
+    }
+    expect(matches("s3.amazonaws.com", "PutBucketPolicy")).toBe(false);
   });
 });

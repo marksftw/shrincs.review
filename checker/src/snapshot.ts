@@ -1,5 +1,6 @@
 // The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
 // Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { FollowUpView } from "./follow-ups.ts";
 import type { AgentDeclaration, FindingState, Severity, Tier, TaskState } from "./model.ts";
 
 export interface SnapshotLease {
@@ -66,9 +67,20 @@ export interface SnapshotPerson {
   tier_inputs: Record<string, number | string | boolean>;
   badge: boolean;
   maintainer: boolean;
-  employers: string[];
-  funders: string[];
   probation: boolean;
+  /** Throughput profile in force (ADR 0020); null or absent when none. */
+  throughput?: SnapshotThroughput | null;
+  /** Where the tier comes from (ADR 0019). Absent in snapshots older than the field. */
+  tier_source?: "computed" | "exception" | "maintainer";
+  /** The exception in force, when tier_source is "exception". */
+  exception?: { tier: Tier; issue: number; expires: string } | null;
+}
+
+export interface SnapshotThroughput {
+  profile: string;
+  expires: string;
+  source: "governance" | "control";
+  limits: Record<string, number | null>;
 }
 
 export interface SnapshotIntake {
@@ -90,7 +102,9 @@ export interface SnapshotStatus {
   components: { name: string; state: "ok" | "degraded" | "down" | "paused" }[];
   mode: "normal" | "paused" | "degraded-no-leases";
   pauses: { scope: string; reason: string; since: string }[];
-  protocol: { version: string; sha256: string; minisign_pubkey: string | null; url: string };
+  /** minisign_signed: a signature over the current text verifies with minisign_pubkey. last_signed_version: the
+   *  highest released version whose signature verifies (absent in snapshots from older API releases). */
+  protocol: { version: string; sha256: string; minisign_pubkey: string | null; url: string; minisign_signed?: boolean; last_signed_version?: string | null };
   limits: Record<string, unknown>;
   budget: { github_api: Record<string, number>; llm_month_usd: number; llm_cap_usd: number; job_hours_today: number; job_hours_cap: number };
   repo: { size_mb: number | null; commits_per_day: number | null; open_prs: number | null };
@@ -108,6 +122,12 @@ export interface SnapshotOrchestratorRun {
   spend_usd: number;
 }
 
+/**
+ * A follow-up question from a merged deliverable, as a derived proposed lead (ADR 0016). `title`, `question` and `why`
+ * are untrusted envelopes; `points` is always 0 (credit is attribution only).
+ */
+export type SnapshotFollowUp = FollowUpView;
+
 export interface ApiSnapshot {
   schema: "shrincs-api-snapshot/1";
   generated_at: string;
@@ -119,6 +139,8 @@ export interface ApiSnapshot {
   people: SnapshotPerson[];
   intake: SnapshotIntake[];
   orchestrator_runs: SnapshotOrchestratorRun[];
+  /** Derived follow-up leads from the last imported main (ADR 0016). Additive; absent in older snapshots. */
+  follow_ups?: SnapshotFollowUp[];
 }
 
 export function emptySnapshot(now = new Date().toISOString()): ApiSnapshot {
@@ -143,5 +165,6 @@ export function emptySnapshot(now = new Date().toISOString()): ApiSnapshot {
     people: [],
     intake: [],
     orchestrator_runs: [],
+    follow_ups: [],
   };
 }

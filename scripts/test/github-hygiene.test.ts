@@ -9,7 +9,7 @@ const GH = join(ROOT, ".github");
 
 const REQ_701 = [
   "/*", "/.github/**", "/infra/**", "/api/**", "/site/**", "/orchestrator/**", "/checker/**", "/crosstest/harness/**",
-  "/proofs/**/lakefile*", "/proofs/**/lean-toolchain", "/proofs/**/flake.*", "/protocol/**", "/policy/**", "/governance/**", "/baseline/**",
+  "/proofs/**/lakefile*", "/proofs/**/lean-toolchain", "/proofs/**/flake.*", "/protocol/**", "/policy/**", "/governance/**", "/baseline/**", "/ops/**",
 ];
 
 function codeowners(): Map<string, string[]> {
@@ -44,15 +44,29 @@ describe("issue and discussion forms (REQ-721, §7.3)", () => {
   it("disables blank issues", () => {
     expect(parse(readFileSync(join(GH, "ISSUE_TEMPLATE", "config.yml"), "utf8")).blank_issues_enabled).toBe(false);
   });
-  it("has the appeal, conflict and platform-bug forms with their §7.3 fields, using only manifest labels", () => {
-    const want: Record<string, string[]> = { "appeal.yml": ["decision", "grounds", "evidence"], "conflict.yml": ["person", "relationship", "source"], "bug.yml": ["component", "steps", "expected", "actual"] };
+  it("has the appeal, conflict, exception and platform-bug forms with their §7.3 fields, using only manifest labels", () => {
+    const want: Record<string, string[]> = { "appeal.yml": ["decision", "grounds", "evidence"], "conflict.yml": ["person", "relationship", "source"], "bug.yml": ["component", "steps", "expected", "actual"], "eligibility-exception.yml": ["username", "what", "why"] };
     for (const [file, ids] of Object.entries(want)) {
       const form = parse(readFileSync(join(GH, "ISSUE_TEMPLATE", file), "utf8")) as { labels?: string[]; body: { id?: string }[] };
       const got = form.body.map((b) => b.id).filter(Boolean);
       for (const id of ids) expect(got, `${file}:${id}`).toContain(id);
       for (const l of form.labels ?? []) expect(known.has(l), `${file} label ${l}`).toBe(true);
     }
-    expect(readdirSync(join(GH, "ISSUE_TEMPLATE")).sort()).toEqual(["appeal.yml", "bug.yml", "config.yml", "conflict.yml"]);
+    expect(readdirSync(join(GH, "ISSUE_TEMPLATE")).sort()).toEqual(["appeal.yml", "bug.yml", "config.yml", "conflict.yml", "eligibility-exception.yml"]);
+  });
+  it("config names the sign-in App and the exception form that exist here (ADR 0019)", () => {
+    const project = JSON.parse(readFileSync(join(ROOT, "config", "project.json"), "utf8")) as { githubAppName: string; exceptionTemplate: string };
+    const manifest = JSON.parse(readFileSync(join(GH, "apps", "shrincs-review-login.json"), "utf8")) as { name: string };
+    expect(project.githubAppName).toBe(manifest.name);
+    expect(readdirSync(join(GH, "ISSUE_TEMPLATE"))).toContain(project.exceptionTemplate);
+    expect((parse(readFileSync(join(GH, "ISSUE_TEMPLATE", project.exceptionTemplate), "utf8")) as { name: string }).name).toBe("Eligibility exception request");
+  });
+  it("governance/exceptions.yaml is maintainer-owned and the PR template asks for no self-declarations (ADR 0019)", () => {
+    expect(codeowners().get("/governance/**")?.length).toBeGreaterThan(0);
+    const paths = readFileSync(join(ROOT, "policy", "paths.yaml"), "utf8");
+    expect(paths).toMatch(/governance\/\*\*/);
+    const tpl = readFileSync(join(GH, "pull_request_template.md"), "utf8");
+    expect(tpl).not.toMatch(/employer|funder|author.ties|^## Conflicts/im);
   });
   it("has the questions discussion form", () => {
     const form = parse(readFileSync(join(GH, "DISCUSSION_TEMPLATE", "questions.yml"), "utf8")) as { body: { id?: string }[] };
@@ -74,10 +88,18 @@ describe("Ruleset M and the merge queue agree with the checklist and the workflo
     return tf.slice(i, next === -1 ? undefined : next);
   };
 
-  it("M: default branch, no bypass, shrincs-gate from the bot only, squash merge queue", () => {
+  it("M: default branch, repo-admin bypass only, shrincs-gate from the bot only, squash merge queue", () => {
     const m = block("main");
     expect(m).toMatch(/include = \["~DEFAULT_BRANCH"\]/);
-    expect(m).not.toMatch(/bypass_actors/);
+    // Owner decision 2026-12-10 (ADR 0010, 5092): exactly one bypass, the repository Admin role, always.
+    const bypass = [...m.matchAll(/bypass_actors \{([^}]*)\}/g)].map((x) => x[1]!);
+    expect(bypass).toHaveLength(1);
+    expect(bypass[0]).toMatch(/actor_id\s+= 5\b/);
+    expect(bypass[0]).toMatch(/actor_type\s+= "RepositoryRole"/);
+    expect(bypass[0]).toMatch(/bypass_mode = "always"/);
+    expect(m).not.toMatch(/"Integration"|"Team"|OrganizationAdmin|DeployKey/);
+    expect(readme).toMatch(/\| `M-main` \| default branch \(`main`\) \| repository role \*\*Admin\*\* \(always\) \|/);
+    expect(readme).toMatch(/Bypass list: \*\*Repository admin\*\* role, mode \*\*Always allow\*\*/);
     expect(m).toMatch(/allowed_merge_methods\s+= \["squash"\]/);
     expect(m).toMatch(/require_code_owner_review\s+= true/);
     expect(m).toMatch(/merge_method\s+= "SQUASH"/);
@@ -138,5 +160,41 @@ describe("squash commit on main keeps the REQ-541 trailers (ADR 1005, 5092)", ()
     const { checkCommits } = await import("../../checker/src/pr.ts");
     const issues = checkCommits([{ message: `Title (#58)\n\n${prBody}` }]);
     expect(issues.map((i) => i.rule)).toContain("pr.trailers");
+  });
+
+  // The shape GitHub actually writes on `main` (PR #6, #14, #43-#45; ADR 5093): `Agent:`/`Task:`, a blank line, then
+  // GitHub's own `Signed-off-by:`/`Co-authored-by:` paragraph. Accepted on `main` only; PR commits stay strict.
+  const split = (title: string, body = "") => [
+    `${title} (#45)`, "", ...(body ? [body, "", ""] : []), "Agent: claude-code/claude-opus-5-5", "Task: TASK-000052", "",
+    "Signed-off-by: contributor <1001+contributor@users.noreply.github.com>", "Co-authored-by: contributor <1001+contributor@users.noreply.github.com>",
+  ].join("\n");
+
+  it("the observed split squash shape on main passes the post-main audit (ADR 5093)", async () => {
+    const { checkMainCommits, parseMainTrailers } = await import("../../checker/src/pr.ts");
+    const { audit, parseGitLog } = await import("../audit-main-trailers.ts");
+    // #45-style (title only) and #14-style (body, then two blank lines before the trailers).
+    for (const m of [split("TASK-000052 area-review: ctx binding second pass"), split("api: rate-limit OAuth routes", "api: rate-limit OAuth routes\n\n- one\n- two")]) {
+      expect(checkMainCommits([{ message: m }]), m).toEqual([]);
+      expect(parseMainTrailers(m)?.get("task")).toEqual(["TASK-000052"]);
+    }
+    // The one-paragraph shape is still fine on main.
+    expect(checkMainCommits([{ message: `Title (#58)\n\n${commit}\n` }])).toEqual([]);
+    // Through the script's parser, as `git log -z --format=%H%x1f%B` prints it.
+    const log = `${"a".repeat(40)}\x1f${split("T")}\n\0\n${"b".repeat(40)}\x1fsubject only (#1)\n\0`;
+    expect(audit(parseGitLog(log)).map((r) => [r.sha[0], r.ok])).toEqual([["a", true], ["b", false]]);
+  });
+
+  it("the post-main audit still rejects commits without the trailers, and PR commits stay strict", async () => {
+    const { checkCommits, checkMainCommits } = await import("../../checker/src/pr.ts");
+    const rules = (m: string) => checkMainCommits([{ message: m }]).map((i) => i.rule);
+    expect(rules("subject only (#1)")).toEqual(["main.trailers"]);
+    expect(rules("T (#1)\n\nSigned-off-by: a <1+a@users.noreply.github.com>")).toEqual(["main.trailers"]); // no Agent/Task anywhere
+    expect(rules("T (#1)\n\nAgent: x/y\nTask: none\n\nbody text\n\nSigned-off-by: a <a@b>")).toEqual(["main.trailers"]); // not the paragraph just before
+    expect(rules("T (#1)\n\nAgent: x/y\nTask: none\n\nReviewed-by: a <a@b>")).toEqual(["main.trailers"]); // last paragraph must be GitHub's sign-off block
+    expect(rules("Agent: x/y\nTask: none\n\nSigned-off-by: a <a@b>")).toEqual(["main.trailers"]); // no subject
+    expect(rules("T (#1)\n\nAgent: x/y\n\nSigned-off-by: a <a@b>")).toEqual(["main.trailer-task"]);
+    expect(rules("T (#1)\n\nAgent: x/y\nTask: none\n\nSigned-off-by: nobody")).toEqual(["main.trailer-dco"]);
+    // The PR rule is unchanged: a PR commit in the split shape fails shrincs-gate.
+    expect(checkCommits([{ message: split("T") }]).map((i) => i.rule)).toEqual(["pr.trailer-agent", "pr.trailer-task"]);
   });
 });

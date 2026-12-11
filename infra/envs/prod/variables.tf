@@ -21,18 +21,30 @@ variable "content_repo" {
   description = "CONTENT_REPO (03 §2.3 D). The only place the repository slug is written."
   type        = string
   default     = "shrincsnet/shrincs.review"
+  validation {
+    condition     = can(regex("^shrincsnet/[A-Za-z0-9._-]+$", var.content_repo))
+    error_message = "No writes outside the shrincsnet organisation (protocol F4, ADR 0018)."
+  }
 }
 
 variable "platform_repo" {
   description = "PLATFORM_REPO (03 §2.3 D)."
   type        = string
   default     = "shrincsnet/shrincs.review"
+  validation {
+    condition     = can(regex("^shrincsnet/[A-Za-z0-9._-]+$", var.platform_repo))
+    error_message = "No writes outside the shrincsnet organisation (protocol F4, ADR 0018)."
+  }
 }
 
 variable "github_owner" {
   description = "GitHub organization (owner decision: shrincsnet)."
   type        = string
   default     = "shrincsnet"
+  validation {
+    condition     = var.github_owner == "shrincsnet"
+    error_message = "No writes outside the shrincsnet organisation (protocol F4, ADR 0018)."
+  }
 }
 
 # ---------------------------------------------------------------- hostnames (owner decision; ADR 5003)
@@ -76,6 +88,26 @@ variable "enable_prelaunch_brokers" {
 variable "enable_runner_fleet" {
   type    = bool
   default = false
+}
+
+variable "runner_fleet_mode" {
+  description = "quarantine (default): phase 4 operator test jobs only, no PR events, no GitHub brokers for the fleet; live: PR events run. Only matters with enable_runner_fleet = true (CONTRACT §1, ADR 5094)."
+  type        = string
+  default     = "quarantine"
+  validation {
+    condition     = contains(["quarantine", "live"], var.runner_fleet_mode)
+    error_message = "runner_fleet_mode must be quarantine or live."
+  }
+}
+
+variable "runner_test_person_ids" {
+  description = "Quarantine only: person IDs a phase 4 eligibility test message may name (runner-fleet test_person_ids). Default []: the eligibility scenario is refused. Set to a test person that is not a real contributor (runbook runner-fleet §4)."
+  type        = list(number)
+  default     = []
+  validation {
+    condition     = alltrue([for i in var.runner_test_person_ids : i >= 1 && floor(i) == i])
+    error_message = "runner_test_person_ids must be positive integers."
+  }
 }
 
 variable "enable_orchestrator" {

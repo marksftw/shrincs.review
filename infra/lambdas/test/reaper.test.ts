@@ -105,6 +105,40 @@ describe("reaper", () => {
     expect(await r.handle({ "detail-type": "EC2 Spot Instance Interruption Warning", detail: { "instance-id": iid(5) } })).toEqual(["unknown-instance"]);
   });
 
+  // Phase 4 test rows (ADR 5094): the reaper is unchanged and treats them exactly like real jobs.
+  const T = { pr: 0, head_sha: "0".repeat(40), author_id: 0, check_run_id: undefined } as const;
+  it("test rows: a hung VM past its (overridden) deadline is terminated and closed timed_out", async () => {
+    const { r, calls } = await setup([{ ...T, job_id: "test-p4-hang-1", test: { scenario: "hang", selftest: ["hang-host"], hold_seconds: 0, deadline_minutes: 5 }, started_at: "2026-12-10T11:50:00Z", deadline_at: "2026-12-10T11:55:00Z" }], [inst(1)]);
+    expect(await r.handle(sched)).toEqual(["timed-out:test-p4-hang-1"]);
+    expect(calls.terminated).toEqual([iid(1)]);
+    expect(calls.collector).toEqual([{ instance_id: iid(1), outcome: "timed_out", reason: "timeout" }]);
+  });
+
+  it("test rows: a Spot interruption re-queues once as on-demand", async () => {
+    const { r, calls, jobs, clock, deps } = await setup([{ ...T, test: { scenario: "spot-requeue", selftest: [], hold_seconds: 0 } }], [inst(1)]);
+    await r.handle({ "detail-type": "EC2 Spot Instance Interruption Warning", detail: { "instance-id": iid(1) } });
+    deps.ec2.describeJobInstances = async () => [inst(1, "terminated")];
+    await r.handle(sched);
+    clock.advance(301_000);
+    expect(await r.handle(sched)).toEqual(["requeued:job-0"]);
+    expect(calls.sent).toEqual([{ type: "requeue", job_id: "job-0", market: "on-demand" }]);
+    expect(jobs.job("job-0")).toMatchObject({ state: "FAILED", requeued: true, reason: "spot-interrupted", test: { scenario: "spot-requeue" } });
+    expect(await r.handle(sched)).toEqual([]);
+    expect(calls.sent).toHaveLength(1);
+  });
+
+  it("test rows: no job-started re-send (they never get a check run)", async () => {
+    const { r, calls } = await setup([{ check_run_id: undefined, started_at: "2026-12-10T11:55:00Z", test: { scenario: "ok", selftest: [], hold_seconds: 0 } }], [inst(1)]);
+    expect(await r.handle(sched)).toEqual([]);
+    expect(calls.collector).toEqual([]);
+  });
+
+  it("test rows: a tracked test VM is no orphan and counts toward the cap", async () => {
+    const { r, calls } = await setup([{ ...T, check_run_id: 1, test: { scenario: "ok", selftest: [], hold_seconds: 0 } }, {}], [inst(1, "running", "2026-12-10T11:00:00Z"), inst(2, "running", "2026-12-10T11:30:00Z")], 1);
+    expect(await r.handle(sched)).toEqual(["over-cap:job-1"]);
+    expect(calls.terminated).toEqual([iid(2)]);
+  });
+
   it("handler and main", async () => {
     const { deps } = await setup([], []);
     expect(await makeHandler(deps)(sched)).toEqual({ out: [] });

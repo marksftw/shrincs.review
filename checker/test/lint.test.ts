@@ -27,6 +27,14 @@ describe("content lint (REQ-576) returns flags only", () => {
     expect(content("see https://evil.example.com/x and https://eprint.iacr.org/2024/1")).toEqual(["content.host"]);
     expect(lintContent("<!-- x -->", "x.md", policy.contentLint).every((i) => i.level === "flag")).toBe(true);
   });
+  it("flags mainnet addresses and committed wallet secrets (AGENTS.md testing rules)", () => {
+    expect(content("sent to bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")).toEqual(["content.mainnet-address"]);
+    expect(content("paid bc1p5d7rjq7g6rdk2yhzks9smlaqtedr4dekq08ge8ztwac72sfr9rusxg3297")).toEqual(["content.mainnet-address"]);
+    expect(content("signet tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx, regtest bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080, mainnet prefix `bc1z...`")).toEqual([]);
+    expect(content('{"secrets": {"shrincs": "..."}}')).toEqual(["content.wallet-secrets"]);
+    expect(content("secrets: { seed: x }")).toEqual(["content.wallet-secrets"]);
+    expect(content("The wallet never logs its secrets: it is stateless.")).toEqual([]);
+  });
 });
 
 describe("notification lint (REQ-1218)", () => {

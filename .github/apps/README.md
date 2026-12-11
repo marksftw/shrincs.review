@@ -93,6 +93,21 @@ hand; a manifest is only read at creation:
 5. Check: `gh api /orgs/shrincsnet/installations --jq '.installations[] | select(.app_slug=="shrincs-review-bot") | {permissions, events}'`
    shows `"merge_queues": "read"` and `"merge_group"` in `events`.
 
+## Pull request review events reach hygiene (OPERATOR check)
+
+`hygiene` re-runs `shrincs-gate` on `pull_request_review.submitted` and `.dismissed` (a maintainer approval clears
+`platform-approval-required` without a manual re-sync). `shrincs-review-bot.json` already lists
+`pull_request_review` in `default_events`, but a manifest is only read at creation, so check the live App:
+
+1. `gh api /orgs/shrincsnet/installations --jq '.installations[] | select(.app_slug=="shrincs-review-bot") | .events'`
+   must include `"pull_request_review"`.
+2. If it doesn't: App settings → **Permissions & events** → **Subscribe to events** → tick **Pull request review**
+   (needs Pull requests: Read or more, which the bot has) → **Save changes**. No new permission, so no installation
+   re-approval is needed.
+3. After the next approval on a PR: the bot's recent deliveries show a `pull_request_review` delivery with 202, and
+   `aws logs filter-log-events --log-group-name /aws/lambda/shrincs-review-hygiene --filter-pattern '"pull_request_review.submitted"'`
+   shows `hygiene.done` with `evaluated: [<n>]`.
+
 ## Artifact Attestations need GitHub Enterprise Cloud while the repo is private
 
 `site.yml`'s `site-publish` job creates a GitHub Artifact Attestation. On a **private** repository that only works

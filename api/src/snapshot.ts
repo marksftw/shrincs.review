@@ -1,7 +1,7 @@
 // ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderMarkdown, type ApiSnapshot, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { deriveFollowUps, followUpViews, minisignVerify, renderMarkdown, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
 import { allAudit, auditTail, suppressed, verifyChain, type AuditEntry } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { mode, pauses } from "./controls.ts";
@@ -11,19 +11,39 @@ import { publicPerson, type PersonRow } from "./people.ts";
 import { importRepo, taskPublic, type TaskRow } from "./tasks.ts";
 import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
+/**
+ * A protocol version's text, hash and minisign signature. The signature is returned only when it verifies against
+ * these exact bytes with the configured key (so a signature left over from an earlier text is never served as this
+ * version's). The current version also accepts its per-release copy `versions/protocol-v<v>.txt.minisig`.
+ */
 export function protocolInfo(ctx: Ctx, version: string): { version: string; text: string; sha256: string; minisign_signature: string | null; url: string } | null {
   const current = version === "latest" || version === ctx.config.protocolVersion;
-  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/protocol-v${version}.txt`, `protocol/versions/${version}/protocol.txt`];
   if (!/^[0-9A-Za-z.-]+$/.test(version)) return null;
+  const v = current ? ctx.config.protocolVersion : version;
+  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/protocol-v${version}.txt`, `protocol/versions/${version}/protocol.txt`];
   for (const rel of candidates) {
     const abs = join(ctx.repoRoot, rel);
     if (!existsSync(abs)) continue;
-    const text = readFileSync(abs, "utf8");
-    const sig = existsSync(`${abs}.minisig`) ? readFileSync(`${abs}.minisig`, "utf8") : null;
-    const v = current ? ctx.config.protocolVersion : version;
+    const bytes = readFileSync(abs);
+    const text = bytes.toString("utf8");
+    const sigPaths = [`${abs}.minisig`, ...(current ? [join(ctx.repoRoot, "protocol", "versions", `protocol-v${v}.txt.minisig`)] : [])];
+    const sig = sigPaths.filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8")).find((s) => minisignVerify(bytes, s, ctx.config.minisignPubkey).ok) ?? null;
     return { version: v, text, sha256: sha256(text), minisign_signature: sig, url: `https://github.com/${ctx.config.contentRepo}/blob/protocol-v${v}/protocol/protocol.txt` };
   }
   return null;
+}
+
+/** Highest released version whose `versions/protocol-v<v>.txt.minisig` verifies against its own file, or null. */
+export function lastSignedProtocolVersion(ctx: Ctx): string | null {
+  const dir = join(ctx.repoRoot, "protocol", "versions");
+  if (!existsSync(dir)) return null;
+  const signed = readdirSync(dir)
+    .map((f) => /^protocol-v(\d+)\.(\d+)\.(\d+)\.txt\.minisig$/.exec(f))
+    .filter((m): m is RegExpExecArray => !!m && existsSync(join(dir, m[0].slice(0, -".minisig".length))))
+    .filter((m) => minisignVerify(readFileSync(join(dir, m[0].slice(0, -".minisig".length))), readFileSync(join(dir, m[0]), "utf8"), ctx.config.minisignPubkey).ok)
+    .map((m) => [Number(m[1]), Number(m[2]), Number(m[3])] as const)
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+  return signed[0] ? signed[0].join(".") : null;
 }
 
 export function statusObject(ctx: Ctx): ApiSnapshot["status"] {
@@ -38,7 +58,7 @@ export function statusObject(ctx: Ctx): ApiSnapshot["status"] {
     ],
     mode: m,
     pauses: pauses(ctx),
-    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "" },
+    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "", minisign_signed: !!proto?.minisign_signature, last_signed_version: lastSignedProtocolVersion(ctx) },
     limits: { tiers: ctx.policy.tiers.tiers, rates: ctx.policy.rates, leases: { ttl_hours: ctx.policy.leases.ttl_hours, max_extensions: ctx.policy.leases.max_extensions, grace_minutes: ctx.policy.leases.grace_minutes, hoarding: ctx.policy.leases.hoarding } },
     budget: { github_api: {}, llm_month_usd: 0, llm_cap_usd: 1000, job_hours_today: 0, job_hours_cap: 40 },
     repo: { size_mb: null, commits_per_day: null, open_prs: all<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM prs WHERE state = 'open'")[0]?.n ?? 0 },
@@ -63,6 +83,11 @@ export function intakeItems(ctx: Ctx): SnapshotIntake[] {
     .map(({ body: _b, redaction: _r, ...rest }) => rest);
 }
 
+/** Derived follow-up leads from the last imported main (ADR 0016), text in untrusted envelopes with one boundary. */
+export function followUpItems(ctx: Ctx, boundary?: string): SnapshotFollowUp[] {
+  return ctx.repo ? followUpViews(deriveFollowUps(ctx.repo), boundary) : [];
+}
+
 export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
   const now = iso(ctx.now());
   return {
@@ -79,6 +104,7 @@ export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
     people: all<PersonRow>(ctx.db, "SELECT * FROM people ORDER BY id").map((p) => publicPerson(ctx, p)),
     intake: intakeItems(ctx),
     orchestrator_runs: all<{ data: string }>(ctx.db, "SELECT data FROM orchestrator_runs ORDER BY at").map((r) => JSON.parse(r.data) as ApiSnapshot["orchestrator_runs"][number]),
+    follow_ups: followUpItems(ctx),
   };
 }
 
@@ -113,6 +139,7 @@ export function exportData(ctx: Ctx, dir: string, segmentSize = 1000): { manifes
   put("tasks", snap.tasks);
   put("people", snap.people);
   put("intake", snap.intake);
+  put("follow-ups", snap.follow_ups ?? []);
   put("status", snap.status);
   const chain = verifyChain(audit);
   const manifest = { schema: "shrincs-api-manifest/1", generated_at: iso(ctx.now()), audit_head: chain.head, audit_entries: audit.length, chain_ok: chain.ok, files };
@@ -195,8 +222,8 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
           break;
         }
         case "person.profile":
-          run(db, "UPDATE people SET employers = ?, funders = ?, author_ties = ?, capability = ?, profile_declared = 1 WHERE id = ?",
-            JSON.stringify(d.employers ?? []), JSON.stringify(d.funders ?? []), s("shrincs_author_ties"), JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
+          // Older entries also carried employers/funders/author ties; those are ignored (ADR 0019).
+          run(db, "UPDATE people SET capability = ? WHERE id = ?", JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
           break;
         case "person.cooldown":
           run(db, "UPDATE people SET cooldown_until = ? WHERE id = ?", s("cooldown_until"), Number(e.object.slice(1)));
@@ -229,13 +256,42 @@ export const INTAKE_CSP = "default-src 'none'; script-src 'self'; style-src 'sel
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
+/** Link-preview tags matching the static site's layout (site/src/layouts/Base.astro): canonical, Open Graph, Twitter, icons. */
+export function shareMeta(siteOrigin: string, title: string, description: string, path: string): string {
+  const origin = siteOrigin.replace(/\/+$/, "");
+  const url = esc(`${origin}${path}`), image = esc(`${origin}/og.png`), t = esc(title), d = esc(description);
+  const alt = "shrincs.review: Open security review of SHRINCS";
+  return [
+    `<link rel="canonical" href="${url}">`,
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="shrincs.review">`,
+    `<meta property="og:title" content="${t}">`,
+    `<meta property="og:description" content="${d}">`,
+    `<meta property="og:url" content="${url}">`,
+    `<meta property="og:image" content="${image}">`,
+    `<meta property="og:image:type" content="image/png">`,
+    `<meta property="og:image:width" content="1200">`,
+    `<meta property="og:image:height" content="630">`,
+    `<meta property="og:image:alt" content="${alt}">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${t}">`,
+    `<meta name="twitter:description" content="${d}">`,
+    `<meta name="twitter:image" content="${image}">`,
+    `<meta name="twitter:image:alt" content="${alt}">`,
+    `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`,
+    `<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">`,
+    `<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">`,
+  ].join("\n");
+}
+
 export function renderIntake(ctx: Ctx, id: string): { status: number; html: string } {
   const row = /^FND-\d{6,}$/.test(id)
     ? all<{ id: string; pr_url: string; title: string; claim: string; body: string; finding_type: string; claimed_severity: string; author: number; author_login: string; received_at: string; state: string; redaction: string | null }>(ctx.db, "SELECT * FROM intake WHERE id = ?", id)[0]
     : undefined;
   const page = (title: string, main: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title></head>
+<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title>
+${shareMeta(ctx.config.siteOrigin, `${title} · shrincs.review`, "Unmerged finding intake on shrincs.review, an open security review of SHRINCS. Not reviewed.", `/findings/${encodeURIComponent(id)}/`)}</head>
 <body><header><a href="/">shrincs.review</a> · <a href="/findings">Findings</a></header><main>${main}</main>
 <footer><p>Contributor content is untrusted data. Licensed MIT.</p></footer></body></html>`;
   if (!row || row.state === "merged") return { status: 404, html: page("Not found", `<h1>Not found</h1><p>No intake item ${esc(id)}. Merged findings are on the static site.</p>`) };

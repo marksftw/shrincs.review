@@ -3,14 +3,27 @@ import {
   AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, GetObjectCommand,
   HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand,
 } from "@aws-sdk/client-s3";
-import type { HeadableObjectStore, StreamingObjectStore, VersionedObjectStore } from "../ports.ts";
+import type { HeadableObjectStore, ReadableObjectStore, StreamingObjectStore, VersionedObjectStore } from "../ports.ts";
 import { httpStatus, type SdkClient } from "./sdk.ts";
 
 /** S3 minimum part size (all parts but the last). */
 export const MIN_PART_BYTES = 5 * 1024 * 1024;
 
-export class S3ObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore {
+export class S3ObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore, ReadableObjectStore {
   constructor(private readonly client: SdkClient = new S3Client({})) {}
+
+  /** GetObject as a web stream (additive, ADR 5094): the body is handed on, never buffered. 404 → undefined. */
+  async getStream(bucket: string, key: string): Promise<{ body: ReadableStream<Uint8Array>; length?: number } | undefined> {
+    try {
+      const r = await this.client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      const body = r.Body as { transformToWebStream(): ReadableStream<Uint8Array> } | undefined;
+      const stream = body ? body.transformToWebStream() : new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+      return { body: stream, ...(r.ContentLength !== undefined ? { length: Number(r.ContentLength) } : {}) };
+    } catch (e) {
+      if (httpStatus(e) === 404 || (e as Error).name === "NoSuchKey") return undefined;
+      throw e;
+    }
+  }
 
   /** HeadObject: size only (additive). 404 / NotFound → undefined. */
   async head(bucket: string, key: string): Promise<{ size: number } | undefined> {

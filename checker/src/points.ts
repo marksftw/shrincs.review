@@ -113,12 +113,7 @@ export function findingPoints(bundle: FindingBundle, outcome: FindingOutcome, pp
   };
   const h = opts.history ?? {};
   const isLinked = (reviewer: number) => {
-    const ri = opts.ctx.people(reviewer);
-    return authors.some((a) => {
-      const ai = opts.ctx.people(a);
-      const share = (x?: string[], y?: string[]) => !!x?.length && !!y?.length && x.some((e) => y.includes(e));
-      return h.linked?.(reviewer, a) || share(ri.employers, ai.employers) || share(ri.funders, ai.funders);
-    });
+    return authors.some((a) => h.linked?.(reviewer, a) === true);
   };
   /** Whether a payout to `reviewer` is allowed; records it against the pair when it is. */
   const mayPay = (reviewer: number): string | undefined => {

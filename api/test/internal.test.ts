@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { allAudit } from "../src/audit.ts";
 import { AGENT, makeEnv, type TestEnv } from "./helpers.ts";
 
-async function contributor(env: TestEnv, id: number, login: string, employers: string[] = []): Promise<string> {
+async function contributor(env: TestEnv, id: number, login: string): Promise<string> {
   const t = await env.signIn(id, login);
-  await env.req("PUT", "/api/v1/me/profile", { token: t, body: { employers, funders: [], capability: { tracks: ["cryptography"], tools: [] } } });
+  await env.req("PUT", "/api/v1/me/profile", { token: t, body: { capability: { tracks: ["cryptography"], tools: [] } } });
   return t;
 }
 
@@ -43,11 +43,11 @@ describe("POST /internal/approvals/involvement", () => {
     expect((await env.internal("/internal/approvals/involvement", { pr: 1, author: 2, approvers: Array.from({ length: 51 }, (_, i) => i + 1) })).status).toBe(400);
   });
 
-  it("reports tier and involvement (author, co-author, lease holder, shared employer, review ring, cluster)", async () => {
+  it("reports tier and involvement (author, co-author, lease holder, review ring, cluster; no employer rule, ADR 0019)", async () => {
     const env = makeEnv();
-    const author = await contributor(env, 601, "author", ["acme"]);
-    await contributor(env, 602, "colleague", ["acme"]);
-    await contributor(env, 603, "independent", ["other"]);
+    const author = await contributor(env, 601, "author");
+    await contributor(env, 602, "colleague");
+    await contributor(env, 603, "independent");
     await contributor(env, 604, "coauthor");
     await contributor(env, 605, "ringer");
     await contributor(env, 606, "clustered");
@@ -64,7 +64,7 @@ describe("POST /internal/approvals/involvement", () => {
     expect(body.authors).toEqual([601, 604]);
     const by = new Map(body.approvers.map((a) => [a.user_id, a]));
     expect(by.get(601)?.reasons).toEqual(expect.arrayContaining(["author", "lease-holder"]));
-    expect(by.get(602)).toMatchObject({ tier: "T3", involved: true, reasons: ["shared-employer-or-funder"] });
+    expect(by.get(602)).toMatchObject({ tier: "T3", involved: false, reasons: [] });
     expect(by.get(603)).toMatchObject({ tier: "T3", involved: false, reasons: [] });
     expect(by.get(604)).toMatchObject({ involved: true, reasons: ["author"] });
     expect(by.get(605)).toMatchObject({ tier: "T3", involved: true, reasons: ["reviewed-author-twice-in-30d"] });

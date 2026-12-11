@@ -10,7 +10,7 @@ import { SqsQueue } from "../lib/aws/sqs.ts";
 import { BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient } from "../lib/github.ts";
-import type { Compute, FetchLike, FunctionInvoker, Queue, ScannableTable, SecretStore, StreamingObjectStore, TokenSource } from "../lib/ports.ts";
+import type { Compute, FetchLike, FunctionInvoker, Queue, ReadableObjectStore, ScannableTable, SecretStore, StreamingObjectStore, TokenSource } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
 import { makeHandler, type SqsEvent } from "./handler.ts";
 import { DynamoJobsTable } from "./jobs-table.ts";
@@ -33,7 +33,11 @@ export const REQUIRED_ENV = [
   "MAX_JOB_HOURS_PER_DAY",
   "PUSH_DEBOUNCE_SECONDS",
   "TARBALL_MAX_MIB",
+  "DISPATCH_MODE", // quarantine | live (CONTRACT §1, ADR 5094)
+  "RUNNER_ROLE_ID", // unique ID of shrincs-runner-io: per-VM keys are jobs/<id>:<instance-id>/ (CONTRACT §0)
 ] as const;
+
+export const RUNNER_ROLE_ID_RE = /^AROA[A-Z0-9]{12,}$/;
 
 export function configFromEnv(env: Record<string, string | undefined>): DispatcherConfig {
   const missing = REQUIRED_ENV.filter((k) => !env[k]);
@@ -44,8 +48,13 @@ export function configFromEnv(env: Record<string, string | undefined>): Dispatch
     return n;
   };
   const templates = JSON.parse(env.LAUNCH_TEMPLATES!) as Record<string, string>;
+  const mode = env.DISPATCH_MODE;
+  if (mode !== "quarantine" && mode !== "live") throw new Error("dispatcher: DISPATCH_MODE must be quarantine or live");
+  if (!RUNNER_ROLE_ID_RE.test(env.RUNNER_ROLE_ID!)) throw new Error("dispatcher: RUNNER_ROLE_ID must be an IAM role unique ID (AROA...)");
   return {
+    mode,
     stagingBucket: env.STAGING_BUCKET!,
+    runnerRoleId: env.RUNNER_ROLE_ID!,
     launchTemplates: templates,
     subnets: env.RUNNER_SUBNETS!.split(",").map((s) => s.trim()).filter(Boolean),
     securityGroupIds: env.RUNNER_SECURITY_GROUP_IDS!.split(",").map((s) => s.trim()).filter(Boolean),
@@ -57,7 +66,17 @@ export function configFromEnv(env: Record<string, string | undefined>): Dispatch
     baseRef: env.BASE_REF ?? "main",
     capRetrySeconds: env.CAP_RETRY_SECONDS ? int("CAP_RETRY_SECONDS", 1) : 300,
     maxDeferrals: env.MAX_DEFERRALS ? int("MAX_DEFERRALS", 0) : 24,
+    testPersonIds: personIds(env.TEST_PERSON_IDS),
   };
+}
+
+/** TEST_PERSON_IDS: comma-separated positive integers; anything else is a configuration error. */
+function personIds(v: string | undefined): number[] {
+  const parts = (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return parts.map((p) => {
+    if (!/^[1-9][0-9]{0,15}$/.test(p) || !Number.isSafeInteger(Number(p))) throw new Error("dispatcher: TEST_PERSON_IDS must be comma-separated positive integers");
+    return Number(p);
+  });
 }
 
 export interface DispatcherPorts {
@@ -65,7 +84,7 @@ export interface DispatcherPorts {
   invoker: FunctionInvoker;
   table: ScannableTable;
   compute: Compute;
-  store: StreamingObjectStore;
+  store: StreamingObjectStore & ReadableObjectStore;
   queue: Queue;
   tokens?: TokenSource;
   fetch?: FetchLike;
@@ -111,7 +130,14 @@ export function makeDispatcherHandler(env: Record<string, string | undefined>, p
         },
         terminateInstances: (ids) => ports.compute.terminate(ids),
       },
-      s3: { putObject: async (r) => void (await ports.store.putStream(r.Bucket, r.Key, r.Body as unknown as ReadableStream<Uint8Array>, { contentType: r.ContentType })) },
+      s3: {
+        putObject: async (r) => void (await ports.store.putStream(r.Bucket, r.Key, r.Body as unknown as ReadableStream<Uint8Array>, { contentType: r.ContentType })),
+        putObjectText: (r) => ports.store.put(r.Bucket, r.Key, r.Body, { contentType: r.ContentType }),
+        getObjectStream: async (r) => {
+          const o = await ports.store.getStream(r.Bucket, r.Key);
+          return o ? { Body: o.body as unknown as WebReadableStream<Uint8Array>, ...(o.length !== undefined ? { ContentLength: o.length } : {}) } : undefined;
+        },
+      },
       sqs: { sendMessage: async (m) => void (await ports.queue.send(e.JOB_QUEUE_URL, m.MessageBody, { delaySeconds: m.DelaySeconds })) },
       lambda: { invokeCollector: (p) => ports.invoker.invokeAsync(e.COLLECTOR_FUNCTION_NAME, p) },
       now,

@@ -3,10 +3,10 @@
 import { createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   FunctionError, type Cdn, type Compute, type Condition, type FetchLike, type FunctionInvoker, type InstanceInfo, type Item,
-  type MailSender, type Queue, type QueueMessage, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type HeadableObjectStore, type VersionedObjectStore,
+  type MailSender, type Queue, type QueueMessage, type ReadableObjectStore, type RunInstancesInput, type ScannableTable, type SecretStore, type Signer, type StreamingObjectStore, type HeadableObjectStore, type VersionedObjectStore,
 } from "./ports.ts";
 
-export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore {
+export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectStore, HeadableObjectStore, ReadableObjectStore {
   readonly objects = new Map<string, { body: Buffer; contentType?: string; cacheControl?: string; etag?: string }>();
   private n = 0;
   private k = (b: string, k: string) => `${b}/${k}`;
@@ -15,6 +15,12 @@ export class MemoryObjectStore implements VersionedObjectStore, StreamingObjectS
   async head(bucket: string, key: string) {
     const o = this.objects.get(this.k(bucket, key));
     return o ? { size: o.body.length } : undefined;
+  }
+  async getStream(bucket: string, key: string) {
+    const o = this.objects.get(this.k(bucket, key));
+    if (!o) return undefined;
+    const body = o.body;
+    return { body: new ReadableStream<Uint8Array>({ start: (c) => (c.enqueue(new Uint8Array(body)), c.close()) }), length: body.length };
   }
   async putStream(bucket: string, key: string, body: ReadableStream<Uint8Array>, opts: { contentType?: string } = {}) {
     const chunks: Uint8Array[] = [];

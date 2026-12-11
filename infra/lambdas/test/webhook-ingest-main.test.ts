@@ -5,7 +5,8 @@ import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
 import { FakeInvoker, MemoryObjectStore, MemoryQueue, StaticSecrets, fakeFetch, jsonResponse } from "../lib/fakes.ts";
 import { SITE_TRIGGERS, bodyHash, signGithub, sideRoutesFor, toApiEvent } from "../webhook-ingest/core.ts";
 import { ALLOWED_TRIGGERS } from "../site-deployer/attestation.ts";
-import { configFromEnv, makeWebhookHandler, parseBotSenderIds, REQUIRED_ENV } from "../webhook-ingest/main.ts";
+import { configFromEnv, isDisabledQueue, makeWebhookHandler, parseBotSenderIds, REQUIRED_ENV } from "../webhook-ingest/main.ts";
+import type { Logger } from "../lib/env.ts";
 
 const WEBHOOK = "whsec-test";
 const HMAC = "internal-hmac-test";
@@ -18,7 +19,7 @@ const env = {
   TASK_API_BASE: "https://staging.shrincs.test", INTERNAL_HMAC_SECRET_ARN: "arn:hmac", CONTENT_REPO: REPO, PLATFORM_REPO: REPO, AWS_REGION: "us-east-1",
 };
 
-function world(apiStatus = 200) {
+function world(apiStatus = 200, over: Partial<typeof env> = {}) {
   const received: { delivery: string; body: Record<string, unknown> }[] = [];
   const f = fakeFetch((r) => {
     if (r.url.origin !== env.TASK_API_BASE || r.url.pathname !== "/internal/events") return undefined;
@@ -29,11 +30,25 @@ function world(apiStatus = 200) {
     return jsonResponse({ delivery: v.delivery, result: {} });
   });
   const store = new MemoryObjectStore();
-  const queue = new MemoryQueue();
+  const queue = new StrictQueue();
   const invoker = new FakeInvoker();
   const secrets = new StaticSecrets({ "arn:webhook": WEBHOOK, "arn:hmac": HMAC });
-  const h = makeWebhookHandler(configFromEnv(env), { secrets, store, queue, invoker, fetch: f, sleep: async () => {}, now: () => NOW, logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
-  return { h, received, store, queue, invoker, secrets, f };
+  const logs: { level: string; msg: string; fields?: Record<string, unknown> }[] = [];
+  const logger: Logger = {
+    debug: (msg, fields) => void logs.push({ level: "debug", msg, fields }), info: (msg, fields) => void logs.push({ level: "info", msg, fields }),
+    warn: (msg, fields) => void logs.push({ level: "warn", msg, fields }), error: (msg, fields) => void logs.push({ level: "error", msg, fields }),
+    child() { return this; },
+  };
+  const h = makeWebhookHandler(configFromEnv({ ...env, ...over }), { secrets, store, queue, invoker, fetch: f, sleep: async () => {}, now: () => NOW, logger });
+  return { h, received, store, queue, invoker, secrets, f, logs };
+}
+
+/** Like SQS: a queue URL that is not a URL fails (the production `Invalid URL` / `QueueDoesNotExist`). */
+class StrictQueue extends MemoryQueue {
+  override async send(url: string, body: string) {
+    if (!/^https:\/\//.test(url)) throw new Error(`Invalid URL: ${url}`);
+    return super.send(url, body);
+  }
 }
 
 function event(name: string, payload: unknown, delivery: string, secret = WEBHOOK) {
@@ -72,6 +87,7 @@ describe("webhook-ingest main", () => {
     expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(1);
     expect(w.received).toEqual([]);
   });
+
 
   it("merged PR reaches the API as pr.merged", async () => {
     const w = world();
@@ -269,5 +285,78 @@ describe("webhook-ingest dedup and replay protection", () => {
     expect(JSON.parse((await noIds.h(event("pull_request", labeled({ id: 999, login: "shrincs-review-bot[bot]" }), "c-3"))).body).outcome).toBe("ignored-bot-label");
     expect(parseBotSenderIds(undefined)).toBeUndefined();
     expect(() => parseBotSenderIds("12,abc")).toThrow(/numeric/);
+  });
+});
+
+// Runner fleet and orchestrator off: JOB_QUEUE_URL / ORCHESTRATOR_QUEUE_URL = "disabled" (modules/github-app-broker).
+describe("webhook-ingest with disabled queues (no 502, every route still runs; ADR 5094)", () => {
+  const push = { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40), repository, sender: { id: 1, login: "maint" } };
+  const mergeGroup = { action: "checks_requested", repository, sender: { id: 1, login: "maint" }, merge_group: { head_sha: "c".repeat(40), head_ref: "refs/heads/gh-readonly-queue/main/pr-12-" + "a".repeat(40), base_sha: "d".repeat(40), base_ref: "refs/heads/main" } };
+  // Each event that routes to `jobs`, and the non-queue routes that must still run around it.
+  const cases: { name: string; ev: string; payload: unknown; invoked: string[]; api: number; orchestrator: boolean }[] = [
+    { name: "pull_request.opened", ev: "pull_request", payload: pr("opened"), invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: true },
+    { name: "pull_request.synchronize", ev: "pull_request", payload: pr("synchronize"), invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: false },
+    { name: "pull_request.reopened", ev: "pull_request", payload: pr("reopened"), invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: true },
+    { name: "merge_group.checks_requested", ev: "merge_group", payload: mergeGroup, invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: false },
+    { name: "push to main", ev: "push", payload: push, invoked: [], api: 1, orchestrator: false },
+  ];
+  const settings = [
+    { name: "both disabled", over: { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" } },
+    { name: "jobs disabled", over: { JOB_QUEUE_URL: "disabled" } },
+    { name: "orchestrator disabled", over: { ORCHESTRATOR_QUEUE_URL: "disabled" } },
+  ];
+
+  for (const st of settings) {
+    for (const c of cases) {
+      it(`${st.name}: ${c.name} is 202, logs route-disabled at info, runs the other routes`, async () => {
+        const w = world(200, st.over);
+        const r = await w.h(event(c.ev, c.payload, `d-case-${cases.indexOf(c)}-${settings.indexOf(st)}`));
+        expect(r.statusCode, r.body).toBe(202);
+        expect(JSON.parse(r.body).outcome).toBe("accepted");
+        expect(w.logs.filter((l) => l.level === "error")).toEqual([]);
+        expect(w.invoker.calls.map((x) => x.name)).toEqual(c.invoked);
+        expect(w.received).toHaveLength(c.api);
+        const jobsOn = !("JOB_QUEUE_URL" in st.over);
+        const orchOn = !("ORCHESTRATOR_QUEUE_URL" in st.over);
+        expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(jobsOn ? 1 : 0);
+        expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(c.orchestrator && orchOn ? 1 : 0);
+        const disabled = w.logs.filter((l) => l.msg === "webhook.route-disabled");
+        const want = [...(jobsOn ? [] : ["jobs"]), ...(c.orchestrator && !orchOn ? ["orchestrator"] : [])];
+        expect(disabled.map((l) => [l.level, l.fields?.route])).toEqual(want.map((x) => ["info", x]));
+        if (want.length) expect(disabled[0]!.fields).toMatchObject({ kind: expect.any(String), delivery: expect.any(String) });
+      });
+    }
+  }
+
+  it("routes after jobs still run: PR labeled/opened side routes (merge-queue, orchestrator) after a disabled jobs queue", async () => {
+    // pull_request.opened routes: hygiene, api, jobs, then orchestrator; a jobs failure used to skip orchestrator.
+    const w = world(200, { JOB_QUEUE_URL: "disabled" });
+    await w.h(event("pull_request", pr("opened"), "d-after-jobs"));
+    expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(1);
+    // merge_group.destroyed has no jobs route; checks_requested has hygiene then jobs. Both 202.
+    const g = world(200, { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" });
+    expect((await g.h(event("merge_group", { ...mergeGroup, action: "destroyed" }, "d-mg-destroyed"))).statusCode).toBe(202);
+    expect(g.invoker.calls.map((x) => x.name)).toEqual([env.HYGIENE_FUNCTION_NAME, env.MERGE_QUEUE_FUNCTION_NAME]);
+  });
+
+  it("a disabled route counts as completed, so a redelivery is a duplicate, not a re-run", async () => {
+    const w = world(200, { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" });
+    const e = event("pull_request", pr("opened"), "d-redeliver");
+    expect((await w.h(e)).statusCode).toBe(202);
+    expect(JSON.parse((await w.h(e)).body).outcome).toBe("duplicate");
+    expect(w.invoker.calls).toHaveLength(1);
+  });
+
+  it("only the literal `disabled` (any case) is a no-op; empty or unset stays a config error; a real URL still fails loudly", async () => {
+    expect(isDisabledQueue("disabled")).toBe(true);
+    expect(isDisabledQueue("DISABLED")).toBe(true);
+    expect(isDisabledQueue("https://sqs.us-east-1.amazonaws.com/1/q")).toBe(false);
+    expect(() => configFromEnv({ ...env, JOB_QUEUE_URL: "" })).toThrow(/JOB_QUEUE_URL/);
+    expect(() => configFromEnv({ ...env, ORCHESTRATOR_QUEUE_URL: undefined })).toThrow(/ORCHESTRATOR_QUEUE_URL/);
+    // A misconfigured (non-disabled) value is still a failure: 502 and webhook.fanout-failed, so it gets noticed.
+    const w = world(200, { JOB_QUEUE_URL: "not-a-url" });
+    const r = await w.h(event("pull_request", pr("synchronize"), "d-bad-url"));
+    expect(r.statusCode).toBe(502);
+    expect(w.logs.some((l) => l.level === "error" && l.msg === "webhook.fanout-failed")).toBe(true);
   });
 });

@@ -16,7 +16,7 @@ const KEY = ["join", "findings", "board", "status"];
 
 function siteRoot(): string {
   const dist = join(repoRoot, "site", "dist");
-  if (existsSync(join(dist, "index.html")) && existsSync(join(dist, "swarm", "protocol.txt"))) return dist;
+  if (existsSync(join(dist, "index.html")) && existsSync(join(dist, "protocol.txt")) && existsSync(join(dist, "swarm", "protocol.txt"))) return dist;
   const dir = join(tmp, "site");
   for (const p of KEY) {
     mkdirSync(join(dir, p), { recursive: true });
@@ -25,6 +25,7 @@ function siteRoot(): string {
   mkdirSync(join(dir, "swarm"), { recursive: true });
   writeFileSync(join(dir, "index.html"), "<!doctype html><title>home</title>");
   writeFileSync(join(dir, "404.html"), "<!doctype html><title>Not found</title><h1>Page not found</h1>");
+  writeFileSync(join(dir, "protocol.txt"), "protocol\n");
   writeFileSync(join(dir, "swarm", "protocol.txt"), "protocol\n");
   return dir;
 }
@@ -128,7 +129,7 @@ describe("smoke runner", () => {
     expect(r.results.filter((c) => !c.ok)).toEqual([]);
     expect(r.ok).toBe(true);
     const names = r.results.map((c) => c.name);
-    for (const n of ["GET /", "GET /nope-404", "GET /join", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP"]) {
+    for (const n of ["GET /", "GET /nope-404", "GET /join", "GET /protocol.txt", "GET /swarm/protocol.txt", "CSP /", "HSTS /status", "no cookies /board", "GET /healthz", "GET /api/v1/queue", "POST /internal/events unsigned", "unknown API route", "artifacts /logs/job-1/log.txt CSP"]) {
       expect(names).toContain(n);
     }
     expect(renderHuman(r)).toMatch(/0 failed: OK/);
@@ -179,7 +180,7 @@ describe("smoke runner", () => {
     expect(bare.notes).toEqual([expect.stringMatching(/intake page was NOT checked/)]);
     const text = renderHuman(bare);
     expect(text).toMatch(/Phase 2 exit \(post-main\)/);
-    for (const s of ["no-lease", "site-deployer.deployed", "git interpret-trailers --parse", "base-missing", "merge_queues", "COMMIT_MESSAGES"]) expect(text, s).toContain(s);
+    for (const s of ["no-lease", "site-deployer.deployed", "scripts/audit-main-trailers.ts", "base-missing", "merge_queues", "COMMIT_MESSAGES"]) expect(text, s).toContain(s);
     const good = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--post-main", "--finding", "FND-000042", "--base", base, "--allow-http"]));
     expect(good.results.find((c) => c.name === "intake page /findings/FND-000042")).toMatchObject({ ok: true, detail: "200 noindex" });
     expect(good.notes).toEqual([]);
