@@ -17,6 +17,8 @@ links:
     target: "SPC-message-digests"
   - type: "explains"
     target: "SPC-prfs"
+  - type: "depends-on"
+    target: "CON-hash-function"
 license: "MIT"
 ---
 
