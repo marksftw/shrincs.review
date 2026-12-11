@@ -210,6 +210,20 @@ describe("ModelGateway: reserve before the call, settle after", () => {
     expect(await committed(s, ledgerKeys.run("run-a"))).toBe(750 + worstCaseMicros(req, price, 512));
   });
 
+  it("a provider rejection before inference (4xx) books zero and releases the reservation", async () => {
+    const s = new MemoryLedgerStore();
+    const gw = new ModelGateway(new BudgetGuard(s, budgetLimits(ORCHESTRATOR_POLICY.budget), clock(T0), "n"), "run-a", PRICES, 512, shares);
+    const rejected = Object.assign(new Error("The model returned the following errors: `temperature` is deprecated for this model."), { name: "ValidationException", $fault: "client", $metadata: { httpStatusCode: 400 } });
+    const r = await gw.call(new FakeProvider(() => rejected), "intake-triage", "reader", req);
+    expect(r).toMatchObject({ ok: false, reason: "provider-error", actual: 0 });
+    expect(await committed(s, ledgerKeys.run("run-a"))).toBe(0);
+    expect(gw.calls.at(-1)).toMatchObject({ actual_micros: 0, outcome: "provider-error:rejected" });
+    // A server fault is unknown: still booked at the worst case.
+    const fault = Object.assign(new Error("internal"), { $fault: "server", $metadata: { httpStatusCode: 500 } });
+    await gw.call(new FakeProvider(() => fault), "intake-triage", "reader", req);
+    expect(await committed(s, ledgerKeys.run("run-a"))).toBe(worstCaseMicros(req, price, 512));
+  });
+
   it("a response without usage settles at the reservation", async () => {
     const s = new MemoryLedgerStore();
     const gw = new ModelGateway(new BudgetGuard(s, budgetLimits(ORCHESTRATOR_POLICY.budget), clock(T0), "n"), "run-a", PRICES, 512, shares);

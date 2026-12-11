@@ -6,7 +6,7 @@
 import {
   AUTO_REVIEW_SYSTEM, RETRY_NOTE, buildAutoReviewPrompt, parseAutoReviewOutput, type AutoReviewJob, type CitationExcerpt, type CitationRef,
 } from "@shrincs/checker";
-import { actualMicros, worstCaseMicros, type ModelProvider, type ModelRequest } from "../orchestrator/providers.ts";
+import { actualMicros, rejectedBeforeInference, worstCaseMicros, type ModelProvider, type ModelRequest } from "../orchestrator/providers.ts";
 import type { Price } from "../orchestrator/policy.ts";
 
 export interface AutoReviewerDeps {
@@ -20,6 +20,9 @@ export interface AutoReviewerDeps {
   overheadTokens?: number;
   maxOutputTokens?: number;
 }
+
+/** Error prefix for a call the provider refused before inference; the API's retry resets such jobs' spend to zero. */
+export const MODEL_CALL_REJECTED = "model call rejected before inference (nothing billed)";
 
 const MAX_EXCERPT_LINES = 400;
 const MAX_EXCERPT_BYTES = 40_000;
@@ -81,8 +84,12 @@ export async function handle(job: AutoReviewJob, deps: AutoReviewerDeps): Promis
       spent += res.usage ? actualMicros(res.usage, deps.price) : worst;
       text = res.text;
     } catch (e) {
-      spent += worst; // unknown whether billed: book the worst case
-      return fail(`model call failed: ${String((e as Error).message).slice(0, 200)}`);
+      // Rejected before inference (4xx, e.g. a ValidationException): nothing billed, book nothing for this call.
+      // Anything else (5xx, timeout, network): unknown whether billed, book the worst case.
+      const msg = `${String((e as Error).name ?? "Error")}: ${String((e as Error).message)}`.slice(0, 200);
+      if (rejectedBeforeInference(e)) return fail(`${MODEL_CALL_REJECTED}: ${msg}`);
+      spent += worst;
+      return fail(`model call failed: ${msg}`);
     }
     const parsed = parseAutoReviewOutput(text, job.kind, job.citations);
     if (parsed.ok) {

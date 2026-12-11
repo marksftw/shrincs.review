@@ -2,7 +2,7 @@
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { deriveFinding, deriveNodeStatus, isProofRelated, loadRepo, parseAutoReviewOutput, type AutoReviewJob, type RecordFile, type ReviewFrontMatter } from "@shrincs/checker";
-import { applyResult, backfill, confirmDesignation, dispatch, proverVerified, resettleForTest, type AutoReviewRuntime } from "../src/autoreview.ts";
+import { applyResult, autoReviewStatus, backfill, confirmDesignation, dispatch, failedWithoutUsage, proverVerified, resettleForTest, retryFailed, spend, type AutoReviewRuntime } from "../src/autoreview.ts";
 import { allAudit } from "../src/audit.ts";
 import { all, get, openDb } from "../src/db.ts";
 import { makeCtx } from "../src/context.ts";
@@ -226,6 +226,76 @@ describe("auto-review budget", () => {
     const r = await runJob(s.env, { ...job!, budget_micros: 10 }, [verdict(job!, {})]);
     expect(r.provider.calls).toBe(0);
     expect(r.events[0]!.ok).toBe(false);
+  });
+});
+
+describe("auto-review provider rejection and retry (session 23)", () => {
+  const rejected = () => Object.assign(new Error("The model returned the following errors: `temperature` is deprecated for this model."), { name: "ValidationException", $fault: "client", $metadata: { httpStatusCode: 400 } });
+  const throwing = (e: () => Error): ModelProvider => ({ name: "bedrock", model: "us.anthropic.claude-opus-5-5", complete: async () => { throw e(); } });
+  const jobRow = (env: ReturnType<typeof setup>["env"], id: string) => get<{ state: string; actual_micros: number; reserved_micros: number; error: string | null }>(env.ctx.db, "SELECT * FROM auto_review_jobs WHERE id = ?", id)!;
+
+  it("a call rejected before inference books zero spend and releases the reservation", async () => {
+    const s = setup();
+    const [job] = await queueAndDispatch(s, "finding");
+    expect(spend(s.env.ctx).day_micros).toBe(2_000_000); // the per-item reservation while dispatched
+    const events: Record<string, unknown>[] = [];
+    await handle(job!, { provider: throwing(rejected), price: PRICE, fetchText: async () => "x\n", report: async (ev) => void events.push(ev), log: () => {} });
+    expect(events[0]).toMatchObject({ ok: false, cost_micros: 0 });
+    expect(String(events[0]!.error)).toMatch(/^model call rejected before inference \(nothing billed\): ValidationException: /);
+    applyResult(s.env.ctx, events[0]!, "t");
+    expect(jobRow(s.env, job!.job_id)).toMatchObject({ state: "auto-review-failed", actual_micros: 0 });
+    expect(spend(s.env.ctx).day_micros).toBe(0);
+    // A server-side failure is unknown and still books the call's worst case.
+    const s2 = setup();
+    const [job2] = await queueAndDispatch(s2, "finding");
+    const ev2: Record<string, unknown>[] = [];
+    await handle(job2!, { provider: throwing(() => Object.assign(new Error("boom"), { $fault: "server", $metadata: { httpStatusCode: 500 } })), price: PRICE, fetchText: async () => "x\n", report: async (ev) => void ev2.push(ev), log: () => {} });
+    expect(Number(ev2[0]!.cost_micros)).toBeGreaterThan(0);
+  });
+
+  it("retry requeues failed jobs, resets spend wrongly booked for legacy rejections, keeps other spend, audits", async () => {
+    const s = setup();
+    const jobs = await queueAndDispatch(s);
+    expect(jobs.length).toBeGreaterThanOrEqual(2);
+    const [a, b] = jobs;
+    // a: the production failure as recorded before the fix (worst case booked); b: a validation failure with real usage.
+    applyResult(s.env.ctx, { job_id: a!.job_id, ok: false, error: "model call failed: The model returned the following errors: `temperature` is deprecated for this model.", cost_micros: 319_000 }, "t");
+    applyResult(s.env.ctx, { job_id: b!.job_id, ok: false, error: "model output failed validation twice", cost_micros: 12_000 }, "t");
+    expect(failedWithoutUsage(jobRow(s.env, a!.job_id).error)).toBe(true);
+    expect(failedWithoutUsage(jobRow(s.env, b!.job_id).error)).toBe(false);
+
+    const dry = retryFailed(s.env.ctx, { dryRun: true }, "operator:test", "r0");
+    expect(dry.dry_run).toBe(true);
+    expect(dry.retried.find((r) => r.job === a!.job_id)).toMatchObject({ reset_micros: 319_000, kept_micros: 0 });
+    expect(jobRow(s.env, a!.job_id).state).toBe("auto-review-failed");
+
+    const one = retryFailed(s.env.ctx, { object: a!.object }, "operator:test", "r1");
+    expect(one.retried.map((r) => r.job)).toEqual([a!.job_id]);
+    expect(jobRow(s.env, a!.job_id)).toMatchObject({ state: "queued", actual_micros: 0, reserved_micros: 0, error: null });
+    expect(() => retryFailed(s.env.ctx, { object: a!.object }, "operator:test", "r2")).toThrow(/no auto-review-failed job/);
+
+    retryFailed(s.env.ctx, {}, "operator:test", "r3");
+    expect(jobRow(s.env, b!.job_id)).toMatchObject({ state: "queued", actual_micros: 12_000 });
+    const audit = allAudit(s.env.ctx.db).filter((e) => e.op === "auto-review.retry");
+    expect(audit.length).toBe(2);
+    expect(audit[0]).toMatchObject({ actor: "operator:test", prior_state: "auto-review-failed", new_state: "queued" });
+
+    // The retried job's new cost adds to the spend it kept.
+    const again = await dispatch(s.env.ctx);
+    expect(again.dispatched).toContain(b!.job_id);
+    applyResult(s.env.ctx, { job_id: b!.job_id, ok: false, error: "model output failed validation twice", cost_micros: 5_000 }, "t");
+    expect(jobRow(s.env, b!.job_id).actual_micros).toBe(17_000);
+  });
+
+  it("status reports the configuration from the environment when the CLI has no runtime", () => {
+    const s = setup();
+    const rt = s.env.ctx.autoReview;
+    expect(autoReviewStatus(s.env.ctx)).toMatchObject({ enabled: true, model: "us.anthropic.claude-opus-5-5", function_name: "test-auto-reviewer" });
+    delete s.env.ctx.autoReview;
+    expect(autoReviewStatus(s.env.ctx)).toMatchObject({ enabled: false, model: null });
+    expect(autoReviewStatus(s.env.ctx, { AUTO_REVIEW_FUNCTION_NAME: "p-auto-reviewer" })).toMatchObject({ enabled: true, model: "us.anthropic.claude-opus-5-5", function_name: "p-auto-reviewer" });
+    expect(autoReviewStatus(s.env.ctx, { AUTO_REVIEW_FUNCTION_NAME: "p-auto-reviewer", AUTO_REVIEW: "0" })).toMatchObject({ enabled: false, model: null });
+    s.env.ctx.autoReview = rt;
   });
 });
 

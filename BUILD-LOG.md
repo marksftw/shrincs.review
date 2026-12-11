@@ -1413,3 +1413,21 @@ Checkpoint tag: `ckpt-34` (`ckpt-33` already existed: session 21 tagged its hand
 1. Operator: run `tofu plan` with `enable_auto_reviewer = true` and check that it only adds resources. Confirm the FM ARNs, then follow PR-BODY steps 1-8.
 2. Proof CI containers (issues #305, #306); then prover verification could be recorded from CI evidence, not only by hand.
 3. Item 4 left over from session 21's kickoff list: reviews before new work; review points at least area-review points.
+
+## Session 23 (2026-12-11, auto-reviewer production fixes)
+
+Checkpoint tag: `ckpt-35` = `4c3ad27`. Sits on `ckpt-34`. Merged `origin/main` = `3f51605` (squash of sessions 21-22; bundle sha256 `a89c775d…`).
+
+### Done
+- Production 06:50Z: 15 of 16 backfill jobs failed with "`temperature` is deprecated for this model" and booked $4.79 for calls that were never run.
+- `BedrockProvider` sends `inferenceConfig: { maxTokens }` only (no sampling, tools, thinking or prefill; a test pins the request shape).
+- `rejectedBeforeInference` (4xx client fault): the Lambda and `ModelGateway` book zero; 5xx/timeouts keep the worst case.
+- `auto-review status` reads the configuration from the environment; adds `function_name`.
+- `auto-review retry [--object] [--dry-run]`: requeue, reset legacy no-usage spend, audit `auto-review.retry`; `actual_micros` accumulates across attempts.
+
+### Checkpoint and state
+- `4c3ad27` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED, 190 e2e). PR body: `/work/PR-BODY.md` (not committed).
+
+### Next session, in order
+1. Operator: deploy, `retry --dry-run`, switch back on, `retry` (PR-BODY steps 1-7).
+2. Carried over: proof CI containers (#305, #306); item 4 from session 21.

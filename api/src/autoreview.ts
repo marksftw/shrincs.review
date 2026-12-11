@@ -209,7 +209,7 @@ export function spend(ctx: Ctx, now = ctx.now()): { day_micros: number; month_mi
   const day = iso(now).slice(0, 10);
   const month = day.slice(0, 7);
   const sum = (col: "day" | "month", v: string) =>
-    get<{ s: number | null }>(ctx.db, `SELECT SUM(CASE WHEN state = 'dispatched' THEN MAX(reserved_micros, actual_micros) ELSE actual_micros END) AS s FROM auto_review_jobs WHERE ${col} = ?`, v)?.s ?? 0;
+    get<{ s: number | null }>(ctx.db, `SELECT SUM(CASE WHEN state = 'dispatched' THEN reserved_micros + actual_micros ELSE actual_micros END) AS s FROM auto_review_jobs WHERE ${col} = ?`, v)?.s ?? 0;
   return { day_micros: sum("day", day), month_micros: sum("month", month) };
 }
 
@@ -329,7 +329,10 @@ export async function dispatch(ctx: Ctx): Promise<{ dispatched: string[]; refuse
 
 function failJob(ctx: Ctx, j: JobRow, error: string, marker: string, actualMicros?: number): void {
   const now = iso(ctx.now());
-  run(ctx.db, "UPDATE auto_review_jobs SET state = 'auto-review-failed', error = ?, actual_micros = ?, updated_at = ? WHERE id = ?", error.slice(0, 500), actualMicros ?? Math.max(j.reserved_micros, j.actual_micros), now, j.id);
+  // actual_micros carries spend from earlier attempts of a retried job (0 on a first attempt); this attempt adds to it.
+  // Without a reported cost (timeout), a dispatched job books its whole reservation.
+  const booked = actualMicros ?? (j.state === "dispatched" ? j.reserved_micros : 0);
+  run(ctx.db, "UPDATE auto_review_jobs SET state = 'auto-review-failed', error = ?, actual_micros = ?, updated_at = ? WHERE id = ?", error.slice(0, 500), j.actual_micros + booked, now, j.id);
   appendAudit(ctx.db, { at: now, actor: "system:auto-review", op: "auto-review.fail", object: j.object, prior_state: j.state, new_state: "auto-review-failed", reason: error.slice(0, 300), request_id: "auto-review", data: { job: j.id } });
   log(ctx, `ALERT ${marker} ${JSON.stringify({ job: j.id, object: j.object, error: error.slice(0, 300) })}`);
 }
@@ -376,7 +379,7 @@ export function applyResult(ctx: Ctx, ev: Record<string, unknown>, requestId: st
   const proofRelated = (j.kind === "finding" && proofRelatedRecord(ctx, j.object)) || v.proof_related;
   const prior = designationRow(ctx, j.object);
   tx(ctx.db, () => {
-    run(ctx.db, "UPDATE auto_review_jobs SET state = 'done', actual_micros = ?, updated_at = ? WHERE id = ?", cost, now, j.id);
+    run(ctx.db, "UPDATE auto_review_jobs SET state = 'done', actual_micros = ?, updated_at = ? WHERE id = ?", j.actual_micros + cost, now, j.id);
     run(ctx.db, `INSERT INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at, proof_related)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?) ON CONFLICT(object) DO UPDATE SET kind=excluded.kind, job=excluded.job, content_hash=excluded.content_hash,
       verdict=excluded.verdict, severity=excluded.severity, confidence=excluded.confidence, duplicate_of=excluded.duplicate_of, citations=excluded.citations,
@@ -446,12 +449,54 @@ export function clearDesignation(ctx: Ctx, object: string, actor: string, reason
   return { object, cleared: true, ledger_posted: resettle(ctx, requestId) };
 }
 
-export function autoReviewStatus(ctx: Ctx): Record<string, unknown> {
+/**
+ * A failure recorded before the Lambda told rejections apart (session 23): Bedrock refused the request before any
+ * inference (a ValidationException, e.g. "`temperature` is deprecated for this model"), yet the worst case was booked.
+ * Newer rows say MODEL_CALL_REJECTED in the Lambda and already book only real usage, so they are never reset.
+ */
+const LEGACY_REJECTED = /^model call failed: (?:ValidationException: |AccessDeniedException: |ResourceNotFoundException: )?The model returned the following errors|^model call failed: (?:ValidationException|AccessDeniedException|ResourceNotFoundException)\b/;
+export const failedWithoutUsage = (error: string | null): boolean => !!error && LEGACY_REJECTED.test(error);
+
+/**
+ * `shrincs-admin auto-review retry [--object <ID>] [--dry-run]`: requeue `auto-review-failed` jobs. Spend wrongly
+ * booked for a call the provider rejected before inference is reset to zero; any other recorded spend stays on the
+ * row and the retry's cost is added to it. One audit row per requeued job.
+ */
+export function retryFailed(ctx: Ctx, opts: { object?: string; dryRun?: boolean }, actor: string, requestId: string): { retried: { job: string; object: string; reset_micros: number; kept_micros: number }[]; dry_run: boolean } {
+  const rows = opts.object
+    ? all<JobRow>(ctx.db, "SELECT * FROM auto_review_jobs WHERE state = 'auto-review-failed' AND object = ? ORDER BY created_at, id", opts.object)
+    : all<JobRow>(ctx.db, "SELECT * FROM auto_review_jobs WHERE state = 'auto-review-failed' ORDER BY created_at, id");
+  if (opts.object && rows.length === 0) throw new ApiError("invalid-input", `not-found: no auto-review-failed job for ${opts.object}`, undefined, 404);
+  const retried = rows.map((j) => {
+    const reset = failedWithoutUsage(j.error) ? j.actual_micros : 0;
+    return { job: j.id, object: j.object, reset_micros: reset, kept_micros: j.actual_micros - reset };
+  });
+  if (opts.dryRun) return { retried, dry_run: true };
+  const now = iso(ctx.now());
+  tx(ctx.db, () => {
+    for (const [i, r] of retried.entries()) {
+      const j = rows[i]!;
+      run(ctx.db, "UPDATE auto_review_jobs SET state = 'queued', reserved_micros = 0, actual_micros = ?, error = NULL, updated_at = ? WHERE id = ? AND state = 'auto-review-failed'", r.kept_micros, now, j.id);
+      appendAudit(ctx.db, {
+        at: now, actor, op: "auto-review.retry", object: j.object, prior_state: "auto-review-failed", new_state: "queued", reason: (j.error ?? "").slice(0, 300), request_id: requestId,
+        data: { job: j.id, prior_actual_micros: j.actual_micros, reset_micros: r.reset_micros, kept_micros: r.kept_micros },
+      });
+    }
+  });
+  return { retried, dry_run: false };
+}
+
+/**
+ * Status. `env` is the process environment of the caller: the shrincs-admin CLI builds a context without the
+ * dispatcher runtime, so it reports the configuration the API service would start with (same api.env).
+ */
+export function autoReviewStatus(ctx: Ctx, env?: Record<string, string | undefined>): Record<string, unknown> {
+  const cfg = ctx.autoReview ? { functionName: ctx.autoReview.functionName, model: ctx.autoReview.model } : env ? autoReviewEnabled(env) : null;
   const states = all<{ state: string; n: number }>(ctx.db, "SELECT state, COUNT(*) AS n FROM auto_review_jobs GROUP BY state ORDER BY state");
   const s = spend(ctx);
   const l = ctx.autoReview?.limits ?? AUTO_REVIEW_LIMITS;
   return {
-    enabled: !!ctx.autoReview, model: ctx.autoReview?.model ?? null, jobs: Object.fromEntries(states.map((r) => [r.state, r.n])),
+    enabled: !!cfg, model: cfg?.model ?? null, function_name: cfg?.functionName ?? null, jobs: Object.fromEntries(states.map((r) => [r.state, r.n])),
     spend_usd: { day: s.day_micros / M, month: s.month_micros / M }, limits_usd: l,
     provisional: all<{ object: string }>(ctx.db, "SELECT object FROM designations WHERE effect = 'provisional' AND confirmed_by IS NULL ORDER BY object").map((r) => r.object),
     advisory: all<{ object: string }>(ctx.db, "SELECT object FROM designations WHERE proof_related = 1 AND prover_verified_by IS NULL ORDER BY object").map((r) => r.object),
@@ -485,6 +530,7 @@ export function replayAutoReview(ctx: Ctx, e: { op: string; object: string; acto
     case "auto-review.fail":
     case "auto-review.backfill":
     case "auto-review.budget":
+    case "auto-review.retry":
       return true; // queue state is operational; a rebuilt API re-queues from the next import
     default:
       return false;

@@ -49,7 +49,9 @@ export interface ConverseInput {
   modelId: string;
   system: { text: string }[];
   messages: { role: "user"; content: { text: string }[] }[];
-  inferenceConfig: { maxTokens: number; temperature: number };
+  // maxTokens only: current Claude models on Bedrock reject sampling parameters (temperature, topP, topK) with a
+  // ValidationException, so the type does not allow them. No toolConfig, no thinking, no assistant prefill either.
+  inferenceConfig: { maxTokens: number };
 }
 
 export interface ConverseOutput {
@@ -72,7 +74,7 @@ export class BedrockProvider implements ModelProvider {
       system: [{ text: req.system }],
       messages: [{ role: "user", content: [{ text: req.user }] }],
       // No tools are ever passed: the model can't fetch URLs or act; it only returns text we parse (03 §2.3 C).
-      inferenceConfig: { maxTokens: req.maxTokens, temperature: 0 },
+      inferenceConfig: { maxTokens: req.maxTokens },
     });
     const text = (out.output?.message?.content ?? []).map((c) => c.text ?? "").join("");
     const u = out.usage;
@@ -82,6 +84,19 @@ export class BedrockProvider implements ModelProvider {
       : null;
     return { text, usage, stopReason: out.stopReason ?? "unknown" };
   }
+}
+
+/**
+ * True when the provider refused the request before running the model, so nothing was billed: an AWS SDK client
+ * fault (HTTP 4xx such as ValidationException, AccessDeniedException, ResourceNotFoundException, ThrottlingException).
+ * Anything else (5xx, timeout, network) is unknown and stays booked at the worst case.
+ */
+export function rejectedBeforeInference(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const o = e as { $fault?: unknown; $metadata?: { httpStatusCode?: unknown } };
+  const status = o.$metadata?.httpStatusCode;
+  if (typeof status === "number") return status >= 400 && status < 500;
+  return o.$fault === "client";
 }
 
 export interface ProviderDeps {
@@ -192,11 +207,12 @@ export class ModelGateway {
     let res: ModelResponse;
     try {
       res = await provider.complete(req);
-    } catch {
-      // Unknown whether the provider billed anything: keep the worst case booked.
-      await this.settle(r.reservation, worst, subPass);
-      rec(worst, worst, "provider-error");
-      return { ok: false, reason: "provider-error", reserved: worst, actual: worst };
+    } catch (e) {
+      // Rejected before inference (4xx): nothing billed, release the reservation. Otherwise unknown: book the worst case.
+      const booked = rejectedBeforeInference(e) ? 0 : worst;
+      await this.settle(r.reservation, booked, subPass);
+      rec(worst, booked, booked === 0 ? "provider-error:rejected" : "provider-error");
+      return { ok: false, reason: "provider-error", reserved: worst, actual: booked };
     }
     const actual = res.usage ? actualMicros(res.usage, price) : worst;
     await this.settle(r.reservation, actual, subPass);

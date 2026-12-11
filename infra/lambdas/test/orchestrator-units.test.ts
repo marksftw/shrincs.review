@@ -75,7 +75,11 @@ describe("providers", () => {
     let sent: ConverseInput | undefined;
     const p = new BedrockProvider({ converse: async (i) => ((sent = i), { output: { message: { content: [{ text: '{"a":' }, { text: "1}" }] } }, stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 3, totalTokens: 13 } }) }, "us.anthropic.claude-opus-5-5");
     const r = await p.complete({ system: "S", user: "U", maxTokens: 50 });
-    expect(sent).toEqual({ modelId: "us.anthropic.claude-opus-5-5", system: [{ text: "S" }], messages: [{ role: "user", content: [{ text: "U" }] }], inferenceConfig: { maxTokens: 50, temperature: 0 } });
+    expect(sent).toEqual({ modelId: "us.anthropic.claude-opus-5-5", system: [{ text: "S" }], messages: [{ role: "user", content: [{ text: "U" }] }], inferenceConfig: { maxTokens: 50 } });
+    // Current Claude models reject sampling parameters, tool choice, thinking and prefill: none may be sent.
+    expect(Object.keys(sent!.inferenceConfig)).toEqual(["maxTokens"]);
+    expect(Object.keys(sent!).sort()).toEqual(["inferenceConfig", "messages", "modelId", "system"]);
+    expect(sent!.messages.every((m) => m.role === "user")).toBe(true);
     expect(r).toEqual({ text: '{"a":1}', usage: { inputTokens: 10, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 }, stopReason: "end_turn" });
     const r2 = await new BedrockProvider({ converse: async () => ({}) }, "m").complete({ system: "", user: "", maxTokens: 1 });
     expect(r2.usage).toBeNull();
