@@ -118,16 +118,93 @@ describe("implementer add-only writes", () => {
     expect(view.second_looks.rounds.map((r: any) => r.round)).toEqual([1, 2]);
   });
 
-  it("focus proposals are priority proposed leads; answers are marked", async () => {
+  it("focus proposals are listed with priority (open with a task under the shipped policy); answers are marked", async () => {
     const env = makeEnv();
     roster(env);
     const t = await env.signIn(IMPL, `impl${IMPL}`);
     await env.req("POST", "/api/v1/implementer/focus", { token: t, body: { title: "Restore paths", question: "Which wallets re-sync counters on restore?", scope: "net-node" } });
     const fu = await j(await env.req("GET", "/api/v1/follow-ups"));
     expect(fu.priority_proposals).toHaveLength(1);
-    expect(fu.priority_proposals[0]).toMatchObject({ state: "proposed", priority: true, label: "Implementer", subject: "net-node" });
+    expect(fu.priority_proposals[0]).toMatchObject({ state: "open", task: expect.stringMatching(/^TASK-/), priority: true, label: "Implementer", subject: "net-node" });
     const a = await j(await env.req("POST", "/api/v1/implementer/answers", { token: t, body: { question: 12, body: "The node persists the counter first." } }));
     expect(a.entry).toMatchObject({ label: "Implementer", kind: "answer", subject: "Q#12" });
+  });
+});
+
+describe("focus tasks without an approval step (rates.yaml implementer_focus, owner decision 2026-12-12)", () => {
+  const policyWith = (extra: Record<string, unknown> = {}) => {
+    const p = structuredClone(POLICY);
+    (p.rates as Record<string, unknown>).implementer_focus = { auto_task: true, auto_tasks_per_person_per_day: 2, auto_task_slots: 1, priority: 10, ...extra };
+    return p;
+  };
+  const focus = (env: TestEnv, t: string, title: string) =>
+    env.req("POST", "/api/v1/implementer/focus", { token: t, body: { title, question: `Question about ${title}?`, targets: ["SPC-wots-c"], scope: "net-node" } });
+
+  it("a focus proposal opens a lead-research task at once; nobody approves it", async () => {
+    const env = makeEnv({ policy: policyWith() });
+    roster(env);
+    const t = await env.signIn(IMPL, `impl${IMPL}`);
+    const r = await j(await focus(env, t, "Restore paths"));
+    expect(r).toMatchObject({ state: "open", approval: expect.stringContaining("none needed") });
+    expect(r.entry.round_task).toBe(r.task);
+    const task = env.ctx.db.prepare("SELECT * FROM tasks WHERE id = ?").get(r.task) as any;
+    expect(task).toMatchObject({ kind: "lead-research", subject: `${r.entry.id}#focus`, synthetic: 1, base_state: "open", slots: 1, priority: 10, min_tier: "T1" });
+    expect(JSON.parse(task.subject_authors)).toEqual([IMPL]);
+    expect(JSON.parse(task.targets)).toEqual(["SPC-wots-c"]);
+    expect(task.title).toBe("Implementer focus: Restore paths");
+    const fu = await j(await env.req("GET", "/api/v1/follow-ups"));
+    expect(fu.priority_proposals[0]).toMatchObject({ state: "open", task: r.task, priority: true });
+    // The synthesis is in the public audit log under the implementer's own ID.
+    const a = env.ctx.db.prepare("SELECT actor, op FROM audit WHERE object = ?").get(r.task) as any;
+    expect(a).toEqual({ actor: `u${IMPL}`, op: "task.synthesize" });
+  });
+
+  it("the asker cannot claim their own focus task; another eligible person can", async () => {
+    const env = makeEnv({ policy: policyWith() });
+    roster(env, [IMPL]);
+    const t = await env.signIn(IMPL, `impl${IMPL}`);
+    const r = await j(await focus(env, t, "Counter reuse"));
+    await env.signIn(PLAIN, "plain");
+    const task = taskRow(env.ctx, r.task)!;
+    const cap = { tracks: [], tools: [] } as any;
+    // Even with the conflict check set aside, the asker is refused as the author of the question.
+    expect(eligibleFor(env.ctx, personRow(env.ctx, IMPL)!, task, cap, { conflicted: false, probation: false } as any)).toMatchObject({ ok: false, reason: "independence:own-question" });
+    expect(eligibleFor(env.ctx, personRow(env.ctx, IMPL)!, task, cap, { conflicted: true, probation: false } as any)).toMatchObject({ ok: false });
+    env.ctx.db.prepare("UPDATE people SET tier = 'T1' WHERE id = ?").run(PLAIN);
+    expect(eligibleFor(env.ctx, personRow(env.ctx, PLAIN)!, task, cap, { conflicted: false, probation: false } as any)).toMatchObject({ ok: true });
+  });
+
+  it("past the daily limit a proposal stays a priority proposed lead; with the switch off every one does", async () => {
+    const env = makeEnv({ policy: policyWith() });
+    roster(env);
+    const t = await env.signIn(IMPL, `impl${IMPL}`);
+    expect((await j(await focus(env, t, "One"))).state).toBe("open");
+    expect((await j(await focus(env, t, "Two"))).state).toBe("open");
+    const third = await j(await focus(env, t, "Three"));
+    expect(third).toMatchObject({ state: "proposed", task: null, approval: expect.stringContaining("daily limit") });
+    // The limit is per implementer.
+    const t2 = await env.signIn(OTHER_IMPL, `impl${OTHER_IMPL}`);
+    expect((await j(await focus(env, t2, "Four"))).state).toBe("open");
+    expect((env.ctx.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE subject LIKE '%#focus'").get() as any).n).toBe(3);
+    const off = makeEnv({ policy: policyWith({ auto_task: false }) });
+    roster(off);
+    const t3 = await off.signIn(IMPL, `impl${IMPL}`);
+    expect(await j(await focus(off, t3, "Five"))).toMatchObject({ state: "proposed", task: null });
+    expect((off.ctx.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE subject LIKE '%#focus'").get() as any).n).toBe(0);
+  });
+
+  it("rebuild from the public audit restores the focus task and its link to the entry", async () => {
+    const env = makeEnv({ policy: policyWith() });
+    roster(env);
+    const t = await env.signIn(IMPL, `impl${IMPL}`);
+    const r = await j(await focus(env, t, "Restore paths"));
+    const before = env.ctx.db.prepare("SELECT id, kind, subject, title, slots, priority, targets, subject_authors, available_at FROM tasks WHERE id = ?").get(r.task);
+    const entries = env.ctx.db.prepare("SELECT * FROM audit ORDER BY seq").all().map((x: any) => ({ ...x, data: x.data ? JSON.parse(x.data) : null }));
+    const fresh = makeCtx({ db: openDb(":memory:"), clock: env.clock, github: env.gh, repoRoot: FIXTURE, config: defaultConfig(), secrets: env.ctx.secrets, policy: env.ctx.policy, random: () => 0 });
+    rebuildFromAudit(fresh, entries as any);
+    const db2 = fresh.db;
+    expect(db2.prepare("SELECT id, kind, subject, title, slots, priority, targets, subject_authors, available_at FROM tasks WHERE id = ?").get(r.task)).toEqual(before);
+    expect((db2.prepare("SELECT round_task FROM implementer_entries WHERE id = ?").get(r.entry.id) as any).round_task).toBe(r.task);
   });
 });
 
@@ -208,7 +285,7 @@ describe("implementers may not (each proved)", () => {
     const repo = env.ctx.repo!;
     const derive = () => JSON.stringify(deriveFinding(repo.findings[0]!, defaultContext(POLICY, repo, env.clock.now())));
     const q = (sql: string) => JSON.stringify(env.ctx.db.prepare(sql).all());
-    const before = { outcome: derive(), ledger: q("SELECT * FROM ledger"), tasks: q("SELECT id, base_state, subject_severity FROM tasks WHERE synthetic = 0 OR subject NOT LIKE '%#second-look'") };
+    const before = { outcome: derive(), ledger: q("SELECT * FROM ledger"), tasks: q("SELECT id, base_state, subject_severity FROM tasks WHERE synthetic = 0 OR (subject NOT LIKE '%#second-look' AND subject NOT LIKE '%#focus')") };
     const seqBefore = (env.ctx.db.prepare("SELECT MAX(seq) AS s FROM audit").get() as { s: number }).s;
     await env.req("POST", "/api/v1/implementer/context", { token: t, body: { subject: "FND-000001", category: "severity-context", body: "This is informational at most." } });
     await env.req("POST", "/api/v1/implementer/addressed", { token: t, body: { finding: "FND-000001", link: "e".repeat(40) } });
@@ -216,8 +293,9 @@ describe("implementers may not (each proved)", () => {
     await env.req("POST", "/api/v1/implementer/focus", { token: t, body: { title: "Severity", question: "Re-rate FND-000001?" } });
     expect(derive()).toBe(before.outcome);
     expect(q("SELECT * FROM ledger")).toBe(before.ledger);
-    expect(q("SELECT id, base_state, subject_severity FROM tasks WHERE synthetic = 0 OR subject NOT LIKE '%#second-look'")).toBe(before.tasks);
-    // The only public-log operations their actions wrote: implementer.* and the second-look task synthesis.
+    expect(q("SELECT id, base_state, subject_severity FROM tasks WHERE synthetic = 0 OR (subject NOT LIKE '%#second-look' AND subject NOT LIKE '%#focus')")).toBe(before.tasks);
+    expect(q("SELECT * FROM ledger WHERE event = 'follow-up-credit'")).toBe("[]");
+    // The only public-log operations their actions wrote: implementer.* and the second-look and focus task syntheses.
     const ops = (env.ctx.db.prepare("SELECT op FROM audit WHERE seq > ?").all(seqBefore) as { op: string }[]).map((r) => r.op);
     expect(ops.every((o) => o.startsWith("implementer.") || o === "task.synthesize")).toBe(true);
   });

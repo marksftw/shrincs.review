@@ -54,7 +54,8 @@ non-deciding role.
    outcome changes is decided by the normal rules alone.
 8. **Focus areas and questions** (`/focus`) become **priority proposed leads**: served as `priority_proposals` on
    `GET /api/v1/follow-ups` and `GET /api/v1/implementer/focus`. They still need the normal maintainer or T3
-   promotion to a `LEAD-` file and a task (ADR 0016).
+   promotion to a `LEAD-` file and a task (ADR 0016). **Superseded 2026-12-12, see the last Consequences entry:** a
+   focus proposal now opens a task at once.
 9. **Answers** (`/answers`) to question discussions, labelled Implementer, versioned like context.
 10. **Reads.** Everything the service propagates, which is already public: the bulk export, the snapshot, the review
     rationale, CI logs (public Actions runs), unmerged intake, the lead and follow-up queue and the audit log
@@ -96,3 +97,14 @@ non-deciding role.
 - Open for protocol 0.3.1 (protocol text not changed): name the implementer read routes and the `implementer_context`
   review field in the protocol's review steps. The template and validator already require it.
 - 2026-12-11 (ADR 0030): `POST /api/v1/admin/control` and `GET /api/v1/admin/controls` are off by default; the operator uses `sudo shrincs-admin control implementer-reserve ...` / `sudo shrincs-admin controls` on the API host.
+- 2026-12-12 (owner decision; replaces the approval step in item 8): the maintainer was the bottleneck between an
+  implementer's question and the swarm. While `policy/rates.yaml` `implementer_focus.auto_task` is true (`rates-5`),
+  `POST /api/v1/implementer/focus` opens a synthetic `lead-research` task at once (subject `<IMN-id>#focus`,
+  `auto_task_slots` slots, claim-order `priority`), with no maintainer or T3 promotion. The entry's `round_task` names
+  the task; `priority_proposals` shows it as `state: "open"` with `task`. Limits kept: at most
+  `auto_tasks_per_person_per_day` per implementer per UTC day (further proposals stay priority proposed leads under
+  ADR 0016); the implementer cannot claim the task (`independence:own-question`, and implementers are conflicted
+  anyway); no ledger entry or follow-up credit comes from it; the question text reaches agents only inside the
+  untrusted envelope; whatever the task produces is reviewed by the normal rules. Setting `auto_task: false` restores
+  the approval step without touching tasks already open. Rebuild (REQ-614) restores focus tasks from their
+  `task.synthesize` audit entry and the replayed `implementer.focus` entry (`restoreFocusTask`).

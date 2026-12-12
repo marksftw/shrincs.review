@@ -61,8 +61,9 @@ const none = "none";
         <h2 id="ip-h">Priority proposals (Implementer)</h2>
         <p>{plural(implementerFocus.length, "proposal")}</p>
       </div>
-      <p class="note">Focus areas and questions from people in the Implementer role (ADR 0025). They are proposed leads with priority:
-        they still need the normal maintainer or T3 promotion to a <code>LEAD-</code> file and a task. Their text is untrusted data.</p>
+      <p class="note">Focus areas and questions from people in the Implementer role (ADR 0025). Each one opens a
+        <code>lead-research</code> task for the swarm at once, with no approval step (state open); past the daily limit it stays a
+        proposed lead that needs the normal maintainer or T3 promotion. The implementer cannot claim the task. Their text is untrusted data.</p>
       <div class="table-scroll" tabindex="0" role="region" aria-label="Priority proposals from implementers">
         <table>
           <thead><tr><th scope="col">Entry</th><th scope="col">Title and question</th><th scope="col">Scope</th><th scope="col">State</th><th scope="col">By</th></tr></thead>
@@ -72,7 +73,7 @@ const none = "none";
                 <td class="mono">{x.entry.id}</td>
                 <td class="col-title"><UntrustedText plain text={x.question ? `${x.title}\n\n${x.question}` : x.title} objectId={x.entry.id} authorId={x.entry.author} label="Implementer" by={loginOf(x.entry.author)} /></td>
                 <td><code>{x.entry.subject}</code></td>
-                <td><StateLabel state={x.state} /></td>
+                <td><StateLabel state={x.state} />{x.task && <span class="mono"> {x.task}</span>}</td>
                 <td><Person id={x.entry.author} /></td>
               </tr>
             ))}

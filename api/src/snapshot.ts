@@ -10,7 +10,7 @@ import { all, run, tx } from "./db.ts";
 import { leasePublic, type LeaseRow } from "./leases.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
 import { bumpCounter, importRepo, taskPublic, type TaskRow } from "./tasks.ts";
-import { restoreSecondLook, snapshotSection } from "./implementers.ts";
+import { restoreFocusTask, restoreSecondLook, snapshotSection } from "./implementers.ts";
 import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
 /**
@@ -181,6 +181,14 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
             suppressed.add(db); // the entry itself is being replayed; do not log it again
             try {
               restoreSecondLook(ctx, e.object, d);
+            } finally {
+              suppressed.delete(db);
+            }
+          }
+          if (String(d.subject ?? "").endsWith("#focus")) {
+            suppressed.add(db);
+            try {
+              restoreFocusTask(ctx, e.object, d);
             } finally {
               suppressed.delete(db);
             }

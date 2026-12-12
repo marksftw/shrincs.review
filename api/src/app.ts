@@ -263,8 +263,9 @@ export function createApp(deps: Deps): App {
   // ADR 0016: open follow-up questions (derived proposed leads), contributor text enveloped.
   app.get("/api/v1/follow-ups", (c) => cached(c, () => ({ status: 200, body: {
     generated_at: iso(ctx.now()), follow_ups: followUpItems(ctx),
-    // Implementer focus areas and questions: priority proposed leads; promotion still needs maintainer or T3 (ADR 0025).
-    priority_proposals: allEntries(ctx, "kind = 'focus'").map((e) => ({ ...e, state: "proposed", priority: true })),
+    // Implementer focus areas and questions (ADR 0025 item 8): "open" with its task when policy made it a task at once
+    // (rates.yaml implementer_focus), otherwise a priority proposed lead that needs maintainer or T3 promotion.
+    priority_proposals: allEntries(ctx, "kind = 'focus'").map((e) => ({ ...e, state: e.round_task ? "open" : "proposed", task: e.round_task, priority: true })),
   } })));
   // Implementer reads (ADR 0025). Public, the same for everyone, at the same time: richer views over public data.
   app.get("/api/v1/implementer", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), ...snapshotSection(ctx), reads: readIndex() } })));

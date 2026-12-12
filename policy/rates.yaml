@@ -1,4 +1,4 @@
-version: rates-4
+version: rates-5
 public_reads_per_minute: 120
 public_burst: 30
 contributor_mutations_per_minute: 30
@@ -25,6 +25,11 @@ internal_body_limit_bytes: 524288
 # follow-up becomes a synthetic lead-research task (auto_task) that the asker cannot claim, at most
 # auto_tasks_per_person_per_day per asker (by the carrying record's `created` day).
 follow_ups: { per_pr: 3, per_person_window: 10, window_days: 7, similarity: 0.8, min_tokens: 3, auto_task: true, auto_tasks_per_person_per_day: 3, auto_task_slots: 1 }
+# Implementer focus areas and questions (ADR 0025 item 8; owner decision 2026-12-12). While auto_task is true, each
+# POST /api/v1/implementer/focus opens a synthetic lead-research task at once, with no maintainer or T3 promotion, at
+# most auto_tasks_per_person_per_day per implementer per UTC day (further ones stay priority proposed leads). The
+# implementer cannot claim the task and earns no points from it. priority orders it ahead of default tasks.
+implementer_focus: { auto_task: true, auto_tasks_per_person_per_day: 10, auto_task_slots: 1, priority: 10 }
 # Read-only MCP server at POST /api/v1/mcp (ADR 0029). Each call also takes a token from the public-read bucket above.
 mcp_calls_per_minute_per_address: 60
 mcp_burst: 20

@@ -350,7 +350,7 @@ export const implementerFocus = implementerEntries
   .map((e) => {
     const text = envelopeText(e.body) ?? "";
     const cut = text.indexOf("\n\n");
-    return { entry: e, title: cut >= 0 ? text.slice(0, cut) : text, question: cut >= 0 ? text.slice(cut + 2) : "", state: "proposed" as const };
+    return { entry: e, title: cut >= 0 ? text.slice(0, cut) : text, question: cut >= 0 ? text.slice(cut + 2) : "", state: (e.round_task ? "open" : "proposed") as "open" | "proposed", task: e.round_task ?? null };
   });
 
 /** Canonical page for an ID, or null when it has none on this site. */

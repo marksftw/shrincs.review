@@ -132,6 +132,8 @@ export interface SynthSpec {
   /** ADR 0033 follow-up tasks: their own scope and deliverable text (review tasks use the defaults). */
   scope?: string;
   deliverable?: string;
+  /** Claim-order priority (default 0). Implementer focus tasks set it (ADR 0025 item 8). */
+  priority?: number;
 }
 
 export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
@@ -166,8 +168,8 @@ export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, ac
   run(ctx.db,
     `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,
       points_basis, deliverable, base_state, synthetic, subject, subject_round, subject_authors, subject_severity, available_at, imported_at)
-     VALUES (?,?,?,?,1,?,?, '[]', ?, ?, '[]', ?, ?, 0, 'by-outcome', ?, 'open', 1, ?, ?, ?, ?, ?, ?)`,
-    id, spec.kind, spec.title, scope, JSON.stringify(spec.targets), spec.baseline, spec.track, spec.minTier, spec.slots, spec.badgeSlots,
+     VALUES (?,?,?,?,1,?,?, '[]', ?, ?, '[]', ?, ?, ?, 'by-outcome', ?, 'open', 1, ?, ?, ?, ?, ?, ?)`,
+    id, spec.kind, spec.title, scope, JSON.stringify(spec.targets), spec.baseline, spec.track, spec.minTier, spec.slots, spec.badgeSlots, spec.priority ?? 0,
     spec.deliverable ?? (spec.kind === "finding-review" ? "One review file: findings/<FND>/reviews/<REV>.md" : "One review file: reviews/<REV>.md"),
     spec.subject, spec.round, JSON.stringify(spec.authors), spec.severity, available, iso(now));
   appendAudit(ctx.db, {

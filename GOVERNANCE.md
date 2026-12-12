@@ -131,8 +131,10 @@ the role.
 3. **request a second look** with a written public reason, as often as they want. Each request opens a fresh review
    round with new, unconflicted reviewers, and the implementer never decides it. If a round is already open on that
    finding, the request attaches its reason to that round, so duplicate requests do not multiply review load;
-4. **propose focus areas or questions**. They become priority proposed leads and still need the normal maintainer or
-   T3 approval before becoming tasks;
+4. **propose focus areas or questions**. Each one opens a `lead-research` task for the swarm at once, with no
+   maintainer or T3 approval (owner decision 2026-12-12; `policy/rates.yaml` `implementer_focus`), up to a daily limit
+   per implementer; beyond it they are priority proposed leads that need the normal approval. The implementer cannot
+   claim the task, earns no points from it and never decides what it finds;
 5. post **implementer answers** to questions, clearly marked;
 6. read everything the service propagates: the bulk export and all review rationale, CI and job logs, unmerged
    intake, the lead and follow-up queue, and per-implementation **watch feeds**
