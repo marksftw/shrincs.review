@@ -1,0 +1,17 @@
+{
+  "name": "shrincs-review-orchestrator",
+  "description": "Meta-orchestrator for shrincs.review: orchestrator/** branches, PRs and labels. No workflows permission, no webhook.",
+  "url": "https://SITE_HOST/",
+  "redirect_url": "http://127.0.0.1:8765/app-created",
+  "public": false,
+  "request_oauth_on_install": false,
+  "setup_on_update": false,
+  "default_permissions": {
+    "metadata": "read",
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "discussions": "write"
+  },
+  "default_events": []
+}

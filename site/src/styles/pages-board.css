@@ -1,0 +1,124 @@
+/* Board and Leaderboard sections: /board/, /activity/, /leaderboards/, /people/ and their drill-downs.
+   Builds only on the tokens and shared classes of global.css (.page-head, .lede, .section, .section-head, .note,
+   .list-count, .more-link, .empty, .fold, .filter-row, .table-scroll, .kv, .callout, .btn); this file adds what only
+   these pages have. Prefixes: bd- shared by these pages, lb- leaderboard, pp- person page. */
+/* Pin Tailwind's layer order: this sheet can load before global.css, and a bare @layer here would otherwise
+   rank "components" below "base" and lose to the element defaults. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* ---- Page parts ------------------------------------------------------------------------------------------- */
+
+  /* A count beside a heading ("Active leases 1"). */
+  .bd-h-n { margin-left: 6px; font-family: var(--font-mono); font-size: 15px; font-weight: 400; color: var(--color-muted); }
+  .pp-h { margin: 0 0 14px; }
+  .note code { white-space: nowrap; }
+
+  /* Folded detail (the shared .fold): count definitions, the board filter. */
+  .bd-how { margin: 12px 0 0; }
+  .bd-how > p { margin: 6px 0 0; max-width: 72ch; color: var(--color-muted); }
+  .bd-filter { margin: 0 0 14px; }
+  .bd-filter > .filter-row:last-child { margin-bottom: 6px; }
+  /* The object-type filter of /activity/ sits between the page head and the count; the feeds close the page. */
+  .page-head + .filter-row { margin: -10px 0 22px; }
+  .bd-feeds { margin-top: 20px; }
+
+  /* ---- Tables ----------------------------------------------------------------------------------------------- */
+
+  /* Numbers are the shared .num cells. A zero steps back. */
+  .bd-table .bd-zero { color: var(--color-muted); }
+  /* The title column keeps a readable width when the table scrolls sideways. */
+  .bd-table .bd-wide { min-width: 18rem; }
+  /* A login is one word: it never breaks inside a table. */
+  .bd-table a[data-person], .bd-table .bd-actor { white-space: nowrap; }
+
+  /* ---- The task board ---------------------------------------------------------------------------------------- */
+
+  /* Columns for the states that hold tasks share the 1360px; a wide column lays its cards out in several tracks. */
+  .bd-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: start; }
+  .bd-col { min-width: 0; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); overflow: hidden; }
+  .bd-col-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--color-line-strong); }
+  .bd-col-head > h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; }
+  .bd-col-n { font-family: var(--font-mono); font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--color-muted); }
+
+  /* Cards: id in mono with the slots beside it, the title, one line of metadata. The -1px margins hide the rules
+     on the outer edge of the grid, so cards are divided by single 1px lines in both directions. */
+  .bd-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); list-style: none; margin: 0; padding: 0; overflow: hidden; }
+  .bd-card { min-width: 0; margin: 0 -1px -1px 0; padding: 11px 14px 13px; border-right: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); }
+  .bd-card > p { margin: 0; max-width: none; }
+  .bd-card-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; font-family: var(--font-mono); font-size: 14px; line-height: 1.6; }
+  .bd-card-slots { font-size: 13px; color: var(--color-muted); white-space: nowrap; }
+  .bd-card > .bd-card-title { margin: 3px 0 4px; font-size: 15.5px; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+  .bd-card-meta { font-size: 14px; line-height: 1.5; color: var(--color-muted); overflow-wrap: anywhere; }
+  .bd-col-more { margin: 0; max-width: none; padding: 6px 14px; border-top: 1px solid var(--color-line); font-size: 15px; font-weight: 500; }
+  .bd-col-more a { display: inline-flex; align-items: center; min-height: 28px; }
+
+  /* States with no tasks: one line under the board, in the type of a column head. */
+  .bd-stubs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 22px; margin: 16px 0 0; padding: 9px 14px; border: 1px solid var(--color-line); border-radius: 2px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
+  .bd-stubs > ul { display: contents; list-style: none; margin: 0; padding: 0; }
+  .bd-stub { white-space: nowrap; }
+  .bd-stub > .bd-col-n { margin-left: 3px; }
+  .bd-board + .empty { margin: 0; }
+
+  /* ---- Leaderboard ------------------------------------------------------------------------------------------ */
+
+  /* Rank and points carry the table: mono, heavier, ink. The overall board is set a step larger. */
+  .lb-table .lb-rank { width: 4.5rem; font-family: var(--font-mono); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .lb-table .lb-points { font-weight: 600; color: var(--color-ink); }
+  .lb-person a { font-weight: 500; }
+  .lb-main { font-size: 16px; }
+  .lb-main tbody td { padding-top: 12px; padding-bottom: 12px; }
+  .lb-main .lb-rank, .lb-main .lb-points { font-size: 17px; }
+  .lb-agents { list-style: none; margin: 0; padding: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); white-space: nowrap; }
+
+  /* The scoring table: one row per severity, one column per outcome. Four narrow columns: it fits a phone without
+     scrolling, so it drops the shared minimum width. It needs no width cap of its own: the grid below gives it
+     half the container on a wide screen and less than 880px when the note drops under it.
+     The table and the note that explains it: side by side on a wide screen, on the same two columns as the recent
+     windows above; the note under the table on a narrow one. The 9px above the note puts its first line on the
+     baseline of the table's header row when the two are side by side; stacked, it and the 5px row gap make the
+     usual 14px between a table and its note. */
+  .lb-scoring { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 5px 40px; align-items: start; }
+  .lb-scoring > div.table-scroll, .lb-scoring > p.note { min-width: 0; margin: 0; }
+  .lb-scoring > p.note { padding-top: 9px; }
+  .table-scroll.lb-scores > table.bd-table { min-width: 0; }
+  .lb-scores th[scope="row"] { font-weight: 500; }
+  .lb-scores thead th.num { white-space: normal; }
+
+  /* The recent windows sit side by side on a wide screen. */
+  .lb-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 44px 40px; align-items: start; }
+  .lb-windows > section { min-width: 0; }
+
+  /* Everyone who has taken part: a grid of names, each with tier and points. Same edge rule as the board cards. */
+  .lb-roll { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 165px), 1fr)); list-style: none; margin: 12px 0 20px; padding: 0; border: 1px solid var(--color-line);
+    border-radius: 2px; background: var(--color-panel); overflow: hidden; }
+  .lb-roll > li { min-width: 0; margin: 0 -1px -1px 0; padding: 11px 14px 12px; border-right: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); }
+  .lb-roll a { font-size: 15.5px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
+  .lb-roll-meta { display: block; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  .lb-roll + .more-link { margin-top: -8px; }
+
+  /* The one line for a newcomer, under the rules at the top of the page: what to do, and the way in. */
+  .page-head > div.lb-join { margin: 20px 0 8px; }
+  /* The inset is that of a table cell, so the sentence starts on the text edge of the ranking below it. */
+  .lb-join { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 32px; padding: 14px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
+  .lb-join > p { flex: 1 1 20rem; margin: 0; max-width: none; }
+
+  /* ---- Person page ------------------------------------------------------------------------------------------- */
+
+  .pp-facts { margin-top: 0; }
+  .pp-conflict { margin: 20px 0 0; max-width: 72ch; }
+
+  /* ---- Phones: links that stand alone are 44px targets; links inside rows get the same height without moving the text. */
+  @media (max-width: 640px) {
+    .bd-col-more a { min-height: 44px; }
+    .bd-col-more { padding-top: 0; padding-bottom: 0; }
+    .bd-card a, .lb-roll a, .bd-how a, .pp-facts a { display: inline-block; padding: 11px 0; margin: -11px 0; }
+    /* The meta line of a card is set smaller: a pixel more on each side keeps its links at 44px. */
+    .bd-card .bd-card-meta a { padding: 12px 0; margin: -12px 0; }
+    .lb-join > .btn { width: 100%; }
+    /* The scoring table shows all four columns at 390px: tighter cells between the columns. */
+    .lb-scores :is(th, td) { padding-left: 7px; padding-right: 7px; }
+    .lb-scores :is(th, td):first-child { padding-left: 12px; }
+    .lb-scores :is(th, td):last-child { padding-right: 12px; }
+  }
+}

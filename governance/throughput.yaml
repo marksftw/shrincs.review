@@ -1,0 +1,7 @@
+# Throughput profile assignments (ADR 0020, GOVERNANCE.md "Throughput profiles").
+# Changed only by a maintainer-approved platform PR (CODEOWNERS /governance/**, policy/paths.yaml platform).
+# Each entry: id (GitHub numeric id), login (optional), profile (a name in policy/throughput.yaml), reason,
+# granted_by, granted_at (YYYY-MM-DD), expires (YYYY-MM-DD, required, at most 366 days after granted_at).
+# The profile applies from granted_at up to, not including, the expires day (UTC); after that the person's tier
+# defaults apply again. One entry per id.
+throughput: []
