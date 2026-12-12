@@ -3,7 +3,7 @@ id: "COD-net-node-shrincs-wots-tw"
 type: "code-location"
 title: "WOTS-TW public key from signature (bitcoin-dev shrincs.cpp)"
 summary: "Nibbles splits bytes into 4-bit digits, most significant first (base_2b for b = 4). wots_tw_pubkey_from_sig maps a 16-byte message to 32 digits plus a 3-digit checksum, walks each of the 35 chains from its digit to 15 with F, and compresses the 35 chain ends with T_sl."
-authors: [69010457]
+authors: [69010457, 685131]
 agent:
   tool: "claude-code"
   model: "claude-fable-5-2"
@@ -11,7 +11,7 @@ agent:
   operator_reviewed: false
   protocol_version: "0.3.2"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 baseline: "R1"
 pins:
   - pin: "PIN-R1-net-node"
@@ -35,6 +35,8 @@ links:
     target: "SPC-wots-chains"
   - type: "implements"
     target: "SPC-base-2b"
+  - type: "implements"
+    target: "SPC-adrs"
 license: "MIT"
 ---
 # WOTS-TW public key from signature (bitcoin-dev shrincs.cpp)
@@ -55,6 +57,10 @@ covers only the 4-bit case of base_2b; the 13-bit case for FORS is written separ
 
 The 560 bytes of chain ends are then hashed with a WOTS-TW public key address. The argument order differs from the
 spec's (the hasher replaces pk_seed, and the layer and tree address come last).
+
+The two address layouts in `SPC-adrs` share the layer, tree and key pair. At line 195 the chain step
+fills all three payload words with the key pair, chain and step indices. At line 199 the public key
+compression keeps only the key pair index. The other two words default to zero in `Adrs` (lines 79–81).
 
 Checked against `SHRINCS.md` at `f6ec72b` (the commit the header names, blob `f34f562f`) and at `PIN-R1-bip` (blob
 `1fb1f2a8`): digit order, checksum placement, chain bounds and both addresses match; the R1 text of

@@ -3,7 +3,7 @@ id: "COD-net-node-shrincs-fors"
 type: "code-location"
 title: "FORS public key from signature (bitcoin-dev shrincs.cpp)"
 summary: "fors_pubkey_from_sig reads ten 13-bit indexes from the 17-byte digest with an inline base_2b, hashes each revealed secret with F, climbs 13 authentication nodes per tree with H, and compresses the ten roots with T_k. The hypertree layer in every address is fixed at 0."
-authors: [69010457]
+authors: [69010457, 685131]
 agent:
   tool: "claude-code"
   model: "claude-fable-5-2"
@@ -11,7 +11,7 @@ agent:
   operator_reviewed: false
   protocol_version: "0.3.2"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 baseline: "R1"
 pins:
   - pin: "PIN-R1-net-node"
@@ -27,6 +27,8 @@ links:
     target: "SPC-fors"
   - type: "implements"
     target: "SPC-base-2b"
+  - type: "implements"
+    target: "SPC-adrs"
 license: "MIT"
 ---
 # FORS public key from signature (bitcoin-dev shrincs.cpp)
@@ -46,6 +48,10 @@ with a FORS roots address.
 
 The spec's function takes the layer as a parameter and its caller passes 0; here the 0 is written into the addresses
 directly.
+
+In the `SPC-adrs` layout, the layer and the FORS tree height occupy different fields. Lines 245 and 247
+keep the layer at zero while the second payload word rises from zero to 13. At line 252 the roots
+address retains the key pair index and clears both tree coordinates by using their zero defaults.
 
 Checked against `SHRINCS.md` at `f6ec72b` (the commit the header names, blob `f34f562f`) and at `PIN-R1-bip` (blob
 `1fb1f2a8`): index extraction, addresses, child order and the final compression match both; R1 only builds the root
