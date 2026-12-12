@@ -13,3 +13,11 @@ exceptions:
     granted_by: "Rob1Ham"
     granted_at: "2026-12-12"
     expires: "2027-03-12"
+  - id: 126507215
+    login: "YHAIDAR47"
+    tier: T1
+    reason: "Below the public contribution requirement; granted by the owner on the request in the issue. Starts with documentation, graph curation, specification consistency checks and evidence verification."
+    issue: 589
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-12"
+    expires: "2027-03-12"
