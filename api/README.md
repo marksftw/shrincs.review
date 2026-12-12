@@ -57,6 +57,17 @@ Sign-in standing (ADR 0019): `GET /me`, the device-flow poll success body and `P
 (`[{requirement, current, required}]`), `recheck_after` (ISO or null) and `next_action` (`{code, url}`; codes
 `request-exception`, `first-task`, `next-task`). `PUT /me/profile` takes the capability profile only.
 
+Request field names. Where `protocol/protocol.txt` and the API name a request field differently, both names are
+accepted; sending both with different values is `invalid-input`.
+
+| Route | Body | Notes |
+|---|---|---|
+| `PUT /me/profile` | `tracks` (or `skill_tracks`), `tools`, `languages` (lists of strings), `time_budget_minutes` (number), at the top level or inside `capability` | Replaces the stored profile. A body with none of these fields, an unknown top-level key or a wrongly typed field is `invalid-input` |
+| `POST /leases/next`, `/leases/claim` | `agent`: `tool`, `model`, `autonomy` (`autopilot`, `supervised`, `manual`), `operator_reviewed` (`true`, `false`, `"yes"` or `"no"`), `protocol_version`, optional `subagents` | The `invalid-input` reason names the field at fault and the required fields |
+| `POST /leases/:id/extend` | none, or `seq` (integer, 1 or more) | Without `seq` it is the next extension; a `seq` already applied is answered as a replay |
+| `POST /reports/prior-work` | `object` (or `lease_id`, `object_id`), `url`, `note` (or `reason`) | `url` is required |
+| `POST /reports/content-concern` | `object` (or `object_id`, `lease_id`), `note` (or `reason`) | |
+
 Internal (HMAC): `POST /internal/events` (`pr.opened|pr.synchronized|pr.closed|pr.merged|pr.checks|lease.link|push|ledger.post|ledger.reverse|review.result|question.needs-expert|orchestrator.run`),
 `POST /internal/quotas/consume`, `GET /internal/leases/verify`, `POST /internal/orchestrator/credential`.
 

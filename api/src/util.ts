@@ -102,3 +102,18 @@ export const SEV_RANK: Record<string, number> = { informational: 0, low: 1, medi
 export function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === "string");
 }
+
+/**
+ * One request field that has more than one accepted name (the API's own name and the name protocol.txt gives).
+ * Returns the value sent, or undefined when none of the names is present (null counts as absent). When several
+ * names are sent with different values the request is refused instead of one being picked silently.
+ */
+export function aliased(body: Record<string, unknown>, names: readonly string[]): unknown {
+  const sent = names.filter((n) => body[n] !== undefined && body[n] !== null);
+  const first = sent[0];
+  if (first === undefined) return undefined;
+  const value = body[first];
+  const other = sent.find((n) => canonical(body[n]) !== canonical(value));
+  if (other) throw new ApiError("invalid-input", `${first} and ${other} are the same field and were sent with different values; send one`);
+  return value;
+}

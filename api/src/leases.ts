@@ -45,15 +45,20 @@ const isFindingKind = (ctx: Ctx, kind: string): boolean => ctx.policy.leases.fin
 
 // ---- agent declaration -----------------------------------------------------------------------
 
+const AGENT_FIELDS = "agent needs tool, model, autonomy, operator_reviewed, protocol_version";
+
 export function parseAgent(v: unknown): AgentDeclaration {
   const a = v as Partial<AgentDeclaration> | undefined;
-  if (!a || typeof a !== "object") throw new ApiError("invalid-input", "agent declaration required");
-  if (typeof a.tool !== "string" || !a.tool || a.tool.length > 100) throw new ApiError("invalid-input", "agent.tool");
-  if (typeof a.model !== "string" || !a.model || a.model.length > 100) throw new ApiError("invalid-input", "agent.model");
-  if (!["autopilot", "supervised", "manual"].includes(a.autonomy as string)) throw new ApiError("invalid-input", "agent.autonomy");
-  if (typeof a.operator_reviewed !== "boolean") throw new ApiError("invalid-input", "agent.operator_reviewed");
-  if (typeof a.protocol_version !== "string" || !a.protocol_version) throw new ApiError("invalid-input", "agent.protocol_version");
-  const out: AgentDeclaration = { tool: a.tool, model: a.model, autonomy: a.autonomy as AgentDeclaration["autonomy"], operator_reviewed: a.operator_reviewed, protocol_version: a.protocol_version };
+  if (!a || typeof a !== "object") throw new ApiError("invalid-input", `agent declaration required: ${AGENT_FIELDS}`);
+  const bad = (field: string, want: string): ApiError => new ApiError("invalid-input", `agent.${field}: ${want}; ${AGENT_FIELDS}`);
+  if (typeof a.tool !== "string" || !a.tool || a.tool.length > 100) throw bad("tool", "a string of 1-100 characters");
+  if (typeof a.model !== "string" || !a.model || a.model.length > 100) throw bad("model", "a string of 1-100 characters");
+  if (!["autopilot", "supervised", "manual"].includes(a.autonomy as string)) throw bad("autonomy", "autopilot | supervised | manual");
+  // protocol.txt 6.5 writes the declaration as "yes | no"; both spellings are accepted and stored as a boolean.
+  const reviewed = (a.operator_reviewed as unknown) === "yes" ? true : (a.operator_reviewed as unknown) === "no" ? false : a.operator_reviewed;
+  if (typeof reviewed !== "boolean") throw bad("operator_reviewed", 'true | false (or "yes" | "no")');
+  if (typeof a.protocol_version !== "string" || !a.protocol_version) throw bad("protocol_version", "a string such as the version of the protocol you fetched");
+  const out: AgentDeclaration = { tool: a.tool, model: a.model, autonomy: a.autonomy as AgentDeclaration["autonomy"], operator_reviewed: reviewed, protocol_version: a.protocol_version };
   const subagents = parseSubagents(a.subagents);
   if (subagents.length) out.subagents = subagents;
   return out;
@@ -606,8 +611,9 @@ export function heartbeat(ctx: Ctx, person: number, id: string, body: Record<str
 export function extend(ctx: Ctx, person: number, id: string, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
   return tx(ctx.db, () => {
     const l = holderLease(ctx, person, id);
-    const seq = body.seq;
-    if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1) throw new ApiError("invalid-input", "seq (integer >= 1) required");
+    // protocol.txt 5.5 sends no body: without "seq" this is the next extension, as heartbeat does for its own seq.
+    const seq = body.seq ?? l.ext_seq + 1;
+    if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1) throw new ApiError("invalid-input", "seq must be an integer >= 1 when sent");
     if (seq <= l.ext_seq) return { lease: leasePublic(ctx, l), replayed: true };
     if (l.state !== "active") throw new ApiError("invalid-input", `lease-${l.state}`);
     const now = ctx.now();

@@ -13,22 +13,49 @@ import { effectiveTier, isBadge, isMaintainer, limits, personRow, publicImplemen
 import { importRepo, recordReviewHistory } from "./tasks.ts";
 import { offerFor, operatorAudit, operatorAuditEntries, pendingRoster, reservations, reserve, verifyFixed } from "./implementers.ts";
 import { EMERGENCY_MAX_DAYS } from "./throughput.ts";
-import { ApiError, DAY, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
+import { ApiError, DAY, HOUR, TIER_RANK, aliased, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
 
 /** Fields the capability profile no longer accepts (ADR 0019: no employer, funder or author-tie self-declarations). */
 const DROPPED_PROFILE_FIELDS = ["employers", "funders", "shrincs_author_ties"];
 
-/** PUT /me/profile: the capability profile only (tracks, tools, time budget, languages). */
+/** The capability fields, each with the names it is accepted under (the first is the stored name). */
+const PROFILE_FIELDS = {
+  tracks: ["tracks", "skill_tracks"],
+  tools: ["tools"],
+  time_budget_minutes: ["time_budget_minutes"],
+  languages: ["languages"],
+} as const;
+const PROFILE_NAMES: readonly string[] = Object.values(PROFILE_FIELDS).flat();
+const PROFILE_HELP = `send ${PROFILE_NAMES.join(", ")} (top level or inside capability)`;
+
+/**
+ * PUT /me/profile: the capability profile only (tracks, tools, time budget, languages). The fields are accepted
+ * inside `capability` (the original shape) or at the top level, and `skill_tracks` (protocol.txt 3.6) is another
+ * name for `tracks`. A body with no recognised field, an unknown top-level key or a wrongly typed field is refused.
+ */
 export function updateProfile(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
   const dropped = DROPPED_PROFILE_FIELDS.filter((f) => f in body);
   if (dropped.length) throw new ApiError("invalid-input", `${dropped.join(", ")}: no longer collected (ADR 0019); send capability only`);
-  const cap = (body.capability ?? {}) as Record<string, unknown>;
-  const capability = {
-    tracks: isStringArray(cap.tracks) ? cap.tracks : [],
-    tools: isStringArray(cap.tools) ? cap.tools : [],
-    time_budget_minutes: typeof cap.time_budget_minutes === "number" ? cap.time_budget_minutes : null,
-    languages: isStringArray(cap.languages) ? cap.languages : [],
+  const unknown = Object.keys(body).filter((k) => k !== "capability" && !PROFILE_NAMES.includes(k));
+  if (unknown.length) throw new ApiError("invalid-input", `unknown profile field: ${unknown.slice(0, 5).map((k) => k.slice(0, 40)).join(", ")}; ${PROFILE_HELP}`);
+  const nested = body.capability ?? {};
+  if (typeof nested !== "object" || Array.isArray(nested)) throw new ApiError("invalid-input", `capability must be an object; ${PROFILE_HELP}`);
+  const cap = nested as Record<string, unknown>;
+  // One flat view: "capability.<name>" for the nested fields, "<name>" for the top-level ones.
+  const sent: Record<string, unknown> = { ...Object.fromEntries(PROFILE_NAMES.map((n) => [`capability.${n}`, cap[n]])), ...body, capability: undefined };
+  const field = (names: readonly string[]): unknown => aliased(sent, [...names.map((n) => `capability.${n}`), ...names]);
+  const list = (names: readonly string[]): string[] | undefined => {
+    const v = field(names);
+    if (v !== undefined && !isStringArray(v)) throw new ApiError("invalid-input", `${names[0]} must be a list of strings`);
+    return v;
   };
+  const tracks = list(PROFILE_FIELDS.tracks);
+  const tools = list(PROFILE_FIELDS.tools);
+  const languages = list(PROFILE_FIELDS.languages);
+  const budget = field(PROFILE_FIELDS.time_budget_minutes);
+  if (budget !== undefined && typeof budget !== "number") throw new ApiError("invalid-input", "time_budget_minutes must be a number");
+  if (tracks === undefined && tools === undefined && languages === undefined && budget === undefined) throw new ApiError("invalid-input", `no profile field; ${PROFILE_HELP}`);
+  const capability = { tracks: tracks ?? [], tools: tools ?? [], time_budget_minutes: budget ?? null, languages: languages ?? [] };
   return tx(ctx.db, () => {
     const p = requirePerson(ctx, person);
     run(ctx.db, "UPDATE people SET capability = ?, updated_at = ? WHERE id = ?", JSON.stringify(capability), iso(ctx.now()), person);
@@ -113,11 +140,14 @@ export function myLedger(ctx: Ctx, person: number): Record<string, unknown> {
 // ---- reports (REQ-556, REQ-573) -------------------------------------------------------------------------
 
 export function report(ctx: Ctx, person: number, kind: "prior-work" | "content-concern", body: Record<string, unknown>, requestId: string): Record<string, unknown> {
-  const object = body.object;
-  if (typeof object !== "string" || !/^[A-Za-z]+-[A-Za-z0-9-#]+$/.test(object)) throw new ApiError("invalid-input", "object id");
+  // protocol.txt 5.7 sends "lease_id" and 9.3 sends "object_id"; "object" is the original name. All are accepted.
+  const object = aliased(body, ["object", "object_id", "lease_id"]);
+  if (typeof object !== "string" || !/^[A-Za-z]+-[A-Za-z0-9-#]+$/.test(object)) throw new ApiError("invalid-input", "object id (object, object_id or lease_id)");
   const url = typeof body.url === "string" ? body.url : null;
   if (kind === "prior-work" && (!url || !/^https?:\/\//.test(url))) throw new ApiError("invalid-input", "url required");
-  const note = typeof body.note === "string" ? body.note.slice(0, 3000) : null;
+  // protocol.txt 9.3 names the free text "reason"; "note" is the original name. Both are accepted.
+  const text = aliased(body, ["note", "reason"]);
+  const note = typeof text === "string" ? text.slice(0, 3000) : null;
   return tx(ctx.db, () => {
     const now = iso(ctx.now());
     const id = `RPT-${randomToken(8)}`;
