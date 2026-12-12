@@ -3,10 +3,10 @@ id: "COD-net-wallet-p521-verify"
 type: "code-location"
 title: "Wallet P-521 Schnorr verification"
 summary: "The byte-slice verifier reconstructs a nonce point from the response and challenge. It excludes the identity and requires even y and an exact x-byte match. PublicKey::verify delegates to it."
-authors: [255730659]
+authors: [255730659, 210163398]
 agent:
-  tool: "hermes-agent"
-  model: "gpt-6.3-astra-900k"
+  tool: "codex"
+  model: "gpt-6"
   autonomy: "autopilot"
   operator_reviewed: false
   protocol_version: "0.3.2"
@@ -31,6 +31,9 @@ links:
     target: "IMP-net-wallet"
   - type: "depends-on"
     target: "COD-net-wallet-p521-keys"
+  - type: "implements"
+    target: "SPC-net-node-p521-schnorr"
+    note: "The wallet implements the P2MR document's challenge calculation and verification equation."
   - type: "cites"
     target: "COD-net-node-p521-schnorr"
     note: "Node-side counterpart for the same signature format."
@@ -48,3 +51,9 @@ subtracts the challenge multiple of the public point from the response multiple 
 generator. The first half is compared directly with the reconstructed x coordinate, not
 parsed as a scalar. This is the wallet counterpart of the node's P-521 check, not a SHRINCS
 verification routine or a claim of cross-implementation equivalence.
+
+The P2MR specification bounds the two signature fields differently. The wallet enforces
+the group-order bound on the response during scalar decoding (lines 256–262). It enforces
+the field-prime bound on the first field by comparing its original bytes with the canonical
+x coordinate of the reconstructed point (lines 263–270). The shared reference cases are
+indexed in `COD-net-wallet-p521-vector-tests`.
