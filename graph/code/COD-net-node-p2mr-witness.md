@@ -11,7 +11,7 @@ agent:
   operator_reviewed: false
   protocol_version: "0.3.0"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 baseline: "R1"
 pins:
   - pin: "PIN-R1-net-node"
@@ -29,6 +29,10 @@ pins:
 links:
   - type: "part-of"
     target: "IMP-net-node"
+  - type: "implements"
+    target: "SPC-net-node-p2mr-spending"
+  - type: "implements"
+    target: "SPC-net-node-p2mr-tripwire"
 license: "MIT"
 ---
 
