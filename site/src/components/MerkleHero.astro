@@ -1,0 +1,68 @@
+---
+// Fig. 1: SHRINCS's unbalanced stateful tree, in the shared figure frame. The server renders one complete frame
+// (lib/merkle.ts, STATIC_TICK: counter 3 mid-signing, counters 0 to 2 spent). public/js/merkle-hero.js
+// (external, CSP-safe) continues from that same frame; without JavaScript, or under prefers-reduced-motion, the
+// frame stays as rendered. The component takes no props: it is used once, on the home page.
+// Sources, linked from the caption: the pinned specification's Overview (a stateful signature is one one-time
+// signature plus the authentication path; it is checked against the stateful root, one of three parts of the
+// 48-byte public key), "WOTS Schemes" (two signatures from one one-time key allow forgeries) and "On Managing
+// State" (the counter only moves forward, and the next one is stored before a signature is returned: the readout's
+// line at the signing step); AGENTS.md section 2.7 for the two signature sizes.
+import Figure from "./Figure.astro";
+import "../styles/merkle.css";
+import { R1_LONGEST, R2_LONGEST, STATIC_TICK, VIEW, frame, nodes } from "../lib/merkle.ts";
+import { agents, spec } from "./shrincs/links.ts";
+
+const N = nodes();
+const byId = Object.fromEntries(N.map((nd) => [nd.id, nd]));
+const f = frame(STATIC_TICK);
+const has = (nodeId: string, s: string) => (f.cls[nodeId] as string[]).includes(s);
+const nodeClass = (nodeId: string) => ["fg-node", ...f.cls[nodeId].map((s) => (s === "hidden" ? "fg-hidden" : `fg-node--${s}`))];
+
+// Source links: the pinned specification (./shrincs/links.ts builds the permalink from the active baseline's pin).
+const sizes = agents("27-shrincs-statefulness-and-signature-sizes");
+
+const root = byId.s0;
+const legend = [
+  ["key", "One-time key"],
+  ["auth", "Sibling hash"],
+  ["path", "Hashed path"],
+  ["spent", "Spent"],
+  ["ok", "Root verified"],
+];
+// The alternative text describes the drawing, not one frame: the readout under it says which step is shown.
+const alt = "An unbalanced Merkle tree with 8 leaves. Each level has one leaf on the right and the rest of the tree on the left, " +
+  "so later leaves sit deeper. A signature uses one leaf, a one-time key, and the sibling hashes on its path up to the root, " +
+  "which is committed in the public key. Used leaves are marked spent. The two lines under the drawing say which step is shown.";
+---
+<Figure id="merkle" n={1} title="Stateful signing · unbalanced Merkle tree" class="mh" data-merkle-hero data-animated="true" data-phase={f.phase} data-tick={STATIC_TICK}>
+  <button slot="controls" type="button" class="fig-btn" data-merkle-toggle aria-label="Pause the animation" hidden>Pause</button>
+  <svg viewBox={`0 0 ${VIEW.w} ${VIEW.h}`} role="img" aria-label={alt}>
+    {N.filter((nd) => nd.parent).map((nd) => { const p = byId[nd.parent!]; return (
+      <line data-edge={nd.id} class:list={["fg-edge", { "fg-edge--on": f.edgeOn.includes(nd.id), "fg-hidden": has(nd.id, "hidden") }]} x1={p.x} y1={p.y} x2={nd.x} y2={nd.y} />
+    ); })}
+    {N.map((nd) => { const s = nd.id === "s0" ? 26 : 20; return (
+      <rect data-node={nd.id} class:list={nodeClass(nd.id)} x={nd.x - s / 2} y={nd.y - s / 2} width={s} height={s} />
+    ); })}
+    {N.filter((nd) => nd.leaf).map((nd) => (
+      <text data-leaf-text={nd.id} class:list={["fg-text fg-mid mh-leaf", { "fg-text--muted": has(nd.id, "spent"), "fg-hidden": has(nd.id, "hidden") }]} x={nd.x} y={nd.y + 16}>{f.leafText[nd.id]}</text>
+    ))}
+    <text class="fg-text fg-end mh-root mh-root--line" x={root.x - 22} y={root.y + 4}>root · committed in the 48 B public key</text>
+    <text class="fg-text fg-end mh-root mh-root--stack" x={root.x - 22} y={root.y - 14}>
+      <tspan x={root.x - 22}>root · committed in the</tspan><tspan x={root.x - 22} dy="1.25em">48 B public key</tspan>
+    </text>
+  </svg>
+  <Fragment slot="readout">
+    <p class="mh-line"><span data-readout-1>{f.r1}</span><span class="mh-sizer" aria-hidden="true">{R1_LONGEST}</span></p>
+    <p class="mh-line"><span data-readout-2>{f.r2}</span><span class="mh-sizer" aria-hidden="true">{R2_LONGEST}</span></p>
+  </Fragment>
+  <Fragment slot="legend">
+    {legend.map(([state, label]) => <span><span class:list={["fig-sw", `fig-sw--${state}`]} aria-hidden="true"></span>{label}</span>)}
+  </Fragment>
+  <Fragment slot="caption">
+    Each signature uses one leaf, a one-time key, plus <a href={spec("overview")}>the sibling hashes on its path to the root</a>:
+    <a href={sizes}>548 bytes at counter 0, about 1,563 bytes at depth 64</a>.
+    <a href={spec("on-managing-state")}>A counter is never used twice</a>: two
+    signatures from one one-time key <a href={spec("wots-schemes")}>let anyone forge new ones</a>.
+  </Fragment>
+</Figure>

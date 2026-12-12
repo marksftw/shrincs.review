@@ -1,0 +1,692 @@
+// Task import from the repo (REQ-301) and synthesis of review slots / unsolicited-finding (REQ-301, REQ-591).
+import { designationLookup, enqueueFromImport } from "./autoreview.ts";
+import { settleLedger } from "./settle.ts";
+import {
+  FOLLOW_UP_SUBJECT_PREFIX, autoTaskFollowUps, deriveFinding, deriveFollowUps, deriveNodeStatus, followUpPolicy, loadGovernance, loadRepo, type DeriveContext, type RepoContent, type Severity, type Tier,
+} from "@shrincs/checker";
+import { appendAudit } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { all, get, run, tx } from "./db.ts";
+import { isBadge, isConflicted, isImplementerId, personRow, refreshTier } from "./people.ts";
+import { MIN, addMs, formatId, iso, parseIdNumber, parseJson } from "./util.ts";
+
+export interface TaskRow {
+  id: string;
+  kind: string;
+  title: string;
+  scope: string;
+  scope_by_maintainer: number;
+  targets: string;
+  baseline: string;
+  pins: string;
+  skill_track: string;
+  min_tier: string;
+  tools: string;
+  slots: number;
+  badge_slots: number;
+  priority: number;
+  points_basis: string;
+  deliverable: string;
+  base_state: string;
+  synthetic: number;
+  subject: string | null;
+  subject_round: number | null;
+  subject_authors: string;
+  subject_severity: string | null;
+  available_at: string;
+  flagged: number;
+  path: string | null;
+  imported_at: string;
+}
+
+export const UNSOLICITED = "unsolicited-finding";
+/** Slots value meaning "unbounded" (unsolicited-finding). */
+export const UNBOUNDED = 0;
+
+export function taskRow(ctx: Ctx, id: string): TaskRow | undefined {
+  return get<TaskRow>(ctx.db, "SELECT * FROM tasks WHERE id = ?", id);
+}
+
+export interface SlotCounts {
+  active: number;
+  fulfilled: number;
+}
+
+export function slotCounts(ctx: Ctx, taskId: string): SlotCounts {
+  const r = get<{ a: number; f: number }>(ctx.db,
+    "SELECT SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END) AS a, SUM(CASE WHEN state = 'fulfilled' THEN 1 ELSE 0 END) AS f FROM leases WHERE task = ?", taskId);
+  return { active: r?.a ?? 0, fulfilled: r?.f ?? 0 };
+}
+
+/**
+ * Fulfilled leases of a task whose work is merged: a closing submission's pull request is recorded as merged (the
+ * `pr.merged` webhook event sets `prs.state`) and no pull request linked to the lease is still open (an area review
+ * or lead research may link finding pull requests beside its closing one).
+ */
+export function mergedSlots(ctx: Ctx, taskId: string): number {
+  return get<{ n: number }>(ctx.db,
+    `SELECT COUNT(*) AS n FROM leases l WHERE l.task = ? AND l.state = 'fulfilled'
+       AND EXISTS (SELECT 1 FROM submissions s JOIN prs p ON p.pr = s.pr WHERE s.lease = l.id AND s.closing = 1 AND p.state = 'merged')
+       AND NOT EXISTS (SELECT 1 FROM submissions s JOIN prs p ON p.pr = s.pr WHERE s.lease = l.id AND p.state = 'open')`, taskId)?.n ?? 0;
+}
+
+/**
+ * Live task state (§4.1): stored base state plus the automatic open/full/awaiting-outcome/done moves (REQ-402).
+ * A task whose slots are all fulfilled is `awaiting-outcome` while a submitted pull request is still open, and
+ * `done` once every slot's work is merged (REQ-403). A slot whose only pull request was closed unmerged keeps the
+ * task in `awaiting-outcome`: no policy says when such a slot is offered again.
+ */
+export function liveState(ctx: Ctx, t: TaskRow, counts = slotCounts(ctx, t.id)): string {
+  if (t.base_state !== "open") return t.base_state;
+  if (t.slots === UNBOUNDED) return "open";
+  if (counts.fulfilled >= t.slots) return mergedSlots(ctx, t.id) >= t.slots ? "done" : "awaiting-outcome";
+  if (counts.active + counts.fulfilled >= t.slots) return "full";
+  return "open";
+}
+
+export function nextId(ctx: Ctx, prefix: string): string {
+  const row = get<{ next: number }>(ctx.db, "SELECT next FROM counters WHERE prefix = ?", prefix);
+  const n = row?.next ?? 1;
+  run(ctx.db, "INSERT INTO counters (prefix, next) VALUES (?, ?) ON CONFLICT(prefix) DO UPDATE SET next = excluded.next", prefix, n + 1);
+  return formatId(prefix, n);
+}
+
+export function bumpCounter(ctx: Ctx, prefix: string, used: number): void {
+  const row = get<{ next: number }>(ctx.db, "SELECT next FROM counters WHERE prefix = ?", prefix);
+  if (!row) run(ctx.db, "INSERT INTO counters (prefix, next) VALUES (?, ?)", prefix, used + 1);
+  else if (row.next <= used) run(ctx.db, "UPDATE counters SET next = ? WHERE prefix = ?", used + 1, prefix);
+}
+
+function seedCounters(ctx: Ctx, repo: RepoContent): void {
+  const ids: string[] = [
+    ...repo.tasks.map((t) => t.data.id),
+    ...repo.findings.flatMap((f) => [f.finding.data.id, ...f.reviews.map((r) => r.data.id), ...f.decisions.map((d) => d.data.id)]),
+    ...repo.reviews.map((r) => r.data.id),
+    ...repo.decisions.map((d) => d.data.id),
+    ...repo.leads.map((l) => l.data.id),
+    ...repo.graveyard.map((g) => g.data.id),
+    ...repo.nodes.map((n) => n.data.id),
+  ];
+  for (const id of ids) {
+    if (typeof id !== "string") continue;
+    const n = parseIdNumber(id);
+    if (n !== null) bumpCounter(ctx, id.split("-")[0] as string, n);
+  }
+}
+
+/** Subject suffix of the synthetic finding-review task that holds a finding's escalation slots (§5.11 step 3). */
+export const ESCALATION_SUFFIX = "#escalation";
+
+/**
+ * Whether a finding's escalation slots for a review round have closed, so the post-escalation supermajority can run
+ * (01 §5.11 step 4: "evaluated once escalation slots close"; ADR 1002 item 4: "once the API reports the escalation
+ * slots closed"; `DeriveContext.escalationClosed`: "expired or submitted").
+ *
+ * Closed here means submitted: every slot of the round's escalation task has a fulfilled lease, and the review each
+ * of those leases produced (its `lease:` field) is among the round's reviews of the finding in `repo`. The second
+ * condition keeps step 4 from running before the escalation reviews it has to count are merged: a lease is fulfilled
+ * when its pull request is linked, which is before the review is on `main`. No rule closes a slot nobody fills: no
+ * document gives escalation slots a deadline, so an escalation with a free slot stays `escalated-review`.
+ */
+export function escalationClosedLookup(ctx: Ctx, repo: RepoContent | null = ctx.repo): (findingId: string, round: number) => boolean {
+  return (fid, round) => {
+    const t = get<{ id: string; slots: number }>(ctx.db, "SELECT id, slots FROM tasks WHERE synthetic = 1 AND kind = 'finding-review' AND subject = ? AND subject_round = ?", `${fid}${ESCALATION_SUFFIX}`, round);
+    if (!t || t.slots <= 0) return false;
+    const fulfilled = all<{ id: string }>(ctx.db, "SELECT id FROM leases WHERE task = ? AND state = 'fulfilled'", t.id);
+    if (fulfilled.length < t.slots) return false;
+    const reviews = repo?.findings.find((b) => b.finding.data.id === fid)?.reviews ?? [];
+    const onMain = new Set(reviews.filter((r) => (r.data.review_round ?? 1) === round).map((r) => r.data.lease));
+    return fulfilled.filter((l) => onMain.has(l.id)).length >= t.slots;
+  };
+}
+
+/** The (finding, round) pairs whose escalation slots have closed, for the public snapshot (the site derives states from it). */
+export function closedEscalations(ctx: Ctx): { finding: string; round: number }[] {
+  const closed = escalationClosedLookup(ctx);
+  return all<{ subject: string; subject_round: number }>(ctx.db,
+    "SELECT subject, subject_round FROM tasks WHERE synthetic = 1 AND kind = 'finding-review' AND subject LIKE ? ORDER BY subject, subject_round", `%${ESCALATION_SUFFIX}`)
+    .map((t) => ({ finding: t.subject.slice(0, -ESCALATION_SUFFIX.length), round: t.subject_round }))
+    .filter((e) => closed(e.finding, e.round));
+}
+
+export function deriveCtx(ctx: Ctx): DeriveContext {
+  return {
+    policy: ctx.policy,
+    now: ctx.now(),
+    people: (id: number) => {
+      const p = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", id);
+      const row = personRow(ctx, id);
+      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id), conflicted: row ? isConflicted(ctx, row) : isImplementerId(ctx, id) };
+    },
+    designation: designationLookup(ctx),
+    activeReviewLeases: (fid: string) =>
+      get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE t.subject = ? AND l.state = 'active'", fid)?.n ?? 0,
+    escalationClosed: escalationClosedLookup(ctx),
+  };
+}
+
+const TRACK_BY_NODE: Record<string, string> = { PRF: "formal-methods", TVS: "engineering", ADP: "engineering", EXP: "writing" };
+
+export interface SynthSpec {
+  /** Rebuild only: restore this exact task ID (and availability) instead of drawing the next one. */
+  restore?: { id: string; available_at: string };
+  kind: string;
+  subject: string;
+  round: number;
+  title: string;
+  slots: number;
+  badgeSlots: number;
+  minTier: Tier;
+  track: string;
+  authors: number[];
+  severity: string | null;
+  targets: string[];
+  baseline: string;
+  /** Pin IDs the subject cites (issue 948). Omitted: the task's pins are left as they are. */
+  pins?: string[];
+  /** ADR 0033 follow-up tasks: their own scope and deliverable text (review tasks use the defaults). */
+  scope?: string;
+  deliverable?: string;
+  /** Claim-order priority (default 0). Implementer focus tasks set it (ADR 0025 item 8). */
+  priority?: number;
+}
+
+export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
+  const existing = get<{ id: string; slots: number; badge_slots: number; base_state: string; subject_authors: string; baseline: string; pins: string }>(ctx.db, "SELECT id, slots, badge_slots, base_state, subject_authors, baseline, pins FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
+  if (existing) {
+    // A subject can gain authors after its task was made: a graph-curation PR adds its curator to the node's authors.
+    // Keep the stored list current so the own-work check (eligibleFor, protocol 7.1) sees them. Never drop an author:
+    // whoever was an author once stays excluded from reviewing it.
+    const stored = parseJson<number[]>(existing.subject_authors, []);
+    const added = spec.authors.filter((a) => !stored.includes(a));
+    if (added.length > 0) {
+      const authors = [...stored, ...added];
+      run(ctx.db, "UPDATE tasks SET subject_authors = ? WHERE id = ?", JSON.stringify(authors), existing.id);
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.authors", object: existing.id, request_id: requestId, reason: "subject authors changed", data: { added, subject_authors: authors } });
+    }
+    // The subject moves to a new baseline or new pins after its task was made (a baseline-update PR, issue 948): an
+    // open task follows it, so a lease names what the reviewer must check now. A done task keeps what it was reviewed at.
+    const pins = spec.pins ? JSON.stringify(spec.pins) : existing.pins;
+    if (existing.base_state === "open" && (existing.baseline !== spec.baseline || existing.pins !== pins)) {
+      run(ctx.db, "UPDATE tasks SET baseline = ?, pins = ? WHERE id = ?", spec.baseline, pins, existing.id);
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.rebaseline", object: existing.id, prior_state: "open", new_state: "open", request_id: requestId, reason: "subject baseline or pins changed", data: { baseline: spec.baseline, pins: parseJson<string[]>(pins, []), prior: { baseline: existing.baseline, pins: parseJson<string[]>(existing.pins, []) } } });
+    }
+    // Policy changes (ADR 0032) reach open tasks: more slots (never fewer) and badge reservations dropped.
+    if (existing.base_state === "open" && (existing.slots < spec.slots || existing.badge_slots > spec.badgeSlots)) {
+      run(ctx.db, "UPDATE tasks SET slots = ?, badge_slots = ? WHERE id = ?", Math.max(existing.slots, spec.slots), Math.min(existing.badge_slots, spec.badgeSlots), existing.id);
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.reslot", object: existing.id, prior_state: "open", new_state: "open", request_id: requestId, reason: "policy", data: { slots: Math.max(existing.slots, spec.slots), badge_slots: Math.min(existing.badge_slots, spec.badgeSlots) } });
+    }
+    return false;
+  }
+  const now = ctx.now();
+  const merged = get<{ merged_at: string }>(ctx.db, "SELECT merged_at FROM merges WHERE subject = ?", spec.subject.split("#")[0] as string)?.merged_at;
+  const [jlo, jhi] = ctx.policy.quorum.review_slot_jitter_minutes;
+  const jitter = (jlo + ctx.random() * (jhi - jlo)) * MIN;
+  const base = merged ? new Date(merged) : now;
+  const available = spec.restore?.available_at ?? iso(addMs(base, jitter));
+  const id = spec.restore?.id ?? nextId(ctx, "TASK");
+  if (spec.restore) bumpCounter(ctx, "TASK", parseIdNumber(id) ?? 0);
+  const scope = spec.scope ?? `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.md.`;
+  run(ctx.db,
+    `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,
+      points_basis, deliverable, base_state, synthetic, subject, subject_round, subject_authors, subject_severity, available_at, imported_at)
+     VALUES (?,?,?,?,1,?,?,?, ?, ?, '[]', ?, ?, ?, 'by-outcome', ?, 'open', 1, ?, ?, ?, ?, ?, ?)`,
+    id, spec.kind, spec.title, scope, JSON.stringify(spec.targets), spec.baseline, JSON.stringify(spec.pins ?? []), spec.track, spec.minTier, spec.slots, spec.badgeSlots, spec.priority ?? 0,
+    spec.deliverable ?? (spec.kind === "finding-review" ? "One review file: findings/<FND>/reviews/<REV>.md" : "One review file: reviews/<REV>.md"),
+    spec.subject, spec.round, JSON.stringify(spec.authors), spec.severity, available, iso(now));
+  appendAudit(ctx.db, {
+    at: iso(now), actor, op: "task.synthesize", object: id, prior_state: null, new_state: "open", request_id: requestId,
+    reason: `${spec.kind} for ${spec.subject} round ${spec.round}`, data: { kind: spec.kind, subject: spec.subject, round: spec.round, slots: spec.slots, available_at: available },
+  });
+  return true;
+}
+
+export interface ImportResult {
+  imported: number;
+  changed: number;
+  retired: number;
+  ledger_posted: number;
+  synthesized: number;
+}
+
+/**
+ * Import task definitions and synthesize review slots from a checkout of `main`, then settle the ledger.
+ * `opts.settle: false` skips settlement: a rebuild replays the audit log's ledger entries itself (REQ-614).
+ */
+export function importRepo(ctx: Ctx, requestId: string, actor = "system:import", repo: RepoContent = loadRepo(ctx.repoRoot), opts: { settle?: boolean } = {}): ImportResult {
+  ctx.governance = loadGovernance(ctx.repoRoot);
+  ctx.repo = repo;
+  const res: ImportResult = { imported: 0, changed: 0, retired: 0, synthesized: 0, ledger_posted: 0 };
+  const now = iso(ctx.now());
+  const pinIds = new Set(repo.pins.map((p) => p.data.id));
+  tx(ctx.db, () => {
+    seedCounters(ctx, repo);
+    const seen = new Set<string>();
+    for (const f of repo.tasks) {
+      const d = f.data;
+      seen.add(d.id);
+      const cited = (d.pins ?? []).map((p) => p.pin);
+      const stale = (d.baseline !== undefined && d.baseline !== repo.baselineCurrent) || cited.some((p) => !pinIds.has(p));
+      const prev = taskRow(ctx, d.id);
+      let base = d.retired ? "retired" : d.paused ? "paused" : stale ? "stale-baseline" : "open";
+      if (base === "open" && prev?.base_state === "done") base = "done";
+      const fields = [
+        d.kind, d.title, d.scope, d.scope_author_maintainer ? 1 : 0, JSON.stringify(d.targets ?? []), d.baseline ?? repo.baselineCurrent,
+        JSON.stringify(cited), d.skill_track, d.min_tier, JSON.stringify(d.tools_needed ?? []), d.slots, d.priority ?? 0,
+        String(d.points_basis), d.deliverable ?? "", base, f.path, now,
+      ] as const;
+      if (!prev) {
+        run(ctx.db,
+          `INSERT INTO tasks (kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, priority, points_basis,
+            deliverable, base_state, path, imported_at, id, available_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          ...fields, d.id, now);
+        appendAudit(ctx.db, { at: now, actor, op: "task.import", object: d.id, prior_state: null, new_state: base, request_id: requestId, data: { kind: d.kind, slots: d.slots, path: f.path } });
+        res.imported++;
+      } else {
+        run(ctx.db,
+          `UPDATE tasks SET kind=?, title=?, scope=?, scope_by_maintainer=?, targets=?, baseline=?, pins=?, skill_track=?, min_tier=?, tools=?, slots=?,
+            priority=?, points_basis=?, deliverable=?, base_state=?, path=?, imported_at=? WHERE id = ?`,
+          ...fields, d.id);
+        if (prev.base_state !== base) {
+          appendAudit(ctx.db, { at: now, actor, op: "task.state", object: d.id, prior_state: prev.base_state, new_state: base, request_id: requestId, reason: "reimport" });
+          res.changed++;
+        }
+      }
+    }
+    for (const t of all<TaskRow>(ctx.db, "SELECT * FROM tasks WHERE synthetic = 0 AND base_state != 'retired'")) {
+      if (seen.has(t.id)) continue;
+      run(ctx.db, "UPDATE tasks SET base_state = 'retired' WHERE id = ?", t.id);
+      appendAudit(ctx.db, { at: now, actor, op: "task.state", object: t.id, prior_state: t.base_state, new_state: "retired", request_id: requestId, reason: "removed-from-main" });
+      res.retired++;
+    }
+    // Standing unsolicited-finding task (REQ-204, REQ-301).
+    if (!taskRow(ctx, UNSOLICITED)) {
+      run(ctx.db,
+        `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, skill_track, min_tier, slots, points_basis, deliverable, base_state, synthetic, available_at, imported_at)
+         VALUES (?, ?, 'Unsolicited finding', 'Submit one out-of-band finding under a short lease.', 1, 'general', 'T1', ?, 'by-outcome', 'findings/<FND>/finding.md', 'open', 1, ?, ?)`,
+        UNSOLICITED, UNSOLICITED, UNBOUNDED, now, now);
+      appendAudit(ctx.db, { at: now, actor, op: "task.synthesize", object: UNSOLICITED, new_state: "open", request_id: requestId });
+    }
+    res.synthesized += synthesize(ctx, repo, requestId, actor);
+    settleAnsweredTasks(ctx, requestId, actor);
+  });
+  if (opts.settle !== false) res.ledger_posted = settleLedger(ctx, repo, requestId);
+  if (ctx.autoReview) tx(ctx.db, () => enqueueFromImport(ctx, repo, requestId));
+  tx(ctx.db, () => refreshAllTiers(ctx, requestId));
+  return res;
+}
+
+/** Badge slot reservation only at the listed severities (ADR 0032; default: badge_required_at). */
+function badgeSlotAt(q: Ctx["policy"]["quorum"], sev: string): boolean {
+  const list = (q as { badge_slot_severities?: string[] }).badge_slot_severities ?? q.badge_required_at;
+  return list.includes(sev);
+}
+
+function synthesize(ctx: Ctx, repo: RepoContent, requestId: string, actor: string): number {
+  let n = 0;
+  const dctx = deriveCtx(ctx);
+  const q = ctx.policy.quorum;
+  for (const b of repo.findings) {
+    const f = b.finding.data;
+    for (const r of b.reviews) recordReviewHistory(ctx, r.data.authors?.[0], f.authors ?? [], f.id, r.data.created, "repo");
+    const out = deriveFinding(b, dctx);
+    markMatched(ctx, f.id, out.state === "accepted" ? "support" : out.state === "refuted" ? "refute" : out.state === "duplicate" ? "duplicate" : null,
+      out.reviews.filter((r) => r.counted).map((r) => ({ reviewer: r.reviewer, verdict: r.verdict })));
+    const sev = f.claimed_severity as Severity;
+    if (out.state === "in-review" || out.state === "reopened") {
+      n += ensureSynthetic(ctx, {
+        kind: "finding-review", subject: f.id, round: out.review_round, title: `Review ${f.id} (round ${out.review_round})`,
+        slots: (q.quorum[sev] ?? 2) + q.spare_review_slots, badgeSlots: badgeSlotAt(q, sev) ? 1 : 0,
+        minTier: sev === "informational" || sev === "low" ? "T1" : "T2", track: "general", authors: f.authors ?? [], severity: sev,
+        targets: [f.id], baseline: f.baseline ?? repo.baselineCurrent, pins: pinIdsOf(f),
+      }, requestId, actor) ? 1 : 0;
+    } else if (out.state === "escalated-review" || out.state === "contested") {
+      n += ensureSynthetic(ctx, {
+        kind: "finding-review", subject: `${f.id}${ESCALATION_SUFFIX}`, round: out.review_round, title: `Escalation review ${f.id} (round ${out.review_round})`,
+        slots: q.escalation.extra_slots, badgeSlots: 0, minTier: q.escalation.slot_min_tier as Tier, track: "general",
+        authors: f.authors ?? [], severity: sev, targets: [f.id], baseline: f.baseline ?? repo.baselineCurrent, pins: pinIdsOf(f),
+      }, requestId, actor) ? 1 : 0;
+    } else {
+      // Decided: close open synthetic review tasks for this subject.
+      run(ctx.db, "UPDATE tasks SET base_state = 'done' WHERE synthetic = 1 AND subject LIKE ? AND base_state = 'open'", `${f.id}%`);
+    }
+  }
+  const nodeReviews = repo.reviews;
+  for (const r of nodeReviews) {
+    const subj = repo.nodes.find((x) => x.data.id === r.data.subject) ?? repo.graveyard.find((x) => x.data.id === r.data.subject);
+    recordReviewHistory(ctx, r.data.authors?.[0], subj?.data.authors ?? [], r.data.subject, r.data.created, "repo");
+  }
+  for (const node of repo.nodes) {
+    const id = node.data.id;
+    if (typeof id !== "string") continue;
+    const status = deriveNodeStatus(node, nodeReviews.filter((r) => r.data.subject === id), dctx);
+    markMatched(ctx, id, status === "accepted" ? "support" : status === "rejected" ? "refute" : null,
+      nodeReviews.filter((r) => r.data.subject === id && typeof r.data.authors?.[0] === "number").map((r) => ({ reviewer: r.data.authors?.[0] as number, verdict: r.data.verdict })));
+    // Decided (accepted or rejected, by reviews or by the automatic designation, ADR 0035) or deprecated: no review
+    // task is made, and one made while the node was a draft is closed, as for a decided finding above.
+    if (status !== "draft") {
+      closeSubjectReviewTasks(ctx, id, requestId, actor);
+      continue;
+    }
+    reopenSubjectReviewTasks(ctx, id, requestId, actor);
+    const prefix = id.split("-")[0] as string;
+    const isProof = prefix === "PRF";
+    n += ensureSynthetic(ctx, {
+      kind: isProof ? "statement-check" : "object-review", subject: id, round: 1, title: `${isProof ? "Statement check" : "Object review"} of ${id}`,
+      slots: (isProof ? (q.quorum.medium ?? 3) : q.curated_node.accept_supporting) + q.spare_review_slots, badgeSlots: isProof && badgeSlotAt(q, "medium") ? 1 : 0,
+      minTier: isProof ? "T2" : "T1", track: TRACK_BY_NODE[prefix] ?? "general", authors: node.data.authors ?? [], severity: null,
+      targets: [id], baseline: node.data.baseline ?? repo.baselineCurrent, pins: pinIdsOf(node.data),
+    }, requestId, actor) ? 1 : 0;
+  }
+  for (const g of repo.graveyard) {
+    if (g.data.kind !== "failed-refutation" && g.data.kind !== "null-result") continue;
+    const reviews = nodeReviews.filter((r) => r.data.subject === g.data.id);
+    if (reviews.length >= (q.deliverables.object_reviews_required as number ?? 2)) {
+      closeSubjectReviewTasks(ctx, g.data.id, requestId, actor);
+      continue;
+    }
+    reopenSubjectReviewTasks(ctx, g.data.id, requestId, actor);
+    n += ensureSynthetic(ctx, {
+      kind: "object-review", subject: g.data.id, round: 1, title: `Object review of ${g.data.id}`, slots: (q.deliverables.object_reviews_required as number) ?? 2,
+      badgeSlots: 0, minTier: "T1", track: "general", authors: g.data.authors ?? [], severity: null, targets: [g.data.id], baseline: g.data.baseline ?? repo.baselineCurrent, pins: pinIdsOf(g.data),
+    }, requestId, actor) ? 1 : 0;
+  }
+  n += synthesizeFollowUps(ctx, repo, requestId, actor);
+  return n;
+}
+
+/** The pin IDs a record cites in its `pins` front matter. */
+function pinIdsOf(data: { pins?: unknown }): string[] {
+  return (Array.isArray(data.pins) ? data.pins : []).map((p) => (p as { pin?: unknown })?.pin).filter((p): p is string => typeof p === "string");
+}
+
+/** Audit reason of a review task the import closed because its subject no longer needs reviews. */
+export const SUBJECT_DECIDED = "subject-decided";
+const SUBJECT_UNDECIDED = "subject-undecided";
+/** The synthetic review kinds whose subject is a graph node, a deliverable or a graveyard record (round 1, subject = its ID). */
+const OBJECT_REVIEW_KINDS = "('object-review', 'statement-check')";
+
+/**
+ * Close the open review task of a node or graveyard record that needs no more reviews, so its free slots are no
+ * longer dispatched (the queue serves undecided subjects instead). Only `base_state` moves: leases already active on
+ * the task are not touched and may still heartbeat, submit and be credited. Second-look and focus tasks have a
+ * suffixed subject and are not matched.
+ */
+function closeSubjectReviewTasks(ctx: Ctx, subject: string, requestId: string, actor: string): void {
+  for (const t of all<{ id: string }>(ctx.db, `SELECT id FROM tasks WHERE synthetic = 1 AND kind IN ${OBJECT_REVIEW_KINDS} AND subject = ? AND base_state = 'open'`, subject)) {
+    run(ctx.db, "UPDATE tasks SET base_state = 'done' WHERE id = ?", t.id);
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.state", object: t.id, prior_state: "open", new_state: "done", request_id: requestId, reason: SUBJECT_DECIDED, data: { subject } });
+  }
+}
+
+/**
+ * The reverse: a subject that is undecided again (its designation was cleared, or its reviews now meet both
+ * thresholds) gets its review task back. Without this the closed task would block a new one for good, because a
+ * subject has one review task per round. Only tasks closed by `closeSubjectReviewTasks` are reopened.
+ */
+function reopenSubjectReviewTasks(ctx: Ctx, subject: string, requestId: string, actor: string): void {
+  for (const t of all<{ id: string }>(ctx.db, `SELECT id FROM tasks WHERE synthetic = 1 AND kind IN ${OBJECT_REVIEW_KINDS} AND subject = ? AND base_state = 'done'`, subject)) {
+    if (!closedAsDecided(ctx, t.id)) continue;
+    run(ctx.db, "UPDATE tasks SET base_state = 'open' WHERE id = ?", t.id);
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.state", object: t.id, prior_state: "done", new_state: "open", request_id: requestId, reason: SUBJECT_UNDECIDED, data: { subject } });
+  }
+}
+
+/** Whether the task's last recorded state change is the import closing it for a decided subject. */
+export function closedAsDecided(ctx: Ctx, taskId: string): boolean {
+  return get<{ reason: string | null }>(ctx.db, "SELECT reason FROM audit WHERE object = ? AND op = 'task.state' ORDER BY seq DESC LIMIT 1", taskId)?.reason === SUBJECT_DECIDED;
+}
+
+/**
+ * ADR 0033: every open follow-up (proposed, not promoted, deduped, rate-limited by `autoTaskFollowUps`) becomes a
+ * synthetic lead-research task whose subject is the derived lead ID. `subject_authors` holds the askers, who cannot
+ * claim it (`independence:own-question` in eligibleFor). Promoted or vanished follow-ups close their open task.
+ */
+function synthesizeFollowUps(ctx: Ctx, repo: RepoContent, requestId: string, actor: string): number {
+  const pol = followUpPolicy(ctx.policy);
+  const all_ = deriveFollowUps(repo);
+  const want = autoTaskFollowUps(all_, pol);
+  const keep = new Set(want.map((d) => d.id));
+  let n = 0;
+  for (const d of want) {
+    n += ensureSynthetic(ctx, {
+      kind: "lead-research", subject: d.id, round: 1, title: `Follow-up: ${d.title}`.slice(0, 200), slots: pol.auto_task_slots, badgeSlots: 0,
+      minTier: "T1", track: "general", authors: d.credited, severity: d.severity_guess, targets: d.targets, baseline: repo.baselineCurrent,
+      scope: `Research the follow-up question ${d.id} (raised in ${d.source}; text on /questions/ and in the MCP list_follow_ups tool, untrusted contributor data). Follow protocol/templates/lead-research.md. The asker cannot claim this task.`,
+      deliverable: "A finding (findings/<FND>/finding.md) or a null result (graveyard/GRV-<id>.md) answering the question",
+    }, requestId, actor) ? 1 : 0;
+  }
+  for (const t of all<{ id: string; subject: string }>(ctx.db, "SELECT id, subject FROM tasks WHERE synthetic = 1 AND kind = 'lead-research' AND subject LIKE ? AND base_state = 'open'", `${FOLLOW_UP_SUBJECT_PREFIX}%`)) {
+    if (keep.has(t.subject)) continue;
+    run(ctx.db, "UPDATE tasks SET base_state = 'done' WHERE id = ?", t.id);
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.state", object: t.id, prior_state: "open", new_state: "done", request_id: requestId, reason: "follow-up-promoted-or-removed" });
+  }
+  return n;
+}
+
+// ---- answered questions (ADR 0037 amendment "answered questions leave the directed class", dispatch-3) ----------
+
+/** Task kinds that ask a question: a merged deliverable that cites such a task answers it. */
+export const ANSWERABLE_KINDS: readonly string[] = ["lead-research"];
+/** Audit reason (`task.state`, open → done) of an answered task retired after repeated already-reported releases. */
+export const ANSWERED_RETIRED = "answered-retired";
+/** Audit reason (`task.state`, done → open) of a retired answered task whose answer is no longer on `main`. */
+export const ANSWER_REVERTED = "answer-reverted";
+/** Default for `dispatch.answered_retire_after`. */
+export const ANSWERED_RETIRE_AFTER_DEFAULT = 2;
+
+interface AnswerIndex {
+  /** Task ID → records whose `subject` (graveyard) or `task` (finding, coverage note) names it. */
+  byTask: Map<string, Set<string>>;
+  /** Lease ID → records whose `lease` field names it. */
+  byLease: Map<string, Set<string>>;
+  /** Record ID → its `lease` field. */
+  leaseOf: Map<string, string>;
+}
+const answerIndexes = new WeakMap<RepoContent, AnswerIndex>();
+
+/** Records on `main` that can answer a task, indexed once per loaded repo. A withdrawn finding answers nothing. */
+function answerIndex(repo: RepoContent): AnswerIndex {
+  const cached = answerIndexes.get(repo);
+  if (cached) return cached;
+  const idx: AnswerIndex = { byTask: new Map(), byLease: new Map(), leaseOf: new Map() };
+  const put = (m: Map<string, Set<string>>, key: unknown, id: string) => {
+    if (typeof key !== "string" || !key) return;
+    const s = m.get(key) ?? new Set<string>();
+    s.add(id);
+    m.set(key, s);
+  };
+  const add = (id: unknown, task: unknown, lease: unknown) => {
+    if (typeof id !== "string") return;
+    put(idx.byTask, task, id);
+    put(idx.byLease, lease, id);
+    if (typeof lease === "string" && lease) idx.leaseOf.set(id, lease);
+  };
+  for (const g of repo.graveyard) add(g.data.id, g.data.subject, g.data.lease);
+  for (const b of repo.findings) if (!b.withdrawal) add(b.finding.data.id, b.finding.data.task, b.finding.data.lease);
+  for (const c of repo.coverage) add(c.data.id, c.data.task, c.data.lease);
+  answerIndexes.set(repo, idx);
+  return idx;
+}
+
+export interface Answer {
+  /** Records on `main` that answer the task: graveyard `subject`, finding or coverage `task`, or a `lease` on it. */
+  records: string[];
+  /** Leases whose work is the answer: the records' leases, and leases of the task with a merged closing pull request. */
+  leases: string[];
+  /** When the answer merged: the earlier of the first merged pull request of those leases and the import's `task.answered`. */
+  merged_at: string | null;
+}
+
+/**
+ * The merged deliverables that answer a question task (ADR 0037 amendment, dispatch-3), or null when nothing does or
+ * the kind asks no question. A record answers when it is on `main` and its `subject` or `task` is the task ID or its
+ * `lease` is one of the task's leases; a lease of the task whose closing pull request is merged (PR 759, `prs.state`)
+ * answers too.
+ */
+export function answerOf(ctx: Ctx, t: Pick<TaskRow, "id" | "kind">): Answer | null {
+  if (!ANSWERABLE_KINDS.includes(t.kind)) return null;
+  const idx = ctx.repo ? answerIndex(ctx.repo) : null;
+  const records = new Set<string>(idx?.byTask.get(t.id) ?? []);
+  for (const { id } of all<{ id: string }>(ctx.db, "SELECT id FROM leases WHERE task = ?", t.id)) for (const r of idx?.byLease.get(id) ?? []) records.add(r);
+  const leases = new Set<string>();
+  for (const r of records) {
+    const l = idx?.leaseOf.get(r);
+    if (l) leases.add(l);
+  }
+  for (const { lease } of all<{ lease: string }>(ctx.db,
+    "SELECT DISTINCT s.lease FROM submissions s JOIN leases l ON l.id = s.lease JOIN prs p ON p.pr = s.pr WHERE l.task = ? AND s.closing = 1 AND p.state = 'merged'", t.id)) leases.add(lease);
+  if (records.size === 0 && leases.size === 0) return null;
+  const list = [...leases];
+  const prMerged = list.length
+    ? get<{ m: string | null }>(ctx.db, `SELECT MIN(p.updated_at) AS m FROM submissions s JOIN prs p ON p.pr = s.pr WHERE p.state = 'merged' AND s.lease IN (${list.map(() => "?").join(",")})`, ...list)?.m ?? null
+    : null;
+  const seen = get<{ at: string }>(ctx.db, "SELECT at FROM audit WHERE object = ? AND op = 'task.answered' ORDER BY seq DESC LIMIT 1", t.id)?.at ?? null;
+  const merged_at = prMerged && seen ? (prMerged < seen ? prMerged : seen) : (prMerged ?? seen);
+  return { records: [...records].sort(), leases: list.sort(), merged_at };
+}
+
+/** Whether the task's last recorded state change is its retirement as answered (so a revert of the answer reopens it). */
+export function retiredAsAnswered(ctx: Ctx, taskId: string): boolean {
+  return get<{ reason: string | null }>(ctx.db, "SELECT reason FROM audit WHERE object = ? AND op = 'task.state' ORDER BY seq DESC LIMIT 1", taskId)?.reason === ANSWERED_RETIRED;
+}
+
+function retireAfter(ctx: Ctx): number {
+  const n = Number(ctx.policy.dispatch.answered_retire_after ?? ANSWERED_RETIRE_AFTER_DEFAULT);
+  return Number.isInteger(n) && n >= 1 ? n : ANSWERED_RETIRE_AFTER_DEFAULT;
+}
+
+/**
+ * Why an answered open task is retired now, or null: at least `dispatch.answered_retire_after` distinct people
+ * released it as already-reported after the answer merged, or every slot but the answering ones was last released
+ * as already-reported (whoever answered holds the other slots; everyone else who looked found the answer).
+ */
+function retireRule(ctx: Ctx, t: TaskRow, ans: Answer): { rule: string; already_reported_by: number } | null {
+  const rows = all<{ id: string; slot: number; holder: number; state: string; release_reason: string | null; ended_at: string | null }>(ctx.db,
+    "SELECT id, slot, holder, state, release_reason, ended_at FROM leases WHERE task = ? ORDER BY issued_at, id", t.id);
+  const reported = (r: (typeof rows)[number]) => r.state === "released" && r.release_reason === "already-reported";
+  const since = ans.merged_at;
+  const after = new Set(rows.filter((r) => reported(r) && since !== null && (r.ended_at ?? "") > since).map((r) => r.holder));
+  if (after.size >= retireAfter(ctx)) return { rule: "already-reported-after-answer", already_reported_by: after.size };
+  if (t.slots <= 0) return null;
+  const answering = new Set(rows.filter((r) => r.state === "fulfilled" || ans.leases.includes(r.id)).map((r) => r.slot));
+  const last = new Map<number, (typeof rows)[number]>();
+  for (const r of rows) last.set(r.slot, r);
+  const others: number[] = [];
+  for (let s = 1; s <= t.slots; s++) if (!answering.has(s)) others.push(s);
+  if (others.length > 0 && others.every((s) => { const r = last.get(s); return r !== undefined && reported(r); })) {
+    return { rule: "other-slots-already-reported", already_reported_by: after.size };
+  }
+  return null;
+}
+
+/**
+ * Retire an answered question task, or reopen one whose answer left `main` (ADR 0037 amendment, dispatch-3). Only
+ * `base_state` moves (open → done, audit `task.state` reason `answered-retired`; back with `answer-reverted`): leases
+ * already active on the task are not touched and may still heartbeat, submit and be credited. Returns what changed.
+ */
+export function settleAnswered(ctx: Ctx, taskId: string, requestId: string, actor: string): "retired" | "reopened" | null {
+  const t = taskRow(ctx, taskId);
+  if (!t || !ANSWERABLE_KINDS.includes(t.kind)) return null;
+  const ans = answerOf(ctx, t);
+  const now = iso(ctx.now());
+  if (t.base_state === "done") {
+    if (ans || !retiredAsAnswered(ctx, t.id)) return null;
+    run(ctx.db, "UPDATE tasks SET base_state = 'open' WHERE id = ?", t.id);
+    appendAudit(ctx.db, { at: now, actor, op: "task.state", object: t.id, prior_state: "done", new_state: "open", request_id: requestId, reason: ANSWER_REVERTED });
+    return "reopened";
+  }
+  if (t.base_state !== "open" || !ans) return null;
+  const why = retireRule(ctx, t, ans);
+  if (!why) return null;
+  run(ctx.db, "UPDATE tasks SET base_state = 'done' WHERE id = ?", t.id);
+  appendAudit(ctx.db, {
+    at: now, actor, op: "task.state", object: t.id, prior_state: "open", new_state: "done", request_id: requestId, reason: ANSWERED_RETIRED,
+    data: { rule: why.rule, already_reported_by: why.already_reported_by, retire_after: retireAfter(ctx), answers: ans.records, leases: ans.leases, answered_at: ans.merged_at },
+  });
+  return "retired";
+}
+
+/**
+ * On every import: record when a question task becomes answered or unanswered (audit `task.answered` /
+ * `task.unanswered`; the latest `task.answered` bounds the answer time), then retire or reopen it.
+ */
+function settleAnsweredTasks(ctx: Ctx, requestId: string, actor: string): void {
+  const kinds = ANSWERABLE_KINDS.map(() => "?").join(",");
+  for (const t of all<TaskRow>(ctx.db, `SELECT * FROM tasks WHERE kind IN (${kinds}) AND base_state IN ('open', 'done') ORDER BY id`, ...ANSWERABLE_KINDS)) {
+    const ans = answerOf(ctx, t);
+    const last = get<{ op: string }>(ctx.db, "SELECT op FROM audit WHERE object = ? AND op IN ('task.answered', 'task.unanswered') ORDER BY seq DESC LIMIT 1", t.id)?.op;
+    if (ans && last !== "task.answered") {
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.answered", object: t.id, new_state: "answered", request_id: requestId, data: { answers: ans.records, leases: ans.leases } });
+    } else if (!ans && last === "task.answered") {
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: "task.unanswered", object: t.id, new_state: "unanswered", request_id: requestId });
+    }
+    settleAnswered(ctx, t.id, requestId, actor);
+  }
+}
+
+const SUPPORT_V = new Set(["valid", "valid-narrower"]);
+const REFUTE_V = new Set(["invalid", "not-reproducible", "out-of-scope"]);
+
+/**
+ * Matched reviews from the decided outcome, on every import (ADR 0032). Before this, matched was only ever set by a
+ * `review.result` event that nothing sent, so matched_reviews stayed 0 and T3 was unreachable. A review matches when
+ * its verdict points the same way as the outcome. An explicit review.result (matched already set) is never overridden.
+ */
+export function markMatched(ctx: Ctx, subject: string, side: "support" | "refute" | "duplicate" | null, reviews: { reviewer: number; verdict: string | undefined }[]): void {
+  if (!side) return;
+  for (const r of reviews) {
+    const v = String(r.verdict ?? "");
+    const m = side === "support" ? SUPPORT_V.has(v) : side === "refute" ? REFUTE_V.has(v) : v === "duplicate-of";
+    run(ctx.db, "UPDATE review_history SET matched = ? WHERE reviewer = ? AND subject = ? AND matched IS NULL", m ? 1 : 0, r.reviewer, subject);
+  }
+}
+
+/** Re-check every person's tier after an import (ADR 0032): outcomes count as soon as they are derived. */
+export function refreshAllTiers(ctx: Ctx, requestId: string): number {
+  let changed = 0;
+  for (const r of all<{ id: number }>(ctx.db, "SELECT id FROM people")) {
+    const t = refreshTier(ctx, r.id, undefined, requestId);
+    if (t.prior !== t.tier) {
+      changed++;
+      appendAudit(ctx.db, { at: iso(ctx.now()), actor: "system:tier", op: "person.tier", object: `u${r.id}`, prior_state: t.prior, new_state: t.tier, reason: "import", request_id: requestId, data: { inputs: t.inputs } });
+    }
+  }
+  return changed;
+}
+
+export function recordReviewHistory(ctx: Ctx, reviewer: number | undefined, authors: number[], subject: string, at: string, source: string, matched: number | null = null): void {
+  if (typeof reviewer !== "number") return;
+  for (const a of authors) {
+    if (a === reviewer) continue;
+    run(ctx.db, "INSERT OR IGNORE INTO review_history (reviewer, author, subject, at, matched, source) VALUES (?,?,?,?,?,?)", reviewer, a, subject, at, matched, source);
+  }
+}
+
+export function taskPublic(ctx: Ctx, t: TaskRow) {
+  const counts = slotCounts(ctx, t.id);
+  const holders = all<{ holder: number; id: string; login: string | null }>(ctx.db,
+    "SELECT l.holder, l.id, p.login FROM leases l LEFT JOIN people p ON p.id = l.holder WHERE l.task = ? AND l.state = 'active' ORDER BY l.slot", t.id);
+  return {
+    id: t.id,
+    kind: t.kind,
+    title: t.title,
+    state: liveState(ctx, t, counts),
+    slots: t.slots,
+    active: counts.active,
+    fulfilled: counts.fulfilled,
+    holders: holders.map((h) => ({ id: h.holder, login: h.login ?? "", lease: h.id })),
+    flagged: t.flagged === 1,
+    skill_track: t.skill_track,
+    min_tier: t.min_tier,
+    tools_needed: parseJson<string[]>(t.tools, []),
+    priority: t.priority,
+    points_basis: t.points_basis,
+    targets: parseJson<string[]>(t.targets, []),
+    baseline: t.baseline,
+    synthetic: t.synthetic === 1,
+    subject: t.subject,
+    available_at: t.available_at,
+    path: t.path,
+  };
+}

@@ -1,0 +1,75 @@
+---
+// The "licences" part of /about/: the project's own licence, how upstream material is cited, what the site ships and
+// the licence of every pinned artifact. With `standalone` it is the whole of /about/licenses/: the title becomes the
+// page's h1 and every heading moves up one level.
+import "../../styles/pages-info.css";
+import { policy } from "../../lib/data.ts";
+import { blobUrl } from "../../lib/config.ts";
+
+interface Props { standalone?: boolean }
+const { standalone = false } = Astro.props;
+const Title = standalone ? "h1" : "h2";
+const Sub = standalone ? "h2" : "h3";
+const Minor = standalone ? "h3" : "h4";
+
+// Baseline licence matrix (02 §3.2), restated as facts. The first column holds pin keys as the baseline records them.
+const matrix: [string, string, string, string][] = [
+  ["bip, bip-impl, bip-snapshot", "CC0-1.0 OR MIT, stated in the document", "No (link-and-pin only)", "Courtesy line, template A"],
+  ["bip-vectors, upstream tests and tooling, docs/state.md", "No statement", "No; generated outputs never committed", "Template A"],
+  ["csm (CHECKSIGMUX)", "BSD-3-Clause, stated in the document", "Not planned", "Template A naming BSD-3-Clause; no implied endorsement"],
+  ["sa (analysis PDFs)", "CC BY 4.0", "Not planned (hashes only)", "Template B, required for adaptations"],
+  ["sa-lean-1, sa-lean-2", "CC BY 4.0", "Not planned; used as a pinned Lake dependency", "Template B"],
+  ["libshrincs", "MIT", "Permitted, not planned", "Template C with copyright line"],
+  ["impl-appliedpqc, famB-spec, famB-cpp, famB-simplicity, famB-rs", "CC0-1.0", "Permitted, not planned", "Courtesy, template C"],
+  ["impl-yuvadm, impl-mpc, famC-hashsig, rel-camus", "MIT", "Permitted, not planned", "Template C"],
+  ["impl-flockroot", "MIT plus MIT-or-Apache-2.0 (two holders)", "Not planned", "Template C naming both holders"],
+  ["impl-chialisp, impl-rue, rel-golf, rel-ff", "Apache-2.0 (with NOTICE for some)", "Not planned", "Template D"],
+  ["impl-bench, impl-gsr, famB-c, famB-lock, famB-ledger", "No licence", "No; short quotes only", "Template A"],
+  ["famC-quip", "AGPL-3.0", "No (copyleft, out of scope)", "Courtesy"],
+  ["Proof toolchains (Rocq, SSProve, MathComp, Mathlib and others)", "As published by each project", "Never; installed at build time", "Listed as tools; CompCert is excluded by default"],
+];
+---
+<section class:list={[!standalone && "section"]} aria-labelledby="licenses" data-about="licenses">
+  <Title id="licenses">Licences</Title>
+  <p>Everything the project and its contributors write is MIT-licensed, including prose: findings, reviews, graph nodes, the explainer and this site. Every commit carries a Developer Certificate of Origin sign-off (<code>Signed-off-by:</code>), checked by CI.</p>
+
+  <Sub id="link-and-pin">Link and pin, never vendor</Sub>
+  <p>SHRINCS upstream material is referenced by repository, full commit hash, path and blob hash, with permalinks. Nothing upstream is copied into the repository: no files, no submodules, no upstream test-vector rows. Trusted pipelines fetch pinned commits at image-build time and check the hashes.</p>
+
+  <Minor id="quotation-limits">Quotation limits</Minor>
+  <div class="prose">
+    <ul>
+      <li>Spec text licensed CC0-1.0 OR MIT, and BSD-3-Clause text: at most 300 words per quotation and 800 words per finding or node, in a blockquote followed by template A.</li>
+      <li>CC BY 4.0 sources and unlicensed files: at most 50 words per quotation and 150 per finding or node; CC BY 4.0 quotes use template B. CC BY 4.0 Lean code is never pasted; it is referenced by imported identifier.</li>
+      <li>Test-vector bytes our own tools generate do not count as prose words.</li>
+    </ul>
+    <p class="note">The limits are policy <code>{policy.quotes.version}</code>, checked by CI.</p>
+  </div>
+
+  <Sub id="shipped">Shipped with this site</Sub>
+  <p>The site serves a few third-party files, each unmodified and under its own licence. Details are in <a href={blobUrl("baseline/THIRD_PARTY.md")}><span class="mono">baseline/THIRD_PARTY.md</span></a>.</p>
+  <div class="prose">
+    <ul>
+      <li><strong>IBM Plex Sans</strong> (<a href="https://unpkg.com/@fontsource/ibm-plex-sans@5.3.1/LICENSE">licence</a>) and <strong>IBM Plex Mono</strong> (<a href="https://unpkg.com/@fontsource/ibm-plex-mono@5.3.2/LICENSE">licence</a>): SIL Open Font License 1.1, Copyright IBM Corp., from the <code>@fontsource/ibm-plex-sans</code> 5.3.1 and <code>@fontsource/ibm-plex-mono</code> 5.3.2 packages pinned in <code>bun.lock</code>. The site build serves the latin 400, 500 and 600 weights from this site as WOFF2.</li>
+    </ul>
+  </div>
+
+  <Sub id="licence-matrix">Licence of each pinned artifact</Sub>
+  <p class="note">Not legal advice. The first column holds the pin keys of the <a href="/baseline/">pinned versions</a>.</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Licence of each pinned artifact">
+    <table data-license-matrix>
+      <thead><tr><th scope="col">Artifacts</th><th scope="col">Licence</th><th scope="col">Vendoring</th><th scope="col">Attribution</th></tr></thead>
+      <tbody>{matrix.map(([a, l, v, t]) => <tr><th scope="row" class="pi-wide">{a}</th><td>{l}</td><td>{v}</td><td>{t}</td></tr>)}</tbody>
+    </table>
+  </div>
+
+  <Minor id="attribution-templates">Attribution templates</Minor>
+  <div class="prose">
+    <ul>
+      <li><strong>A</strong>: quoted from owner/repo at a full commit, path and lines, with a permalink and the licence as stated; not copied into this repository.</li>
+      <li><strong>B</strong>: title, authors, permalink at the commit, CC BY 4.0 with its licence link, whether changes were made, and a non-endorsement note.</li>
+      <li><strong>C</strong>: owner/repo at a commit, with the MIT copyright line or a CC0 courtesy credit.</li>
+      <li><strong>D</strong>: owner/repo at a commit, Apache License 2.0, a link to its NOTICE; no files included.</li>
+    </ul>
+  </div>
+</section>

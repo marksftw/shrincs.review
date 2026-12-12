@@ -1,0 +1,24 @@
+# shrincs host agent: one job per VM, then power off (CONTRACT.md §5, §6).
+# Installed at /etc/systemd/system/shrincs-agent.service; enabled at bake time.
+[Unit]
+Description=shrincs job VM host agent
+Wants=network-online.target
+After=network-online.target nftables.service
+# Never run without the firewall (the agent also checks `nft list table inet shrincs`).
+Requires=nftables.service
+
+[Service]
+Type=exec
+User=root
+ExecStart=/usr/bin/python3 -I /opt/shrincs/agent/shrincs-agent.py
+# One attempt only: a failed agent powers the VM off itself; the reaper handles the job row.
+Restart=no
+# SHRINCS-AGENT lines must reach the serial console (aws ec2 get-console-output).
+StandardOutput=journal+console
+StandardError=journal
+# Longest job class is 90 min; the agent enforces its own wall clock. No systemd timeout.
+TimeoutStartSec=infinity
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
