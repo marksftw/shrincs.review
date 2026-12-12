@@ -1,4 +1,6 @@
 # Allowed signers for protocol tags (git config gpg.ssh.allowedSignersFile protocol/allowed_signers).
 # Format: principals namespaces="git" key. Public keys only. ADR 0028.
 # Current: custodial tag-signing key, from 2026-12-11 (AWS SSM /shrincs/protocol-signing/tag-ssh-secret).
-tags@shrincs.review namespaces="git",valid-after="20261211" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOr9JvclQU2SUVslgVDMDJQ1CygV7bS2NGKxiGo4odoi shrincs.review protocol tag signing (custodial, 2026-12-11)
+# valid-after is one day earlier on purpose: ssh-keygen reads a date without a time zone in the reader's LOCAL time,
+# and the first tags were made early on 2026-12-11 UTC, which is still 2026-12-10 west of UTC (issue 397).
+tags@shrincs.review namespaces="git",valid-after="20261210" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOr9JvclQU2SUVslgVDMDJQ1CygV7bS2NGKxiGo4odoi shrincs.review protocol tag signing (custodial, 2026-12-11)
