@@ -1,0 +1,39 @@
+/* The join line box (components/JoinLine.astro), from the approved mockup: label, line in mono, one primary
+   button, one quiet second action, one reassurance line. Used on the home hero and on /join/. The label (.label),
+   the buttons (.btn, .btn-primary) and the fold (.fold) are the shared ones from global.css. */
+@layer theme, base, components, utilities;
+
+/* The copy button is shown by public/js/copy.js. Where scripts run, it holds its place from the first paint
+   (invisible, not focusable, not announced), so the box and what follows do not move when it appears; with scripts
+   off it takes no room. The base layer and !important are needed to outrank the reset's own
+   "[hidden] { display: none !important }", which sits in that layer. */
+@layer base {
+  @media (scripting: enabled) { .jl .copy-btn[hidden] { display: inline-flex !important; visibility: hidden; } }
+}
+
+@layer components {
+  .jl { margin: 0; min-width: 0; }
+  /* On its own on a page (/join/), the box keeps a readable measure; in the home hero the column sets the width. */
+  .jl:not(.jl--compact) { max-width: 72ch; margin: 24px 0; }
+  .jl-box { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
+  /* The line wraps at a space or after a slash of its address (the component marks those points), never inside a
+     word unless the box is narrower than the longest part. */
+  .jl .jl-line { margin: 0; font-family: var(--font-mono); font-size: 15px; line-height: 1.5; color: var(--color-ink); overflow-wrap: anywhere; user-select: all; }
+  .jl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .jl .jl-note { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
+
+  /* Who can take tasks, and how to check the protocol: quiet, under the box (the shared fold on the home page). */
+  .jl-more { margin: 10px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
+  .jl-more-body { margin-top: 8px; padding: 14px 16px; border: 1px solid var(--color-line); border-radius: 2px; color: var(--color-ink); }
+  .jl-more-body > :first-child { margin-top: 0; }
+  .jl-more-body > :last-child { margin-bottom: 0; }
+  .jl .jl-integrity { margin: 12px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); overflow-wrap: anywhere; }
+  div.jl-more { margin-top: 14px; }
+
+  @media (max-width: 640px) {
+    .jl-box { padding: 14px 14px 16px; gap: 10px; }
+    .jl .jl-line { font-size: 14px; }
+    /* Links inside sentences keep the text flow and still get a taller tap area. */
+    .jl-more-body a:not(.btn) { padding-block: 3px; }
+  }
+}

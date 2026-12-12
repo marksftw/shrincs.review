@@ -1,0 +1,174 @@
+/* The Findings section: /findings/ (the one page of the section), the full lists /questions/, /leads/ and
+   /graveyard/, the facet pages, and the finding, question, lead and node pages. Builds only on the tokens and shared
+   classes of global.css (.page-head, .lede, .section, .section-head, .note, .list-count, .more-link, .empty, .fold,
+   .filter-row, .table-scroll, .kv, .callout, .tag); this file adds what only these pages have. */
+/* Pin Tailwind's layer order: this sheet can load before global.css, and a bare @layer here would otherwise
+   rank "components" below "base" (preflight) and strip padding site-wide. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* ---- Filters of the findings list: rows of plain links ---------------------------------------------------- */
+
+  /* Several filters under each other: the labels share one column, each value list is a shared .filter-row. */
+  .filters { margin: 0 0 16px; padding: 8px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); }
+  .filter-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 28px; margin: 0; }
+  .filter-rows > div { display: contents; }
+  .filter-rows dt { font-size: 14.5px; font-weight: 500; line-height: 32px; color: var(--color-muted); white-space: nowrap; }
+  .filter-rows dd { min-width: 0; margin: 0; font-size: 15px; line-height: 32px; }
+  .filter-rows .filter-row { margin: 0; }
+  .filter-v { overflow-wrap: anywhere; }
+  /* "More filters" folds the other facets away (the shared .fold). */
+  .filter-more > summary { font-size: 14.5px; font-weight: 500; }
+  .filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; margin: 10px 0 6px; padding-top: 12px; border-top: 1px solid var(--color-line); }
+  .filter-form[hidden] { display: none; }
+  .filter-form-note { flex: 1 0 100%; max-width: none; margin: 0; font-size: 14.5px; color: var(--color-muted); }
+  .filter-form label { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--color-muted); }
+  .filter-form select { font-size: 15px; }
+  .filter-form output { font-family: var(--font-mono); font-size: 13.5px; line-height: 36px; color: var(--color-muted); }
+  @media (max-width: 640px) {
+    .filter-rows { grid-template-columns: minmax(0, 1fr); }
+    .filter-rows dt { line-height: 1.5; padding-top: 8px; }
+    .filter-form output { line-height: 44px; }
+  }
+
+  .list-count a { white-space: nowrap; }
+
+  /* ---- Tables of the section -------------------------------------------------------------------------------- */
+
+  /* The title column takes the spare width; identifiers, tags and dates stay on one line. */
+  .table-scroll > table .col-title { min-width: 16rem; }
+  .table-scroll > table .col-date, .table-scroll > table .col-date time { font-family: var(--font-mono); font-size: 13.5px; color: var(--color-muted); white-space: nowrap; }
+  /* The column of long generated identifiers keeps its width while the others give way; it wraps last. */
+  .table-scroll > table th.col-id-long { width: 14.5rem; }
+  .table-scroll > table a[data-person] { white-space: nowrap; }
+  /* From tablets up an identifier link gets a taller target. On phones the 44px rule of global.css (.table-scroll td a) applies. */
+  @media (min-width: 641px) { .table-scroll > table td > a.mono:first-child, .table-scroll > table td > a.id-wrap { display: inline-block; padding: 8px 0; margin: -8px 0; } }
+  .table-scroll.table-narrow { max-width: var(--measure-wide); }
+  .table-scroll > table .cell-note { display: block; margin-top: 2px; font-size: 14px; color: var(--color-muted); }
+  /* A long generated identifier may break once, at the marked point ("LEAD-auto-" / "FND-000001-1"). */
+  .table-scroll td .mono.id-wrap, .id-wrap { white-space: normal; overflow-wrap: normal; }
+  .id-wrap > span { white-space: nowrap; }
+
+  /* Wide screens: room for a claimed severity and its "unverified" mark on one line, so every row is one or two lines. */
+  @media (min-width: 1200px) { #findings-table th.col-sev { width: 23rem; } }
+
+  /* On a phone the findings table becomes stacked rows: identifier and state, the title, then severity and date.
+     Nothing is cut off and nothing scrolls sideways. The table keeps its roles in the markup. */
+  @media (max-width: 640px) {
+    .table-scroll.findings-scroll { overflow: visible; border: 0; border-top: 1px solid var(--color-line); border-radius: 0; background: transparent; }
+    .table-scroll > #findings-table { display: block; min-width: 0; }
+    #findings-table thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #findings-table tbody { display: block; }
+    #findings-table tr { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 6px 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--color-line); }
+    #findings-table tr[hidden] { display: none; }
+    #findings-table td { display: block; min-width: 0; padding: 0; border: 0; }
+    #findings-table td:nth-child(1) { grid-column: 1; grid-row: 1; }
+    #findings-table td:nth-child(3) { grid-column: 2; grid-row: 1; }
+    #findings-table td:nth-child(2) { grid-column: 1 / -1; grid-row: 2; font-size: 16px; }
+    #findings-table td:nth-child(4) { grid-column: 1; grid-row: 3; }
+    #findings-table td:nth-child(5) { grid-column: 2; grid-row: 3; line-height: 24px; }
+    /* The state tag and the date share the right-hand column: both end on its right edge. */
+    #findings-table td:nth-child(3), #findings-table td:nth-child(5) { justify-self: end; text-align: right; }
+    .list-count a { display: inline-flex; align-items: center; min-height: 44px; }
+  }
+
+  /* ---- Row lists: identifier, title, a note and a date, with 1px rules ---------------------------------------- */
+
+  .rowlist { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr) max-content max-content; column-gap: 28px; list-style: none; margin: 16px 0 0; padding: 0; border-top: 1px solid var(--color-line); }
+  .rowlist > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; padding: 11px 0; border-bottom: 1px solid var(--color-line); }
+  .row-id { font-family: var(--font-mono); font-size: 15px; }
+  .row-id a { display: inline-block; padding: 6px 0; margin: -6px 0; }
+  .row-title { min-width: 0; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+  .row-meta { font-size: 14.5px; color: var(--color-muted); }
+  .row-meta a { color: inherit; }
+  .row-meta a:hover { color: var(--color-ink); }
+  .row-date { font-family: var(--font-mono); font-size: 13.5px; color: var(--color-muted); white-space: nowrap; text-align: right; }
+  @media (max-width: 960px) {
+    .rowlist { grid-template-columns: minmax(0, 1fr) max-content; column-gap: 16px; }
+    .rowlist > li { row-gap: 2px; }
+    .row-id { grid-column: 1; grid-row: 1; }
+    .row-date { grid-column: 2; grid-row: 1; }
+    .row-title { grid-column: 1 / -1; grid-row: 2; }
+    .row-meta { grid-column: 1 / -1; grid-row: 3; }
+  }
+
+  /* ---- Record pages: a finding, a question, a lead, a graph node ---------------------------------------------- */
+
+  /* Header: the identifier and what the record is, the title, then the header fields between two rules. */
+  .record-kicker { max-width: none; margin: 0 0 6px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
+  .record-kicker .mono { color: var(--color-ink); font-weight: 500; }
+  .record-head { margin-bottom: 20px; }
+  .record-head > h1 { max-width: 30em; overflow-wrap: anywhere; }
+  .record-fields { display: flex; flex-wrap: wrap; gap: 14px 48px; margin: 0 0 28px; padding: 16px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); }
+  .record-fields > div { min-width: 0; max-width: 100%; }
+  .record-fields dt { margin: 0 0 4px; font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
+  .record-fields dd { margin: 0; font-size: 15.5px; line-height: 1.5; overflow-wrap: anywhere; }
+  .record-fields .field-wide { max-width: 34rem; }
+  @media (max-width: 640px) {
+    .record-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; gap: 14px 20px; }
+    .record-fields .field-wide { grid-column: 1 / -1; max-width: none; }
+  }
+
+  /* Body: sections in one column. Prose keeps to 72ch; definition rows and cards stop a little wider. */
+  .record :is(.kv, .review-list, .entry-list, .untrusted-box) { max-width: var(--measure-wide); }
+  .record > .note:last-child { margin-top: 28px; }
+  .kv dd > .prose-ugc > :first-child { margin-top: 0; }
+  .kv dd > .prose-ugc > :last-child { margin-bottom: 0; }
+  .fact-json { white-space: pre-wrap; }
+  .fact-map { list-style: none; margin: 0; padding: 0; }
+  .fact-map > li + li { margin-top: 2px; }
+  .record .callout { max-width: var(--measure-wide); margin: 20px 0; }
+  .record .callout > h2 { font-size: 18px; margin: 0 0 6px; }
+  .link-list { list-style: none; margin: 10px 0 0; padding: 0; }
+  .link-list > li { padding: 3px 0; overflow-wrap: anywhere; }
+  .link-list a { display: inline-block; padding: 4px 0; }
+  .kv meter { width: 9rem; margin-left: 10px; }
+  .record li > .prose-ugc > p { margin: 4px 0; }
+
+  /* Reviews and decisions: one flat panel each, the facts as definition rows, the reasoning in the reading column. */
+  .review-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 16px; }
+  .review { padding: 18px 22px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .review > h3 { margin: 0 0 6px; }
+  .review > p { margin: 6px 0; }
+  .review > h4 { margin: 16px 0 4px; font-size: 15px; color: var(--color-muted); }
+  .review .kv { margin: 12px 0 4px; font-size: 15.5px; }
+  .review .kv dt, .review .kv dd { padding-top: 7px; padding-bottom: 7px; }
+  @media (max-width: 640px) {
+    .review { padding: 16px; }
+    .review .kv dt { padding-bottom: 0; }
+    .review .kv dd { padding-top: 2px; }
+  }
+
+  /* Graveyard entries: flat rows with a meta line, never deleted, each with its own anchor. */
+  .entry-list { list-style: none; margin: 0; padding: 0; }
+  .entry { padding: 16px 0; border-bottom: 1px solid var(--color-line); }
+  .entry > p { max-width: 72ch; margin: 4px 0 0; }
+  .entry-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; max-width: none; margin: 0; font-size: 14.5px; color: var(--color-muted); }
+  .entry-meta .mono { font-size: 15px; color: var(--color-ink); }
+  .entry-meta a.mono { color: var(--color-accent-text); }
+  .entry-meta time { font-family: var(--font-mono); font-size: 13.5px; }
+  .entry-subject { font-size: 16px; }
+  .entry-summary, .entry-credit { font-size: 15px; color: var(--color-muted); }
+  .entry:target { border-left: 2px solid var(--color-accent); padding-left: 14px; }
+
+  /* Summary rows above a list ("By kind: null-result 1 ..."): the same rows as the filters, without links. */
+  .tally { display: flex; flex-wrap: wrap; gap: 0 22px; list-style: none; margin: 0; padding: 0; }
+  .tally > li { white-space: nowrap; }
+
+  /* ---- Phones: a link outside prose is a 44px target, and no text moves ---------------------------------------- */
+
+  @media (max-width: 640px) {
+    /* A link that is a box of its own: the padding it gains is taken back by its margin. */
+    .row-id a { padding: 11px 0; margin: -11px 0; }
+    .entry-meta > a { padding: 10px 0; margin: -10px 0; }
+    .table-scroll > table .cell-note a { padding: 12px 0; margin: -12px 0; }
+    /* A list of links: each row is as tall as its target, so two targets never overlap. */
+    .link-list > li { padding: 9px 0; }
+    .link-list a { padding: 9px 0; margin: -9px 0; }
+    /* A link inside a line (a header field, a definition row, the meta line of a row or a card): vertical padding on
+       an inline box enlarges the target and leaves the line where it is. 22px - 0.575em above and below makes 44px
+       for a font whose glyph box is 1.15em tall, and a little more for Plex (1.3em). */
+    .record-fields dd a, .row-meta a, .entry-subject a, .entry-credit a, .review > h3 a, .review > p a,
+    [data-implementer-entry] > p a { padding-block: calc(22px - 0.575em); }
+  }
+}

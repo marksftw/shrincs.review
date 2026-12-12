@@ -1,0 +1,133 @@
+---
+// "A stateful signature, byte by byte": the 548 bytes of the smallest stateful SHRINCS signature (state counter 0,
+// unbalanced tree), drawn with the same bar and the same scale as FigStatelessBytes.astro: the bar's full width is
+// the 5,777 bytes of a stateless signature, so the two byte-level pictures can be compared by eye. Two enlargements
+// (the first 20 bytes, then the 33 values of 16 bytes), and the offsets folded away as a table. Static.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   signature = leaf height (1 byte), randomizer (16), leaf index, FXMSS signature ........... `shrincs_sign`, 3233-3237
+//   the leaf index takes ceildiv(min(depth, 64), 8) bytes ..................................... `shrincs_sign`, 3235
+//   FXMSS signature = one-time signature, then one 16-byte sibling hash per level ............. `fxmss_sign`, 2436-2445
+//   one-time signature = a 2-byte counter, then 32 chain values of 16 bytes (514 bytes) ....... "WOTS+C", 1628;
+//                                               `wots_c_sign`, 1765, 1794; "Stateful Constants", 432
+//   the first byte, below 255, marks a stateful signature and is the leaf's height ............ `shrincs_verify`, 3250-3252
+//   a first byte of 255 marks a stateless signature ............................................ `shrincs_verify`, 3293-3296
+//   the randomizer of a stateful signature is derived deterministically ........................ `PRF_msg_sf`
+//   548 smallest stateful, 5,777 stateless ..................................................... "Overview", 87-88
+//   counter 0 selects the right-hand leaf at depth 1 (index 1) ................................. `shrincs_sf_leaf_select`, 3123-3127
+// Computed here from that layout, and marked as such in the figure: every offset, and the first bytes of the next
+// two signatures (253 and 252).
+import Figure from "../Figure.astro";
+import FullSize from "./FullSize.astro";
+import { spec } from "./links.ts";
+import {
+  FXMSS_HEIGHT, HASH_BYTES, INDICATOR_BYTES, OTS_CHAINS, OTS_CHAIN_BYTES, OTS_COUNTER_BYTES, RANDOMIZER_BYTES, SF_MIN, SL_SIZE,
+  fmt, indexBytes, indicator, pathBytes, sfSize, unbalancedLeaf,
+} from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Numbers of the neighbouring figures: the leaf-by-leaf walk, the stateless bytes, the four-chain one-time key. */
+  walkFig?: number | string;
+  statelessFig?: number | string;
+  chainFig?: number | string;
+}
+const { n, id = "fig-stateful-bytes", walkFig, statelessFig, chainFig } = Astro.props;
+
+const leaf = unbalancedLeaf(0, FXMSS_HEIGHT)!; // counter 0: depth 1, index 1
+const IND = indicator(leaf.depth); // 254
+const idx = indexBytes(leaf.depth); // 1
+const sib = pathBytes(leaf.depth); // 16
+const headAt = { ind: 0, rand: INDICATOR_BYTES, index: INDICATOR_BYTES + RANDOMIZER_BYTES };
+const otsAt = headAt.index + idx; // 18: the one-time signature starts here with its 2-byte counter
+const chainsAt = otsAt + OTS_COUNTER_BYTES; // 20
+const sibAt = chainsAt + OTS_CHAIN_BYTES; // 532
+const TOTAL = sibAt + sib;
+const next = [1, 2].map((c) => unbalancedLeaf(c, FXMSS_HEIGHT)!).map((l) => ({ ind: indicator(l.depth), sibs: l.depth }));
+if (TOTAL !== SF_MIN || TOTAL !== sfSize(leaf.depth) || IND !== 254 || leaf.index !== 1 || otsAt !== 18 || chainsAt !== 20 || sibAt !== 532) throw new Error("FigStatefulBytes: the layout does not add up to 548 bytes");
+if (next.map((x) => `${x.ind}/${x.sibs}`).join(" ") !== "253/2 252/3") throw new Error("FigStatefulBytes: the next two signatures are not the ones the note names");
+const chainBlocks = [...Array(OTS_CHAINS).keys()].map((i) => chainsAt + i * HASH_BYTES);
+
+const alt = `A bar drawn to scale. Its full width is the ${fmt(SL_SIZE)} bytes of a stateless signature; the stateful signature at counter 0 fills the first ${TOTAL} of them, under a tenth. `
+  + `Byte 0 is the indicator byte, ${IND}: the leaf's height, which marks the signature as stateful. Bytes 1 to ${headAt.index - 1} are a ${RANDOMIZER_BYTES}-byte randomizer. Byte ${headAt.index} is the leaf index, ${leaf.index}. `
+  + `Bytes ${otsAt} and ${otsAt + 1} are the counter of the one-time signature. Bytes ${chainsAt} to ${sibAt - 1} are ${OTS_CHAINS} chain values of ${HASH_BYTES} bytes. Bytes ${sibAt} to ${TOTAL - 1} are one sibling hash. `
+  + `Two enlargements follow: the first ${chainsAt} bytes (the ${otsAt}-byte header and the counter), one cell a byte, and the remaining ${OTS_CHAINS + leaf.depth} values of ${HASH_BYTES} bytes, one cell a value.`;
+
+const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
+  { drawn: `Byte 0 (1 byte)`, real: `Indicator byte: the leaf's height, ${FXMSS_HEIGHT} minus its depth. Here ${IND}`, src: [["shrincs_verify", spec("shrincs_verify"), true]] },
+  { drawn: `Bytes 1 to ${headAt.index - 1} (${RANDOMIZER_BYTES})`, real: "Randomizer, hashed with the message to give the digest that is signed", src: [["PRF_msg_sf", spec("prf_msg_sf"), true]] },
+  { drawn: `Byte ${headAt.index} (${idx})`, real: `Leaf index: the leaf's place in its level, counted from the left. Here ${leaf.index}`, src: [["shrincs_sign", spec("shrincs_sign"), true]] },
+  { drawn: `Bytes ${otsAt} and ${otsAt + 1} (${OTS_COUNTER_BYTES})`, real: "Counter of the one-time signature, found by grinding; not the state counter", src: [["WOTS+C", spec("wotsc")]] },
+  { drawn: `Bytes ${chainsAt} to ${sibAt - 1} (${OTS_CHAIN_BYTES})`, real: `${OTS_CHAINS} chain values, ${HASH_BYTES} bytes each`, src: [["wots_c_sign", spec("wots_c_sign"), true]] },
+  { drawn: `Bytes ${sibAt} to ${TOTAL - 1} (${sib})`, real: "1 sibling hash", src: [["fxmss_sign", spec("fxmss_sign"), true]] },
+  { drawn: `Total: ${TOTAL} bytes`, real: "The smallest stateful signature", src: [["Overview", spec("overview")]] },
+];
+---
+<Figure id={id} n={n} title="A stateful signature, byte by byte" class="fsl fsy">
+  <div class="ff">
+    <div class="fsl-draw" role="img" aria-label={alt}>
+      <p class="fx-small"><b>Drawn to scale:</b> the bar's full width is {fmt(SL_SIZE)} bytes, a stateless signature{statelessFig !== undefined && <> (Fig. {statelessFig})</>}. This one, at state counter 0, is {TOTAL}.</p>
+
+      <div class="fsy-parts">
+        <span class="fsy-part"><b>{TOTAL} bytes</b></span>
+        <span class="fsy-rest">the rest of a stateless signature's {fmt(SL_SIZE)} bytes: not sent</span>
+      </div>
+      <svg class="fsl-bar" viewBox={`0 0 ${SL_SIZE} 10`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <rect class="fsl-r fsl-r--rest" x="0" y="0" width={SL_SIZE} height="10" />
+        <rect class="fsl-r fsl-r--key" x={otsAt} y="0" width={OTS_COUNTER_BYTES + OTS_CHAIN_BYTES} height="10" />
+        <rect class="fsl-r fsl-r--auth" x={sibAt} y="0" width={sib} height="10" />
+        <rect class="fsl-r fsl-r--plain" x={headAt.rand} y="0" width={otsAt - headAt.rand} height="10" />
+        <rect class="fsl-r fsl-r--ind" x="0" y="0" width={INDICATOR_BYTES} height="10" />
+        <line class="fsl-tick" x1={TOTAL} y1="0" x2={TOTAL} y2="10" />
+      </svg>
+
+      <div class="fsy-zooms">
+        <div class="fsl-zoom">
+          <p class="fsl-zh"><b>Bytes 0 to {chainsAt - 1}</b> <span>the first {chainsAt} bytes; a cell is 1 byte</span></p>
+          <div class="fsl-cells fsy-cells--20">
+            <span class="ff-node ff-node--mark"></span>
+            {[...Array(RANDOMIZER_BYTES).keys()].map(() => <span class="ff-node"></span>)}
+            {[...Array(idx).keys()].map(() => <span class="ff-node fsy-node--index"></span>)}
+            {[...Array(OTS_COUNTER_BYTES).keys()].map(() => <span class="ff-node ff-node--key"></span>)}
+          </div>
+          <p class="fsl-zk"><span class="fig-sw ff-sw--mark"></span><span>byte 0: <b>{IND}</b>, the leaf's height. Anything below {FXMSS_HEIGHT} marks a stateful signature</span></p>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--plain"></span><span>bytes 1 to {headAt.index - 1}: the randomizer</span></p>
+          <p class="fsl-zk"><span class="fig-sw fsy-sw--index"></span><span>byte {headAt.index}: the leaf index, <b>{leaf.index}</b></span></p>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--key"></span><span>bytes {otsAt} and {otsAt + 1}: the counter that starts the one-time signature{chainFig !== undefined && <> (Fig. {chainFig}, last step)</>}</span></p>
+        </div>
+        <div class="fsl-zoom">
+          <p class="fsl-zh"><b>Bytes {chainsAt} to {TOTAL - 1}</b> <span>{OTS_CHAINS + leaf.depth} values of {HASH_BYTES} bytes; a cell is {HASH_BYTES} bytes</span></p>
+          <div class="fsl-cells fsy-cells--33">
+            {chainBlocks.map(() => <span class="ff-node ff-node--key"></span>)}
+            <span class="ff-node ff-node--auth"></span>
+          </div>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--key"></span><span>{OTS_CHAINS} chain values: the one-time signature, one value from each chain</span></p>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--auth"></span><span>1 sibling hash, from the leaf at depth 1 up to the root{walkFig !== undefined && <> (Fig. {walkFig})</>}</span></p>
+        </div>
+        <div class="fsy-side">
+          <p class="fx-h">How a verifier tells the two kinds apart</p>
+          <p>The first byte. <b>{FXMSS_HEIGHT}</b> marks a stateless signature; anything lower is the height of a stateful leaf.</p>
+          <p class="fsy-next">The next two signatures have the same layout except in two places: the indicator byte ({next[0]!.ind}, then {next[1]!.ind}) and the number of sibling hashes ({next[0]!.sibs}, then {next[1]!.sibs}).</p>
+        </div>
+      </div>
+    </div>
+
+    <FullSize summary="Every offset of the 548 bytes, with its source" head={["Offset", "Field"]} rows={rows}>
+      <p class="fx-note">Offsets are computed from the field order in <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>; the specification prints the total.</p>
+    </FullSize>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw ff-sw--mark" aria-hidden="true"></span>Indicator byte</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Randomizer</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>One-time signature: its counter and the values the key reveals</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hashes</span>
+    <span><span class="fig-sw fsy-sw--rest" aria-hidden="true"></span>Size of a stateless signature</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The smallest stateful signature on the scale of a stateless one: an {otsAt}-byte header, a {OTS_COUNTER_BYTES + OTS_CHAIN_BYTES}-byte one-time signature and one sibling hash, {TOTAL} bytes.
+    Source: the layout in <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a> and <a href={spec("fxmss_sign")}><code>fxmss_sign</code></a>;
+    the first byte's meaning is in <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>.
+  </Fragment>
+</Figure>
