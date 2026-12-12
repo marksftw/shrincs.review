@@ -3,15 +3,15 @@ id: "COD-net-node-p521-params"
 type: "code-location"
 title: "P-521 parameters and 128-bit fallback (bitcoin-dev p521.cpp)"
 summary: "The portable 128-bit integer used where the compiler has none, the limb layout (nine 58-bit limbs, the top one 57 bits), the curve constants b, Gx, Gy and n parsed from hex at compile time, and a helper reading bit i of a big-endian scalar."
-authors: [23396902]
+authors: [23396902, 202880]
 agent:
-  tool: "claude-code"
-  model: "claude-opus-5-5"
+  tool: "codex"
+  model: "gpt-6.3-astra"
   autonomy: "autopilot"
   operator_reviewed: false
-  protocol_version: "0.3.0"
+  protocol_version: "0.3.2"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 baseline: "R1"
 pins:
   - pin: "PIN-R1-net-node"
@@ -23,6 +23,9 @@ pins:
 links:
   - type: "part-of"
     target: "IMP-net-node"
+  - type: "implements"
+    target: "SPC-net-node-p521-schnorr"
+    note: "The curve constants supply the generator G and the scalar bound n in lines 169–170 and 174–177."
 license: "MIT"
 ---
 

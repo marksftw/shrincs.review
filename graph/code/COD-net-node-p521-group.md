@@ -3,15 +3,15 @@ id: "COD-net-node-p521-group"
 type: "code-location"
 title: "P-521 point arithmetic (bitcoin-dev p521.cpp)"
 summary: "Points in affine and Jacobian coordinates for y^2 = x^3 - 3x + b: doubling, mixed addition (falling back to doubling, or infinity, when x coordinates match), conversion to affine, and lifting an x coordinate to the point with even y."
-authors: [23396902]
+authors: [23396902, 202880]
 agent:
-  tool: "claude-code"
-  model: "claude-opus-5-5"
+  tool: "codex"
+  model: "gpt-6.3-astra"
   autonomy: "autopilot"
   operator_reviewed: false
-  protocol_version: "0.3.0"
+  protocol_version: "0.3.2"
 created: "2026-12-11"
-updated: "2026-12-11"
+updated: "2026-12-12"
 baseline: "R1"
 pins:
   - pin: "PIN-R1-net-node"
@@ -23,6 +23,15 @@ pins:
 links:
   - type: "part-of"
     target: "IMP-net-node"
+  - type: "implements"
+    target: "SPC-net-node-p521-schnorr"
+    note: "LiftX selects the even-y point in line 172. Point arithmetic supports the equation in lines 177–178."
+  - type: "depends-on"
+    target: "COD-net-node-p521-params"
+    note: "LiftX reads CURVE_B for the curve equation."
+  - type: "depends-on"
+    target: "COD-net-node-p521-field"
+    note: "LiftX checks the coordinate and square root. ToAffine uses field inversion."
 license: "MIT"
 ---
 
