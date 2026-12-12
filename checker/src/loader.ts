@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { parseFrontMatter } from "./frontmatter.ts";
 import { err, type Issue } from "./issues.ts";
@@ -19,8 +19,28 @@ function walk(dir: string, pred: (p: string) => boolean, out: string[] = []): st
   return out;
 }
 
+/** Repo paths in records and issues always use "/", whatever the platform's separator is (Windows: "\\"). */
+export function toPosix(p: string): string {
+  return p.split("\\").join("/");
+}
+
+/** Path of `abs` below `root` with "/" separators. `rel` is injectable so tests can pass `path.win32.relative`. */
+export function repoPath(root: string, abs: string, rel: (from: string, to: string) => string = relative): string {
+  return toPosix(rel(root, abs));
+}
+
+/** Predicate for `walk`: does the file name (not the whole native path) match `re`? `base` is injectable for tests. */
+export function nameMatches(re: RegExp, base: (p: string) => string = basename): (p: string) => boolean {
+  return (p) => re.test(base(p));
+}
+
+/** Adapter records live at crosstest/adapters/ADP-<x>/ADP-<x>.md; `p` may be a native path. */
+export function isAdapterRecord(p: string): boolean {
+  return /\/ADP-[^/]+\/ADP-[^/]+\.md$/.test(toPosix(p));
+}
+
 export function readRecord<F>(root: string, abs: string): RecordFile<F> {
-  const rel = relative(root, abs).split("\\").join("/");
+  const rel = repoPath(root, abs);
   const { data, body } = parseFrontMatter(readFileSync(abs, "utf8"), rel);
   return { path: rel, data: data as F, body };
 }
@@ -36,14 +56,14 @@ function tryRead<F>(root: string, abs: string): RecordFile<F>[] {
   try {
     return [readRecord<F>(root, abs)];
   } catch (e) {
-    const rel = relative(root, abs).split("\\").join("/");
+    const rel = repoPath(root, abs);
     sink.push(err(rel, "schema.front-matter", (e as Error).message.replace(`${rel}: `, "")));
     return [];
   }
 }
 
 function records<F>(root: string, dir: string, re: RegExp): RecordFile<F>[] {
-  return walk(join(root, dir), (p) => re.test(p.split("/").pop() ?? "")).flatMap((p) => tryRead<F>(root, p));
+  return walk(join(root, dir), nameMatches(re)).flatMap((p) => tryRead<F>(root, p));
 }
 
 function readYaml<T>(path: string, fallback: T): T {
@@ -83,12 +103,12 @@ export function loadFindings(root: string): FindingBundle[] {
     const findingRec = tryRead<FindingFrontMatter>(root, findingPath)[0];
     if (!findingRec) continue;
     out.push({
-      dir: relative(root, dir),
+      dir: repoPath(root, dir),
       finding: findingRec,
       reviews: records<ReviewFrontMatter>(root, relative(root, join(dir, "reviews")), /^REV-\d+\.md$/),
       decisions: records<DecisionFrontMatter>(root, relative(root, join(dir, "decisions")), /^DEC-\d+\.md$/),
       withdrawal: existsSync(withdrawalPath) ? tryRead<WithdrawalFrontMatter>(root, withdrawalPath)[0] : undefined,
-      evidence: walk(join(dir, "evidence"), () => true).map((p) => relative(root, p)),
+      evidence: walk(join(dir, "evidence"), () => true).map((p) => repoPath(root, p)),
     });
   }
   return out;
@@ -115,7 +135,7 @@ function loadRepoInner(root: string): RepoContent {
     ...records<CommonFrontMatter>(root, "explainer/modules", /^EXP-.+\.md$/),
     ...records<CommonFrontMatter>(root, "proofs/registry", /^PRF-.+\.md$/),
     ...records<CommonFrontMatter>(root, "crosstest/vectors", /^TVS-.+\.md$/),
-    ...walk(join(root, "crosstest/adapters"), (p) => /\/ADP-[^/]+\/ADP-[^/]+\.md$/.test(p)).map((p) => readRecord<CommonFrontMatter>(root, p)),
+    ...walk(join(root, "crosstest/adapters"), isAdapterRecord).map((p) => readRecord<CommonFrontMatter>(root, p)),
   ];
   return {
     root,

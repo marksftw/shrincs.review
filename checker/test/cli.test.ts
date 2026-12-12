@@ -55,3 +55,41 @@ describe("validate (REQ-565)", () => {
     expect(bad.stderr).toContain("schema.derived-field");
   });
 });
+
+// Issue 389: the gate lints the PR body only once the PR exists, when GitHub has already made the upstream backlink.
+describe("lint-pr-body (REQ-1218, before the PR is opened)", () => {
+  const cli = join(ROOT, "checker/src/cli.ts");
+  const run = (...a: string[]) => spawnSync("bun", [cli, "lint-pr-body", ...a], { encoding: "utf8" });
+  const bodyFile = (text: string) => {
+    const f = join(mkdtempSync(join(tmpdir(), "shrincs-body-")), "body.md");
+    writeFileSync(f, text);
+    return f;
+  };
+  it("fails on a clickable upstream issue or PR link, a mention and a cross-reference", () => {
+    const f = bodyFile("## Untrusted sources consulted\n\nhttps://github.com/SHRINCS/shrincs-bip/issues/29\n\nthanks @someone, see other/repo#12\n");
+    const r = run(f, ROOT);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("error PR body: [notify.upstream-url] line 3");
+    expect(r.stderr).toContain("[notify.mention] line 5");
+    expect(r.stderr).toContain("[notify.cross-ref] line 5");
+    expect(r.stdout).toContain("FAIL: 3 error(s)");
+    const j = JSON.parse(run(f, ROOT, "--json").stdout) as { errors: { rule: string }[] };
+    expect(j.errors.map((e) => e.rule)).toEqual(["notify.upstream-url", "notify.mention", "notify.cross-ref"]);
+  });
+  it("passes when the upstream link is in a code span, and with the default repo root", () => {
+    const f = bodyFile("## Untrusted sources consulted\n\n`https://github.com/SHRINCS/shrincs-bip/issues/29`\n");
+    const r = run(f, ROOT);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^ok: /);
+    expect(spawnSync("bun", [cli, "lint-pr-body", f], { encoding: "utf8", cwd: ROOT }).status).toBe(0);
+  });
+  it("passes the repository's own PR template", () => {
+    expect(run(join(ROOT, ".github/pull_request_template.md"), ROOT).status).toBe(0);
+  });
+  it("exits 2 without a file or with an unreadable one", () => {
+    expect(run().status).toBe(2);
+    const r = run(join(tmpdir(), "shrincs-no-such-body.md"), ROOT);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("cannot read");
+  });
+});

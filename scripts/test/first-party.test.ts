@@ -1,5 +1,6 @@
 // Owner decision 2026-12-11 (ADR 0023, protocol 0.3.0 section 2.3): the clean-room exemption names exactly
-// `shrincsnet/bitcoin-dev` and nothing else, in code, in pins and in the protocol text.
+// `shrincsnet/bitcoin-dev` and nothing else, in code, in pins and in the protocol text. Pins of that repository may
+// carry `first_party: true` in any baseline (one node pin per baseline); no pin of another repository may.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse } from "yaml";
@@ -36,12 +37,23 @@ describe("first-party exemption (ADR 0023)", () => {
     }
   });
 
-  it("only PIN-R1-net-node carries first_party: true", () => {
+  it("first_party: true only on as-deployed pins of the first-party repo, at most one per baseline", () => {
+    // The flag belongs to the repository, not to one baseline: each baseline that pins the node carries it once
+    // (PIN-R1-net-node today; a later baseline's node pin, e.g. PIN-R2-net-node, is equally valid).
     const fp = pins().filter((p) => p.data.first_party === true);
-    expect(fp.map((p) => p.data.id)).toEqual(["PIN-R1-net-node"]);
-    expect(fp[0]!.data.repo).toBe("shrincsnet/bitcoin-dev");
-    expect(fp[0]!.data.lane).toBe("as-deployed");
+    expect(fp.map((p) => p.data.id)).toContain("PIN-R1-net-node");
+    const perBaseline = new Map<string, string[]>();
+    for (const p of fp) {
+      expect(isFirstPartyRepo(String(p.data.repo)), p.path).toBe(true);
+      expect(p.data.repo, p.path).toBe("shrincsnet/bitcoin-dev");
+      expect(p.data.lane, p.path).toBe("as-deployed");
+      expect(validateRecord("baseline-pin", p).filter((i) => i.level === "error"), p.path).toEqual([]);
+      const dir = p.path.split("/")[1]!;
+      perBaseline.set(dir, [...(perBaseline.get(dir) ?? []), String(p.data.id)]);
+    }
+    for (const [dir, ids] of perBaseline) expect(ids, `baseline/${dir}`).toHaveLength(1);
     const node = pins().find((p) => p.data.id === "PIN-R1-net-node")!;
+    expect(node.data.first_party).toBe(true);
     expect(validateRecord("baseline-pin", node).filter((i) => i.level === "error")).toEqual([]);
   });
 
