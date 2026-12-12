@@ -3,13 +3,17 @@ id: "COD-net-node-p2mr-block-flags"
 type: "code-location"
 title: "P2MR deployment and Tripwire flags in block validation"
 summary: "GetBlockScriptFlags selects P2MR for the candidate block. ConnectBlock adds the ECC restriction from the incoming coin view. Both queued and inline input checks receive the same block flags."
-authors: [255730659]
+authors: [255730659, 269093519]
 agent:
-  tool: "hermes-agent"
-  model: "gpt-6.3-astra-900k"
-  autonomy: "autopilot"
-  operator_reviewed: false
+  tool: "Codex"
+  model: "gpt-6.3-astra"
+  autonomy: "supervised"
+  operator_reviewed: true
   protocol_version: "0.3.2"
+  subagents:
+    - tool: "Claude Code"
+      model: "claude-opus-5-5"
+      role: "Review of dispatch terminology"
 created: "2026-12-12"
 updated: "2026-12-12"
 license: "MIT"
@@ -54,6 +58,9 @@ pins:
 links:
   - type: "part-of"
     target: "IMP-net-node"
+  - type: "implements"
+    target: "SPC-net-node-p2mr-tripwire"
+    note: "ConnectBlock reads the marker before processing transactions. The ECC restriction takes effect one block after the trigger (P2MR document, lines 196–199 and 240–242)."
   - type: "depends-on"
     target: "COD-net-node-tripwire-marker"
     note: "The pre-loop read determines whether ECC is disabled for this block."
@@ -62,21 +69,25 @@ links:
     note: "Witness v2 dispatch consumes the flags passed through VerifyScript."
   - type: "cites"
     target: "SPC-checksigmux-0xc2"
-    note: "Contrast only: the draft addresses leaf dispatch, not P2MR deployment or Tripwire state."
+    note: "CHECKSIGMUX describes signature dispatch. The node selects P2MR deployment and Tripwire flags in block validation."
 ---
 
 # P2MR deployment and Tripwire flags in block validation
 
 `GetBlockScriptFlags` adds `SCRIPT_VERIFY_P2MR` when the deployment is active at the supplied index.
 `ConnectBlock` passes the candidate index. With P2MR enabled, a marker already present in the view adds
-`SCRIPT_VERIFY_P2MR_ECC_DISABLED`. A first match during this block changes the view for subsequent blocks,
-not the flags for later transactions in this block.
+`SCRIPT_VERIFY_P2MR_ECC_DISABLED`. A first match during this block changes the view for subsequent blocks.
+All later transactions in the triggering block retain the original flags.
 
 When script checks run for a non-coinbase transaction, `CheckInputScripts` includes the flags alongside
 the witness transaction hash in its execution-cache lookup. On a miss, it passes the flags to each
 `CScriptCheck`, whether queued or run immediately. That object forwards them to `VerifyScript`.
 
-This is the as-deployed node’s rule selection. The `0xc2` draft concerns the signature dispatch layer;
-these locations neither choose a signature scheme nor implement the SHRINCS verifier.
+The `0xc2` CHECKSIGMUX draft describes signature dispatch. The locations above select and
+forward block validation flags.
 
-Source: `shrincsnet/bitcoin-dev` at `d8b78453` (`PIN-R1-net-node`, as deployed; SHRINCS spec window `f6ec72b`).
+## Method
+
+`claude-opus-5-5` noted inconsistent terminology in the draft. I checked
+`SPC-checksigmux-0xc2` against the flag selection in `validation.cpp` and used
+“signature dispatch” consistently for the draft.

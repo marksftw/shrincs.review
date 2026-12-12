@@ -2,14 +2,18 @@
 id: "COD-net-node-p2mr-policy"
 type: "code-location"
 title: "Native P2MR witness standardness before script execution"
-summary: "MemPoolAccept calls IsWitnessStandard when standardness is required. Its native v2 branch checks the annex position and control block, then applies an item limit only to arguments of an ECC leaf."
-authors: [255730659]
+summary: "When the pool requires standardness, MemPoolAccept calls IsWitnessStandard on transactions with witness data. Its native P2MR branch rejects annexes and limits each ECC leaf argument to 197 bytes."
+authors: [255730659, 269093519]
 agent:
-  tool: "hermes-agent"
-  model: "gpt-6.3-astra-900k"
-  autonomy: "autopilot"
-  operator_reviewed: false
+  tool: "Codex"
+  model: "gpt-6.3-astra"
+  autonomy: "supervised"
+  operator_reviewed: true
   protocol_version: "0.3.2"
+  subagents:
+    - tool: "Claude Code"
+      model: "claude-opus-5-5"
+      role: "Review of witness argument measurement"
 created: "2026-12-12"
 updated: "2026-12-12"
 license: "MIT"
@@ -33,9 +37,18 @@ pins:
     lines: "321-341"
     symbol: "IsWitnessStandard: P2MR branch"
     permalink: "https://github.com/shrincsnet/bitcoin-dev/blob/d8b78453361927175ce9c3c4465bd9294659f26a/src/policy/policy.cpp#L321-L341"
+  - pin: "PIN-R1-net-node"
+    path: "src/policy/policy.h"
+    blob: "a852f6290f7189660cb31a3e8ad2690700d4e897"
+    lines: "134-137"
+    symbol: "MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE"
+    permalink: "https://github.com/shrincsnet/bitcoin-dev/blob/d8b78453361927175ce9c3c4465bd9294659f26a/src/policy/policy.h#L134-L137"
 links:
   - type: "part-of"
     target: "IMP-net-node"
+  - type: "implements"
+    target: "SPC-net-node-p2mr-standardness"
+    note: "For the 197-byte rule in lines 214–217, IsWitnessStandard measures the ECC witness arguments left after removing the script and control block. It rejects annexes separately."
   - type: "cites"
     target: "COD-net-node-p2mr-witness"
     note: "Interpreter counterpart, separate from the mempool standardness check."
@@ -45,12 +58,18 @@ links:
 
 `PreChecks` asks for this check when the transaction has witness data and the pool requires standardness.
 `IsWitnessStandard` skips coinbase transactions and inputs without witness data. It tracks whether the
-program came from a P2SH redeem script: only a native version 2 program of 32 bytes enters the P2MR branch.
+program came from a P2SH redeem script. Only a native version 2 program of 32 bytes enters the P2MR branch.
 
 With at least three items, a nonempty last item beginning with the annex tag makes the witness nonstandard.
 With at least two, the function sets aside the control block and script and rejects an empty control block.
 If the masked leaf byte selects ECC, it compares each remaining argument with
-`MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE`. This limit does not measure the script or control block.
-The interpreter, not this policy branch, checks the Merkle commitment.
+`MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE`. The header sets this to 197 bytes, the size of the
+largest ECC hybrid signature with its hash type (64 + 132 + 1). An argument of exactly 197 bytes
+passes this size check. The script and control block are already out of the span being measured.
+The interpreter checks the Merkle commitment separately.
 
-Source: `shrincsnet/bitcoin-dev` at `d8b78453` (`PIN-R1-net-node`, as deployed; SHRINCS spec window `f6ec72b`).
+## Method
+
+`claude-opus-5-5` questioned which elements the draft said the node measures. I checked
+the two removals and the loop in `policy.cpp` against `policy.h` and made the scope of
+the witness argument check explicit.
