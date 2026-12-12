@@ -1782,3 +1782,13 @@ The owner asked for a share image that shows the Merkle tree of the home page in
   `site/src/styles/global.css`, so the image cannot drift from the site.
 - Not changed: the paths, the size caps in `policy/paths.yaml`, the meta tags and their alt text.
 - This closes the "Share image and icons" item under "Left" above.
+
+## Icon is a small Merkle tree (2026-12-12, owner request)
+
+- `scripts/brand/generate.ts`: `iconScene` now draws a balanced seven-node tree on the dark background (root in the
+  "good" green, the signing leaf, its parent and the edges between them in the accent, the other nodes in the muted grey).
+  It replaces the accent tile with an "s". Same three files, paths and size caps; `site/brand/SHA256SUMS` regenerated.
+- `scripts/test/brand.test.ts` pins the node colours at both icon sizes.
+- Link previews were checked on production the same day: the page's tags and `/og.png` answer 200 to the preview
+  fetchers' user agents, and an outside preview service reads title, description and image. No site change was needed.
+

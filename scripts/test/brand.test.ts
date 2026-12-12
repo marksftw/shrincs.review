@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { COLORS, crc32, generate, MANIFEST, manifestText, OG, ROOT, sha256 } from "../brand/generate.ts";
+import { COLORS, crc32, generate, MANIFEST, manifestText, OG, ROOT, sha256, ICON_TREE } from "../brand/generate.ts";
 
 // The brand assets are generated from committed geometry (scripts/brand/generate.ts). Running the generator here
 // (Node) must give the same bytes as the committed files written by `bun scripts/brand/generate.ts`.
@@ -48,7 +48,7 @@ describe("brand assets", () => {
     for (let y = 0; y < h; y++) expect(png.raw[y * (w * bpp + 1)]).toBe(0); // filter byte
   });
 
-  it("the share image and both icons are opaque: the icons are square tiles, as the site's buttons are", () => {
+  it("the share image and both icons are opaque: the icons are square tiles", () => {
     for (const path of ["site/public/og.png", "site/public/apple-touch-icon.png", "site/public/favicon-32.png"]) expect(parsePng(files.get(path)!).colorType, path).toBe(2);
   });
 
@@ -70,13 +70,14 @@ describe("brand assets", () => {
     expect(svg.match(/<rect /g)!.length).toBeGreaterThan(40); // the tree is drawn, not only the two lines of text
   });
 
-  it("the icons are the accent tile with the mark in the background colour", () => {
+  it("the icons are a small Merkle tree on the background: root verified, the signing leaf and its parent in the accent", () => {
     for (const [path, size] of [["site/public/favicon-32.png", 32], ["site/public/apple-touch-icon.png", 180]] as const) {
-      const png = parsePng(files.get(path)!);
-      for (const [x, y] of [[0, 0], [size - 1, 0], [0, size - 1], [size - 1, size - 1]]) expect(pixel(png, x!, y!), `${path} corner ${x},${y}`).toEqual(COLORS.accent);
-      let mark = 0;
-      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (pixel(png, x, y).join() === COLORS.bg.join()) mark++;
-      expect(mark, path).toBeGreaterThan((size * size) / 20);
+      const png = parsePng(files.get(path)!), u = size / 32;
+      const at = (n: readonly [number, number, number]) => pixel(png, Math.floor(n[0] * u), Math.floor(n[1] * u));
+      for (const [x, y] of [[0, 0], [size - 1, 0], [0, size - 1], [size - 1, size - 1]]) expect(pixel(png, x!, y!), `${path} corner ${x},${y}`).toEqual(COLORS.bg);
+      expect(at(ICON_TREE.root), `${path} root`).toEqual(COLORS.ok);
+      ICON_TREE.mid.forEach((m, k) => expect(at(m), `${path} mid ${k}`).toEqual(k === ICON_TREE.signing >> 1 ? COLORS.accent : COLORS.soft));
+      ICON_TREE.leaves.forEach((l, k) => expect(at(l), `${path} leaf ${k}`).toEqual(k === ICON_TREE.signing ? COLORS.accent : COLORS.soft));
     }
   });
 

@@ -212,17 +212,33 @@ export function ogScene(): Scene {
   };
 }
 
-/** Square icon: a stroke-font "s" in the background colour on the accent, the look of the site's filled buttons. */
+/** Where the icon's seven nodes sit, in 32nds of the icon: [x, y, size]. Leaf `ICON_TREE.signing` is the key in use. */
+export const ICON_TREE = {
+  root: [16, 6, 8] as const,
+  mid: [[8, 16, 7], [24, 16, 7]] as const,
+  leaves: [[4, 26, 6], [12, 26, 6], [20, 26, 6], [28, 26, 6]] as const,
+  signing: 1,
+};
+
+/** Square icon: a small balanced Merkle tree on the background, the signing leaf and its path in the accent, the root verified. */
 export function iconScene(size: number): Scene {
-  const scale = size / 8, stroke = 0.9;
-  const g = glyph("s");
+  const u = size / 32, { root, mid, leaves, signing } = ICON_TREE;
+  const at = (n: readonly [number, number, number]): Pt => [n[0] * u, n[1] * u];
+  const onPath = (m: number) => m === signing >> 1;
+  const edges: Pt[][] = [], path: Pt[][] = [];
+  mid.forEach((m, k) => (onPath(k) ? path : edges).push([at(root), at(m)]));
+  leaves.forEach((l, k) => (k === signing ? path : edges).push([at(mid[k >> 1]!), at(l)]));
   return {
     w: size,
     h: size,
     label: TITLE,
     shapes: [
-      rect(0, 0, size, size, COLORS.accent),
-      text("s", (size - g.w * scale) / 2, (size + 4 * scale) / 2, scale, stroke, COLORS.bg),
+      rect(0, 0, size, size, COLORS.bg),
+      { kind: "stroke", paths: edges, width: 1.5 * u, color: COLORS.line },
+      { kind: "stroke", paths: path, width: 2 * u, color: COLORS.accent },
+      ...leaves.flatMap((l, k) => node(at(l), l[2] * u, k === signing ? COLORS.accent : COLORS.soft)),
+      ...mid.flatMap((m, k) => node(at(m), m[2] * u, onPath(k) ? COLORS.accent : COLORS.soft)),
+      ...node(at(root), root[2] * u, COLORS.ok),
     ],
   };
 }
