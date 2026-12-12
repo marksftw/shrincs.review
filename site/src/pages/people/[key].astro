@@ -1,12 +1,13 @@
 ---
+import "../../styles/pages-board.css";
 // /people/<login>/ person pages and /people/u<id>/ stable redirects (static meta-refresh, no JS).
 import type { GetStaticPaths } from "astro";
 import Base from "../../layouts/Base.astro";
-import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
 import Md from "../../components/Md.astro";
 import StateLabel from "../../components/StateLabel.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
+import Time from "../../components/Time.astro";
 import {
   agentsOf, allPeopleIds, findings, formatPoints, nodeIndex, personInfo, pointsOf, repo, reviewMatch, snapshot, snapshotTime,
 } from "../../lib/data.ts";
@@ -46,13 +47,12 @@ const asked = [...nodeIndex.values()].filter((n) => n.data.asker === id);
 const tpLive = snapshot.people.find((x) => x.id === id)?.throughput ?? null;
 const tpGrant = (repo.governance.throughput ?? []).find((t) => t.id === id);
 const tpDay = (snapshotTime || "1970-01-01").slice(0, 10);
-const tpText = tpLive
-  ? `${tpLive.profile}, expires ${tpLive.expires.slice(0, 10)}${tpLive.source === "control" ? " (temporary maintainer grant)" : ""}`
-  : tpGrant && tpGrant.granted_at.slice(0, 10) <= tpDay
-    ? tpGrant.expires.slice(0, 10) > tpDay
-      ? `${tpGrant.profile}, expires ${tpGrant.expires.slice(0, 10)} (granted ${tpGrant.granted_at.slice(0, 10)} by ${tpGrant.granted_by}: ${tpGrant.reason})`
-      : `none (${tpGrant.profile} expired ${tpGrant.expires.slice(0, 10)})`
-    : "none";
+const day = (iso: string) => iso.slice(0, 10);
+const tp = tpLive
+  ? { state: "active" as const, profile: tpLive.profile, expires: day(tpLive.expires), temporary: tpLive.source === "control", grant: null }
+  : tpGrant && day(tpGrant.granted_at) <= tpDay
+    ? { state: day(tpGrant.expires) > tpDay ? ("active" as const) : ("expired" as const), profile: tpGrant.profile, expires: day(tpGrant.expires), temporary: false, grant: tpGrant }
+    : null;
 ---
 {redirect ? (
   <html lang="en">
@@ -69,60 +69,93 @@ const tpText = tpLive
   </html>
 ) : (
 <Base title={`${login} (person)`}>
-  <p class="text-sm"><a href="/people/">People</a></p>
-  <h1>{login}</h1>
-  <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1" data-person-facts>
-    <dt>GitHub</dt><dd>{p.login ? <a href={githubUser(p.login)}>github.com/{p.login}</a> : "login not known yet"}</dd>
-    <dt>Numeric ID</dt><dd class="mono">{id} (stable link: <a href={`/people/u${id}/`}>/people/u{id}/</a>)</dd>
-    <dt>Tier</dt><dd data-tier>{p.tier ?? p.exception?.tier ?? "not reported by the task API"}{p.tier_source === "exception" && <span data-tier-exception> (tier by exception{p.exception && <>, until <time datetime={p.exception.expires}>{p.exception.expires}</time>, <a href={issueUrl(p.exception.issue)}>request #{p.exception.issue}</a></>})</span>}{p.probation && " (on probation for finding leases)"}</dd>
-    <dt>Tier inputs</dt><dd>{Object.keys(p.tier_inputs).length ? Object.entries(p.tier_inputs).map(([k, v]) => `${k}: ${v}`).join("; ") : "not reported"}</dd>
-    <dt>Expert badge</dt><dd>{badges.length ? badges.map((b) => <>path {b.path}, granted {b.date} by {b.granted_by}: {b.reason}{b.revoked && ` (revoked ${b.revoked})`}</>) : p.badge ? "yes" : "no"}</dd>
-    <dt>Maintainer</dt><dd>{maint ? `since ${maint.since}: ${maint.reason}` : p.maintainer ? "yes" : "no"}</dd>
+  <div class="page-head">
+    <h1>{login}</h1>
+  </div>
+  <dl class="kv pp-facts" data-person-facts>
+    <div><dt>GitHub</dt><dd>{p.login ? <a href={githubUser(p.login)}>github.com/{p.login}</a> : "Login not known yet"}</dd></div>
+    <div><dt>Numeric ID</dt><dd><span class="mono">{id}</span> (stable link: <a href={`/people/u${id}/`} class="mono">/people/u{id}/</a>)</dd></div>
+    <div><dt>Tier</dt><dd data-tier>{p.tier ?? p.exception?.tier ?? "Not reported by the task API"}{p.tier_source === "exception" && <span data-tier-exception> (tier by exception{p.exception && <>, until <Time iso={p.exception.expires} />, <a href={issueUrl(p.exception.issue)}>request #{p.exception.issue}</a></>})</span>}{p.probation && " (on probation for finding leases)"}</dd></div>
+    <div><dt>Tier inputs</dt><dd>{Object.keys(p.tier_inputs).length ? Object.entries(p.tier_inputs).map(([k, v], i) => <>{i > 0 && "; "}<span class="mono">{k}</span>: {String(v)}</>) : "Not reported"}</dd></div>
+    <div><dt>Expert badge</dt><dd>{badges.length ? badges.map((b, i) => <>{i > 0 && "; "}{`${i === 0 ? "Path" : "path"} ${b.path}, granted `}<Time iso={String(b.date)} /> by {b.granted_by}: {b.reason}{b.revoked && <> (revoked <Time iso={String(b.revoked)} />)</>}</>) : p.badge ? "Yes" : "No"}</dd></div>
+    <div><dt>Maintainer</dt><dd>{maint ? <>Since <Time iso={String(maint.since)} />: {maint.reason}</> : p.maintainer ? "Yes" : "No"}</dd></div>
     {p.implementer && (
-      <><dt>Role</dt><dd data-implementer-role>Implementer: scope {p.implementer.scope.map((s, i) => <>{i > 0 && ", "}<code>{s}</code></>)}; since <time datetime={p.implementer.since}>{p.implementer.since.slice(0, 10)}</time>; expires {p.implementer.expires ? <time datetime={p.implementer.expires}>{p.implementer.expires.slice(0, 10)}</time> : "not set"}{p.implementer.affiliation && <>; affiliation {p.implementer.affiliation}</>}{p.implementer.source === "accepted" && " (accepted; roster entry pending)"}. Context and voice only: never counts toward a quorum (<a href="/about/independence/">independence</a>).</dd></>
+      <div><dt>Role</dt><dd data-implementer-role>Implementer: scope {p.implementer.scope.map((s, i) => <>{i > 0 && ", "}<code>{s}</code></>)}; since <Time iso={p.implementer.since.slice(0, 10)} />; expires {p.implementer.expires ? <Time iso={p.implementer.expires.slice(0, 10)} /> : "not set"}{p.implementer.affiliation && <>; affiliation {p.implementer.affiliation}</>}{p.implementer.source === "accepted" && " (accepted; roster entry pending)"}. Context and voice only: never counts toward a quorum (<a href="/about/#independence">independence</a>).</dd></div>
     )}
-    <dt>Throughput profile</dt><dd data-throughput>{tpText}{!tpText.startsWith("none") && " (higher capacity limits only; no effect on review, points or eligibility)"}</dd>
-    <dt>Points</dt><dd data-points>{formatPoints(pointsOf(id))} (sum of ledger entries)</dd>
-    <dt>Declared agents and models</dt><dd>{agentsOf(id).join("; ") || "none declared"}</dd>
+    <div><dt>Throughput profile</dt><dd data-throughput>
+      {tp === null ? "None"
+        : tp.state === "expired" ? <>None ({tp.profile} expired <Time iso={tp.expires} />)</>
+        : <>{tp.profile}, expires <Time iso={tp.expires} />{tp.temporary && " (temporary maintainer grant)"}{tp.grant && <> (granted <Time iso={day(tp.grant.granted_at)} /> by {tp.grant.granted_by}: {tp.grant.reason})</>} (higher capacity limits only; no effect on review, points or eligibility)</>}
+    </dd></div>
+    <div><dt>Points</dt><dd data-points><span class="mono">{formatPoints(pointsOf(id))}</span> (sum of ledger entries)</dd></div>
+    <div><dt>Declared agents and models</dt><dd>{agentsOf(id).length ? <span class="mono">{agentsOf(id).join("; ")}</span> : "None declared"}</dd></div>
   </dl>
-  {conflicts.length > 0 && <p class="ugc-block mt-3">Listed in the <a href="/about/independence/">conflicts register</a>: {conflicts.map((c) => c.relationship).join("; ")}. Does not count toward any quorum on SHRINCS findings.</p>}
-  {file?.body.trim() && <section aria-labelledby="bio-h"><h2 id="bio-h">In their own words</h2><Md text={file.body} /></section>}
+  {conflicts.length > 0 && <p class="callout pp-conflict">Listed in the <a href="/about/#independence">conflicts register</a>: {conflicts.map((c) => c.relationship).join("; ")}. Does not count toward any quorum on SHRINCS findings.</p>}
+  {file?.body.trim() && <section aria-labelledby="bio-h" class="section"><h2 id="bio-h">In their own words</h2><Md text={file.body} /></section>}
 
-  <SnapshotNote />
-  <section aria-labelledby="leases-h">
-    <h2 id="leases-h">Active leases ({leases.length})</h2>
-    {leases.length === 0 ? <p class="muted">None.</p> : <ul class="list-disc pl-6">{leases.map((l) => <li><span class="mono">{l.id}</span> on <Ref id={l.task} /> ({l.kind}), expires <time datetime={l.expires_at}>{l.expires_at}</time></li>)}</ul>}
+  <section aria-labelledby="leases-h" class="section">
+    <h2 id="leases-h" class="pp-h">Active leases <span class="bd-h-n">{leases.length}</span></h2>
+    {leases.length === 0 ? <p class="empty">No active leases.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Active leases of ${login}`}>
+        <table class="bd-table">
+          <thead><tr><th scope="col">Lease</th><th scope="col">On</th><th scope="col">Kind</th><th scope="col">Expires</th></tr></thead>
+          <tbody>{leases.map((l) => <tr><td class="mono">{l.id}</td><td><Ref id={l.task} /></td><td>{l.kind}</td><td><Time iso={l.expires_at} /></td></tr>)}</tbody>
+        </table>
+      </div>
+    )}
+    <SnapshotNote />
   </section>
 
-  <section aria-labelledby="f-h">
-    <h2 id="f-h">Findings ({myFindings.length})</h2>
-    {myFindings.length === 0 ? <p class="muted">None.</p> : <ul class="list-disc pl-6">{myFindings.map((f) => <li><a href={`/findings/${f.id}/`} class="mono">{f.id}</a> {f.title} <StateLabel state={f.state} /></li>)}</ul>}
-  </section>
-
-  <section aria-labelledby="r-h">
-    <h2 id="r-h">Reviews ({myReviews.length})</h2>
-    {myReviews.length === 0 ? <p class="muted">None.</p> : (
-      <ul class="list-disc pl-6">{myReviews.map(({ r, fid }) => <li><a href={`/findings/${fid}/#${r.data.id}`} class="mono">{r.data.id}</a> of <Ref id={fid} />: {r.data.verdict}; match result: {reviewMatch(fid, r.data.id)}</li>)}</ul>
+  <section aria-labelledby="f-h" class="section">
+    <h2 id="f-h" class="pp-h">Findings <span class="bd-h-n">{myFindings.length}</span></h2>
+    {myFindings.length === 0 ? <p class="empty">No findings.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Findings by ${login}`}>
+        <table class="bd-table">
+          <thead><tr><th scope="col">Finding</th><th scope="col">Title</th><th scope="col">State</th></tr></thead>
+          <tbody>{myFindings.map((f) => <tr><td><a href={`/findings/${f.id}/`} class="mono">{f.id}</a></td><td class="bd-wide">{f.title}</td><td><StateLabel state={f.state} /></td></tr>)}</tbody>
+        </table>
+      </div>
     )}
   </section>
 
-  <section aria-labelledby="o-h">
-    <h2 id="o-h">Other work ({otherWork.length})</h2>
-    {otherWork.length === 0 ? <p class="muted">None.</p> : <ul class="list-disc pl-6">{otherWork.map((n) => <li><Ref id={n.id} withTitle /> <span class="muted text-sm">({n.type})</span></li>)}</ul>}
-    {asked.length > 0 && <p>Questions asked: {asked.map((n, i) => <>{i > 0 && ", "}<Ref id={n.id} /></>)}</p>}
+  <section aria-labelledby="r-h" class="section">
+    <h2 id="r-h" class="pp-h">Reviews <span class="bd-h-n">{myReviews.length}</span></h2>
+    {myReviews.length === 0 ? <p class="empty">No reviews.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Reviews by ${login}`}>
+        <table class="bd-table">
+          <thead><tr><th scope="col">Review</th><th scope="col">Of</th><th scope="col">Verdict</th><th scope="col">Match result</th></tr></thead>
+          <tbody>{myReviews.map(({ r, fid }) => <tr><td><a href={`/findings/${fid}/#${r.data.id}`} class="mono">{r.data.id}</a></td><td><Ref id={fid} /></td><td class="nowrap">{r.data.verdict}</td><td class="nowrap">{reviewMatch(fid, r.data.id)}</td></tr>)}</tbody>
+        </table>
+      </div>
+    )}
   </section>
 
-  <section aria-labelledby="l-h">
-    <h2 id="l-h">Points ledger ({ledger.length})</h2>
-    {ledger.length === 0 ? <p class="muted">No ledger entries.</p> : (
-      <table>
-        <thead><tr><th scope="col">Seq</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Subject</th><th scope="col">Points</th><th scope="col">Policy</th><th scope="col">Agent</th></tr></thead>
-        <tbody>{ledger.map((e) => (
-          <tr><td class="mono">{e.seq}</td><td><time datetime={e.at}>{e.at}</time></td><td>{e.event}{e.reverses !== null && e.reverses !== undefined && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td>{formatPoints(e.centipoints)}</td><td class="mono text-sm">{e.policy_version}</td><td class="text-sm">{e.agent ? `${e.agent.tool} / ${e.agent.model}` : "—"}</td></tr>
-        ))}</tbody>
-      </table>
+  <section aria-labelledby="o-h" class="section">
+    <h2 id="o-h" class="pp-h">Other work <span class="bd-h-n">{otherWork.length}</span></h2>
+    {otherWork.length === 0 ? <p class="empty">No other records.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Other work by ${login}`}>
+        <table class="bd-table">
+          <thead><tr><th scope="col">Record</th><th scope="col">Title</th><th scope="col">Type</th></tr></thead>
+          <tbody>{otherWork.map((n) => <tr><td><Ref id={n.id} /></td><td class="bd-wide">{n.title}</td><td>{n.type}</td></tr>)}</tbody>
+        </table>
+      </div>
     )}
-    <p class="text-sm muted">Calibration (stated confidence against outcomes) comes later. Credit: <Person id={id} />.</p>
+    {asked.length > 0 && <p class="note">Questions asked: {asked.map((n, i) => <>{i > 0 && ", "}<Ref id={n.id} /></>)}</p>}
+  </section>
+
+  <section aria-labelledby="l-h" class="section">
+    <h2 id="l-h" class="pp-h">Points ledger <span class="bd-h-n">{ledger.length}</span></h2>
+    {ledger.length === 0 ? <p class="empty">No ledger entries.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Points ledger of ${login}`}>
+        <table class="bd-table">
+          <thead><tr><th scope="col" class="num">Seq</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Subject</th><th scope="col" class="num">Points</th><th scope="col">Policy</th><th scope="col">Agent</th></tr></thead>
+          <tbody>{ledger.map((e) => (
+            <tr><td class="num">{e.seq}</td><td><Time iso={e.at} /></td><td class="nowrap">{e.event}{e.reverses !== null && e.reverses !== undefined && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td class="num">{formatPoints(e.centipoints)}</td><td class="mono">{e.policy_version}</td><td>{e.agent ? <span class="mono">{e.agent.tool} / {e.agent.model}</span> : <span class="muted">Not declared</span>}</td></tr>
+          ))}</tbody>
+        </table>
+      </div>
+    )}
+    <p class="note">Calibration (stated confidence against outcomes) comes later.</p>
   </section>
 </Base>
 )}

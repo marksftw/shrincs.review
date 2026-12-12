@@ -1,72 +1,65 @@
-// Theme preference: "system" (default, follows prefers-color-scheme), "light", or "dark".
-// Loaded synchronously from <head> to prevent flash of the wrong theme under strict CSP (no inline scripts).
+// Theme: dark unless the reader chose light. One button in the header switches and stores the choice.
+// Loaded synchronously from <head>, so the stored theme is applied before the first paint (the CSP allows no
+// inline script). Without JavaScript the page stays dark and the button stays hidden.
 (function () {
   var KEY = "shrincs-theme";
+  var root = document.documentElement;
 
-  function readPref() {
+  // "dark" or "light". The old three-way control could store "system": that now means dark, unless the
+  // operating system asks for light.
+  function readTheme() {
+    var v = null;
     try {
-      var v = window.localStorage.getItem(KEY);
-      if (v === "light" || v === "dark") return v;
+      v = window.localStorage.getItem(KEY);
     } catch {
-      // Storage unavailable (e.g. private browsing restrictions).
+      // Storage unavailable (for example private browsing restrictions): fall through to the default.
     }
-    return "system";
+    if (v === "light") return "light";
+    if (v === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) return "light";
+    return "dark";
   }
 
-  function applyTheme(mode) {
-    var root = document.documentElement;
-    if (mode === "light" || mode === "dark") {
-      root.setAttribute("data-theme", mode);
-    } else {
-      root.removeAttribute("data-theme");
-    }
+  function apply(theme) {
+    root.setAttribute("data-theme", theme);
   }
 
-  function savePref(mode) {
+  function save(theme) {
     try {
-      if (mode === "light" || mode === "dark") {
-        window.localStorage.setItem(KEY, mode);
-      } else {
-        window.localStorage.removeItem(KEY);
-      }
+      window.localStorage.setItem(KEY, theme);
     } catch {
-      // Storage unavailable; keep in-memory DOM attribute for this page load.
+      // Storage unavailable: the choice holds for this page only.
     }
-  }
-
-  function syncControls(mode) {
-    var buttons = document.querySelectorAll("[data-theme-set]");
-    Array.prototype.forEach.call(buttons, function (btn) {
-      btn.setAttribute("aria-pressed", btn.getAttribute("data-theme-set") === mode ? "true" : "false");
-    });
   }
 
   // Apply before first paint.
-  var current = readPref();
-  applyTheme(current);
+  var current = readTheme();
+  apply(current);
 
   function init() {
-    var group = document.querySelector("[data-theme-switch]");
-    if (!group) return;
-    group.hidden = false;
-    syncControls(current);
+    var btn = document.querySelector("[data-theme-toggle]");
+    if (!btn) return;
 
-    group.addEventListener("click", function (e) {
-      var btn = e.target && e.target.closest ? e.target.closest("[data-theme-set]") : null;
-      if (!btn) return;
-      var next = btn.getAttribute("data-theme-set");
-      if (next !== "system" && next !== "light" && next !== "dark") return;
-      current = next;
-      applyTheme(current);
-      savePref(current);
-      syncControls(current);
+    // The button names what it does: "Light theme" while the page is dark, "Dark theme" while it is light.
+    function label() {
+      btn.textContent = current === "dark" ? "Light theme" : "Dark theme";
+    }
+
+    label();
+    btn.hidden = false;
+
+    btn.addEventListener("click", function () {
+      current = current === "dark" ? "light" : "dark";
+      apply(current);
+      save(current);
+      label();
     });
 
+    // Another tab changed the theme: follow it.
     window.addEventListener("storage", function (e) {
       if (e.key !== null && e.key !== KEY) return;
-      current = readPref();
-      applyTheme(current);
-      syncControls(current);
+      current = readTheme();
+      apply(current);
+      label();
     });
   }
 

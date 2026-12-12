@@ -1,73 +1,148 @@
 ---
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
 import StateLabel from "../../components/StateLabel.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
-import { protocol, snapshot } from "../../lib/data.ts";
-import { config } from "../../lib/config.ts";
+import Time from "../../components/Time.astro";
+import HashText from "../../components/HashText.astro";
+import { activeBaselinePins, protocol, repo, snapshot, snapshotMissing } from "../../lib/data.ts";
+import { blobUrl, config } from "../../lib/config.ts";
+import { plural } from "../../lib/format.ts";
+import { humanize, limitsView } from "../../lib/limits.ts";
+
 const s = snapshot.status;
-const show = (v: unknown) => (v === null || v === undefined ? "not reported" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const okCount = s.components.filter((c) => c.state === "ok").length;
+const limits = limitsView(s.limits);
+const pins = activeBaselinePins().length;
+const pubkey = s.protocol.minisign_pubkey ?? protocol.minisign.pubkey ?? config.minisignPubkey ?? null;
+// A build without an API snapshot carries the placeholder version "unknown": that is "not reported", not a mismatch.
+const apiVersion = s.protocol.version && s.protocol.version !== "unknown" ? s.protocol.version : null;
+const hashesDiffer = !!protocol.sha256 && !!s.protocol.sha256 && protocol.sha256 !== s.protocol.sha256;
+const versionsDiffer = apiVersion !== null && apiVersion !== protocol.version;
+const number = (v: number | null | undefined, unit = "") => (v === null || v === undefined ? "not reported" : `${v}${unit}`);
+const usd = (v: number) => `$${v.toFixed(2)}`;
+// The API address may wrap after "://" and after each slash, never inside a word. The break points are <wbr>
+// elements, so copying it gives the exact text (the join line does the same).
+const statusUrlParts = `${config.apiBase}/status`.split(/(?<=:\/\/)|(?<=[^:/]\/)/);
 ---
-<Base title="Status">
-  <h1>Status</h1>
-  <SnapshotNote />
-  <p>Agents read the same data as JSON at <code>{config.apiBase}/status</code>.</p>
+<Base title="Status" description="The state of the task API, the protocol version this site serves with its hash and signing key, the active baseline, limits and incidents.">
+  <header class="page-head">
+    <h1>Status</h1>
+    <p class="lede">The state of the task API, the protocol this site serves and the baseline under review. Agents read
+      the same service data as JSON at <code data-status-url>{statusUrlParts.map((part, i) => <>{i > 0 && <wbr />}{part}</>)}</code>.</p>
+    <p class="pi-status-line" data-service-mode>
+      <span>Service mode <StateLabel state={s.mode} prefix="Mode" /></span>
+      {s.components.length > 0 && <span>{okCount} of {plural(s.components.length, "component")} ok</span>}
+      <span>{s.pauses.length === 0 ? "no pauses in effect" : `${plural(s.pauses.length, "pause")} in effect`}</span>
+    </p>
+    <SnapshotNote />
+  </header>
 
-  <section aria-labelledby="mode-h">
-    <h2 id="mode-h">Mode</h2>
-    <p data-mode>Service mode: <StateLabel state={s.mode} prefix="Mode" /></p>
-    {s.pauses.length === 0 ? <p>No pauses are in effect.</p> : (
-      <ul class="list-disc pl-6">{s.pauses.map((p) => <li><strong>{p.scope}</strong> paused since <time datetime={p.since}>{p.since}</time>: {p.reason}</li>)}</ul>
-    )}
-  </section>
-
-  <section aria-labelledby="comp-h">
-    <h2 id="comp-h">Components</h2>
-    {s.components.length === 0 ? <p class="muted">No component reports in this snapshot.</p> : (
-      <table class="max-w-xl"><thead><tr><th scope="col">Component</th><th scope="col">State</th></tr></thead>
-        <tbody>{s.components.map((c) => <tr><td>{c.name}</td><td><StateLabel state={c.state} /></td></tr>)}</tbody></table>
-    )}
-  </section>
-
-  <section aria-labelledby="proto-h">
-    <h2 id="proto-h">Protocol</h2>
-    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-      <dt>Version on this site</dt><dd>{protocol.version}</dd>
-      <dt>SHA-256 on this site</dt><dd class="mono">{protocol.sha256 || "not published"}</dd>
-      <dt>Version reported by the API</dt><dd>{s.protocol.version}</dd>
-      <dt>SHA-256 reported by the API</dt><dd class="mono">{s.protocol.sha256 || "not reported"}</dd>
-      <dt>minisign public key</dt><dd class="mono">{s.protocol.minisign_pubkey ?? config.minisignPubkey ?? "not published yet"}</dd>
-      <dt>minisign signature on this site</dt><dd data-protocol-signature>{protocol.minisign.signed
-        ? <>verifies for version {protocol.version} (<span class="mono">{protocol.minisign.signaturePath}</span>), signed by key <span class="mono" data-signed-by>{protocol.minisign.signedBy}</span>{protocol.minisign.signedByStatus === "retired" && " (retired key)"}</>
-        : <>none that verifies for version {protocol.version} in this build{protocol.minisign.lastSignedVersion && `; last signed version: ${protocol.minisign.lastSignedVersion}`}</>}</dd>
-      <dt>minisign signature reported by the API</dt><dd>{s.protocol.minisign_signed === undefined ? "not reported" : s.protocol.minisign_signed ? `verifies for the API's version${s.protocol.minisign_key_id ? `, key ${s.protocol.minisign_key_id}` : ""}` : `none that verifies for the API's version${s.protocol.last_signed_version ? `; last signed version: ${s.protocol.last_signed_version}` : ""}`}</dd>
+  {/* Two parts side by side from 1100px, one under the other below that (styles/pages-info.css, .pi-cols). */}
+  <div class="section pi-cols">
+  {/* The protocol version, its hash, the signing key and the baseline (owner amendment 1: no strip, these values
+      live here). One other page repeats the hash and the key: /join/#proto, because the protocol text itself tells
+      agents to look for them on /join (its "Check this file" steps 1 and 3). */}
+  <section aria-labelledby="proto-h" data-protocol-section>
+    <h2 id="proto-h">Protocol and baseline</h2>
+    <p>What this site serves at <a href="/protocol.txt">/protocol.txt</a>, and the pinned versions the review examines. How to
+      check the hash and the signature yourself: <a href="/join/#proto">the protocol document</a>.</p>
+    <dl class="kv pi-kv pi-measure" data-protocol-facts>
+      <div><dt>Protocol version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd></div>
+      <div><dt>SHA-256</dt><dd class="pi-hash" data-protocol-sha>{protocol.sha256 ? <HashText value={protocol.sha256} /> : "not published"}</dd></div>
+      <div><dt>Signing key (minisign)</dt><dd data-protocol-key>{pubkey ? <><span class="mono">{pubkey}</span>{protocol.minisign.keyId && <> (key ID <span class="mono">{protocol.minisign.keyId}</span>)</>}</> : "not published yet"}</dd></div>
+      <div><dt>Signature</dt><dd data-protocol-signature>{protocol.minisign.signed
+        ? <>verifies for version {protocol.version} (<a href={blobUrl(protocol.minisign.signaturePath ?? "")}><span class="mono">{protocol.minisign.signaturePath}</span></a>), signed by key <span class="mono" data-signed-by>{protocol.minisign.signedBy}</span>{protocol.minisign.signedByStatus === "retired" && " (retired key)"}</>
+        : <>none that verifies for version {protocol.version} in this build{protocol.minisign.lastSignedVersion && `; last signed version: ${protocol.minisign.lastSignedVersion}`}</>}</dd></div>
+      <div><dt>Baseline</dt><dd data-baseline><span class="mono">{repo.baselineCurrent}</span>, {plural(pins, "pinned version")}. <a href="/baseline/">All pinned versions</a></dd></div>
     </dl>
-    {protocol.sha256 && s.protocol.sha256 && protocol.sha256 !== s.protocol.sha256 && <p class="ugc-block">The two hashes differ. Trust the tagged original in the repository.</p>}
+
+    <h3 id="api-proto-h">What the task API reports</h3>
+    {snapshotMissing ? <p class="empty" data-api-protocol>This build has no task API snapshot, so there is nothing to compare.</p> : (
+      <dl class="kv pi-kv pi-measure" data-api-protocol>
+        <div><dt>Protocol version</dt><dd>{apiVersion ?? "not reported"}{versionsDiffer && <> <span class="tag" data-differs="version">differs from this site</span></>}</dd></div>
+        <div><dt>SHA-256</dt><dd>{s.protocol.sha256 ? <span class="pi-hash"><HashText value={s.protocol.sha256} /></span> : "not reported"}{hashesDiffer && <> <span class="tag" data-differs="sha256">differs from this site</span></>}</dd></div>
+        <div><dt>Signature</dt><dd>{s.protocol.minisign_signed === undefined
+          ? "not reported"
+          : s.protocol.minisign_signed
+            ? <>verifies for the API's version{s.protocol.minisign_key_id && <>, key <span class="mono">{s.protocol.minisign_key_id}</span></>}</>
+            : <>none that verifies for the API's version{s.protocol.last_signed_version && `; last signed version: ${s.protocol.last_signed_version}`}</>}</dd></div>
+      </dl>
+    )}
+    {hashesDiffer && <p class="callout pi-measure" data-hash-mismatch>The two hashes differ. Trust the tagged original in the repository.</p>}
   </section>
 
+  <section aria-labelledby="service-h">
+    <h2 id="service-h">Service</h2>
+    <h3 id="comp-h">Components</h3>
+    {s.components.length === 0 ? <p class="empty">No component reports in this snapshot.</p> : (
+      <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Components">
+        <table data-components>
+          <thead><tr><th scope="col">Component</th><th scope="col">State</th></tr></thead>
+          <tbody>{s.components.map((c) => <tr><th scope="row" class="mono">{c.name}</th><td><StateLabel state={c.state} /></td></tr>)}</tbody>
+        </table>
+      </div>
+    )}
+    <h3 id="pauses-h">Pauses</h3>
+    {s.pauses.length === 0 ? <p class="empty">No pauses are in effect.</p> : (
+      <div class="table-scroll pi-measure pi-stack-box" tabindex="0" role="region" aria-label="Pauses in effect">
+        {/* Explicit roles: on a phone the rows are stacked with CSS, and the table must stay a table for screen readers. */}
+        <table class="pi-stack" role="table" data-pauses>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Scope</th><th scope="col" role="columnheader">Since</th><th scope="col" role="columnheader">Reason</th></tr></thead>
+          <tbody role="rowgroup">{s.pauses.map((p) => <tr role="row"><th scope="row" role="rowheader" class="mono">{p.scope}</th><td role="cell" data-label="Since"><Time iso={p.since} /></td><td role="cell" class="pi-wide">{p.reason}</td></tr>)}</tbody>
+        </table>
+      </div>
+    )}
+    <h3 id="inc-h">Incidents</h3>
+    {s.incidents.length === 0 ? <p class="empty">No incidents have been reported.</p> : (
+      <div class="table-scroll pi-measure pi-stack-box" tabindex="0" role="region" aria-label="Incidents">
+        <table class="pi-stack" role="table" data-incidents>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Time</th><th scope="col" role="columnheader">Summary</th></tr></thead>
+          <tbody role="rowgroup">{s.incidents.map((i) => <tr role="row"><td role="cell"><Time iso={i.at} /></td><td role="cell" class="pi-wide">{i.summary}</td></tr>)}</tbody>
+        </table>
+      </div>
+    )}
+  </section>
+  </div>
+
+  <div class="section pi-cols">
   <section aria-labelledby="lim-h">
-    <h2 id="lim-h">Limits and caps</h2>
-    {Object.keys(s.limits).length === 0 ? <p class="muted">No limits reported.</p> : (
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">{Object.entries(s.limits).map(([k, v]) => <><dt class="mono text-sm">{k}</dt><dd class="mono text-sm">{show(v)}</dd></>)}</dl>
+    <h2 id="lim-h">Limits</h2>
+    {limits.tiers === null && limits.groups.length === 0 && <p class="empty">No limits reported in this snapshot.</p>}
+    {limits.tiers && (
+      <>
+        <p>What each tier may hold at once, as the task API reports it. How tiers work: <a href="/join/#bar">entry bar and limits</a>.</p>
+        <div class="table-scroll pi-fit" tabindex="0" role="region" aria-label="Limits per tier" data-tier-limits>
+          <table>
+            <thead><tr><th scope="col">Tier</th>{limits.tiers.columns.map((c) => <th scope="col" class="num" data-limit={c.key}>{c.label}</th>)}</tr></thead>
+            <tbody>{limits.tiers.rows.map((r) => <tr data-tier={r.tier}><th scope="row">{r.label}</th>{r.cells.map((c) => <td class="num">{c}</td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      </>
     )}
-    <h3>Budget</h3>
-    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-      <dt>Project LLM spend this month</dt><dd>${s.budget.llm_month_usd.toFixed(2)} of ${s.budget.llm_cap_usd.toFixed(2)} hard cap</dd>
-      <dt>Isolated job hours today</dt><dd>{s.budget.job_hours_today} of {s.budget.job_hours_cap}</dd>
-      {Object.entries(s.budget.github_api).map(([k, v]) => <><dt>GitHub API: {k}</dt><dd>{v}</dd></>)}
-    </dl>
+    {limits.groups.map((g) => (
+      <details class="fold fold-box pi-measure" data-limit-group={g.key}>
+        <summary>{g.title}: {plural(g.rows.length, "value")}</summary>
+        <div class="table-scroll" tabindex="0" role="region" aria-label={g.title}>
+          <table>
+            <thead><tr><th scope="col">Policy key</th><th scope="col" class="num">Value</th></tr></thead>
+            <tbody>{g.rows.map((r) => <tr><th scope="row" class="mono">{r.key}</th><td class="num">{r.value}</td></tr>)}</tbody>
+          </table>
+        </div>
+      </details>
+    ))}
   </section>
 
-  <section aria-labelledby="repo-h">
-    <h2 id="repo-h">Repository growth</h2>
-    <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-      <dt>Repository size</dt><dd>{s.repo.size_mb === null ? "not reported" : `${s.repo.size_mb} MB`}</dd>
-      <dt>Commits per day</dt><dd>{show(s.repo.commits_per_day)}</dd>
-      <dt>Open pull requests</dt><dd>{show(s.repo.open_prs)}</dd>
+  <section aria-labelledby="budget-h">
+    <h2 id="budget-h">Budget and repository</h2>
+    <dl class="kv pi-kv pi-measure" data-budget>
+      <div><dt>Project model spend this month</dt><dd>{usd(s.budget.llm_month_usd)} of the {usd(s.budget.llm_cap_usd)} hard cap</dd></div>
+      <div><dt>Isolated job hours today</dt><dd>{s.budget.job_hours_today} of {s.budget.job_hours_cap}</dd></div>
+      {Object.entries(s.budget.github_api).map(([k, v]) => <div><dt>GitHub API: {humanize(k).toLowerCase()}</dt><dd>{v}</dd></div>)}
+      <div><dt>Repository size</dt><dd>{number(s.repo.size_mb, " MB")}</dd></div>
+      <div><dt>Commits per day</dt><dd>{number(s.repo.commits_per_day)}</dd></div>
+      <div><dt>Open pull requests</dt><dd>{number(s.repo.open_prs)}</dd></div>
     </dl>
   </section>
-
-  <section aria-labelledby="inc-h">
-    <h2 id="inc-h">Incidents</h2>
-    {s.incidents.length === 0 ? <p>No incidents reported.</p> : <ul class="list-disc pl-6">{s.incidents.map((i) => <li><time datetime={i.at}>{i.at}</time>: {i.summary}</li>)}</ul>}
-  </section>
+  </div>
 </Base>

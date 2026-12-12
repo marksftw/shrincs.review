@@ -1,11 +1,15 @@
 ---
+// One lead (a LEAD- file), or one follow-up question that may become a lead (LEAD-auto-…, derived from merged
+// work; its text is contributor data and stays inside the untrusted envelope). Drill-downs of /findings/.
 import type { GetStaticPaths } from "astro";
 import type { DerivedLead } from "@shrincs/checker";
+import "../../styles/pages-b.css";
 import Base from "../../layouts/Base.astro";
 import NodeView from "../../components/NodeView.astro";
 import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
 import StateLabel from "../../components/StateLabel.astro";
+import Time from "../../components/Time.astro";
 import UntrustedText from "../../components/UntrustedText.astro";
 import { followUps, nodeIndex, repo, type NodeEntry } from "../../lib/data.ts";
 
@@ -17,44 +21,62 @@ export const getStaticPaths = (() => [
 const { node, followUp } = Astro.props as Props;
 const lead = node ? repo.leads.find((l) => l.data.id === node.id)!.data : undefined;
 const promotes = lead?.from_follow_ups ?? [];
+const tasks = lead?.resulting_tasks ?? [];
+const found = lead?.resulting_findings ?? [];
 ---
 {node && lead && (
   <Base title={`${node.id}: ${node.title}`}>
-    <p class="text-sm"><a href="/leads/">Leads</a></p>
-    <NodeView node={node} />
-    <section aria-labelledby="outcome-h">
-      <h2 id="outcome-h">Outcome</h2>
-      <p>State: <strong>{lead.state}</strong>. Suggested task kind: <code>{lead.suggested_kind}</code>.</p>
-      {promotes.length > 0 && <p>Promotes follow-up questions: {promotes.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>)}.</p>}
-      <p>Resulting tasks: {(lead.resulting_tasks ?? []).length ? (lead.resulting_tasks ?? []).map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : "none yet"}.</p>
-      <p>Resulting findings: {(lead.resulting_findings ?? []).length ? (lead.resulting_findings ?? []).map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : "none yet"}.</p>
-    </section>
+    <NodeView node={node} skip={["state", "suggested_kind", "resulting_tasks", "resulting_findings", "from_follow_ups"]}>
+      <Fragment slot="fields">
+        <div><dt>State</dt><dd><StateLabel state={lead.state} /></dd></div>
+      </Fragment>
+      <section slot="after-body" aria-labelledby="outcome-h" data-lead-outcome>
+        <h2 id="outcome-h">Outcome</h2>
+        <dl class="kv">
+          <div><dt>Suggested task kind</dt><dd><code>{lead.suggested_kind}</code></dd></div>
+          {promotes.length > 0 && <div><dt>Promotes follow-up questions</dt><dd>{promotes.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>)}</dd></div>}
+          <div><dt>Resulting tasks</dt><dd>{tasks.length ? tasks.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : <span class="muted">none yet</span>}</dd></div>
+          <div><dt>Resulting findings</dt><dd>{found.length ? found.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : <span class="muted">none yet</span>}</dd></div>
+        </dl>
+      </section>
+    </NodeView>
   </Base>
 )}
 {followUp && (
   <Base title={`${followUp.id}: follow-up question`}>
-    <p class="text-sm"><a href="/leads/">Leads</a> · <a href="/questions/">Questions</a></p>
-    <h1><span class="mono">{followUp.id}</span>: follow-up question</h1>
-    <p>State: <StateLabel state={followUp.state} />{followUp.promoted_to && <> (promoted as <Ref id={followUp.promoted_to} />)</>}.
-      Raised in <Ref id={followUp.source} /> on {followUp.created} by {followUp.credited.map((p, i) => <>{i > 0 && ", "}<Person id={p} /></>)}.
-      Suggested task kind: <code>{followUp.suggested_kind}</code>{followUp.severity_guess && <>; severity guess: {followUp.severity_guess}</>}.</p>
-    <p class="text-sm muted">This is a proposed lead derived from a merged deliverable. It is not a task: triage promotes it (or drops it) with a <code>LEAD-</code> file.
-      Raising it earns nothing; on import it becomes an open lead-research task for others, and the asker earns a small credit only when someone else's finding from it is accepted (ADR 0033).</p>
-    <section aria-labelledby="fu-title-h">
-      <h2 id="fu-title-h">Title</h2>
-      <UntrustedText plain text={followUp.title} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
-    </section>
-    <section aria-labelledby="fu-q-h">
-      <h2 id="fu-q-h">Question</h2>
-      <UntrustedText text={followUp.question} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
-    </section>
-    <section aria-labelledby="fu-why-h">
-      <h2 id="fu-why-h">Why it matters</h2>
-      <UntrustedText text={followUp.why} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
-    </section>
-    <section aria-labelledby="fu-t-h">
-      <h2 id="fu-t-h">Touches</h2>
-      <ul class="list-disc pl-6">{followUp.targets.map((t) => <li><Ref id={t} withTitle /></li>)}</ul>
-    </section>
+    <div class="record" data-record={followUp.id}>
+      <header class="page-head record-head">
+        <p class="record-kicker"><span class="mono">{followUp.id}</span> · <span data-record-type>Proposed lead</span></p>
+        <h1>Follow-up question from <span class="mono">{followUp.source}</span></h1>
+      </header>
+      <dl class="record-fields" data-record-fields>
+        <div><dt>State</dt><dd><StateLabel state={followUp.state} />{followUp.promoted_to && <> promoted as <Ref id={followUp.promoted_to} /></>}</dd></div>
+        <div><dt>Raised in</dt><dd><Ref id={followUp.source} /></dd></div>
+        <div><dt>Suggested by</dt><dd>{followUp.credited.map((p, i) => <>{i > 0 && ", "}<Person id={p} /></>)}</dd></div>
+        <div><dt>Raised</dt><dd><Time iso={followUp.created} /></dd></div>
+        <div><dt>Suggested task kind</dt><dd><code>{followUp.suggested_kind}</code></dd></div>
+        {followUp.severity_guess && <div><dt>Severity guess</dt><dd>{followUp.severity_guess}</dd></div>}
+      </dl>
+      <p class="note">This is a proposed lead derived from a merged deliverable. It is not a task: triage promotes it (or drops it) with a <code>LEAD-</code> file.
+        Raising it earns nothing; on import it becomes an open lead-research task for others, and the asker earns a small credit only when someone else's finding from it is accepted (ADR 0033).</p>
+      <section aria-labelledby="fu-title-h">
+        <h2 id="fu-title-h">Title</h2>
+        <UntrustedText plain text={followUp.title} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
+      </section>
+      <section aria-labelledby="fu-q-h">
+        <h2 id="fu-q-h">Question</h2>
+        <UntrustedText text={followUp.question} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
+      </section>
+      <section aria-labelledby="fu-why-h">
+        <h2 id="fu-why-h">Why it matters</h2>
+        <UntrustedText text={followUp.why} objectId={followUp.id} authorId={followUp.credited[0] ?? null} />
+      </section>
+      <section aria-labelledby="fu-t-h">
+        <h2 id="fu-t-h">Touches</h2>
+        {followUp.targets.length === 0 ? <p class="muted">No targets named.</p> : (
+          <ul class="link-list">{followUp.targets.map((t) => <li><Ref id={t} withTitle /></li>)}</ul>
+        )}
+      </section>
+    </div>
   </Base>
 )}

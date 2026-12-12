@@ -1,168 +1,468 @@
 @import "tailwindcss";
 
-/* shrincs.review: plain, readable, high-contrast. Colours are never the only carrier of meaning;
-   every state and severity is also written out as text. */
+/* shrincs.review: the war room. Blunt, tactical, no frills; read for hours (owner direction).
+   Dark by default, with a light theme. Amber (--color-accent) is for actions and focus only.
+   Colours never carry meaning alone; every state and severity is also written out as text.
+   Contrast thresholds are enforced from this file by site/test/contrast.test.ts.
+
+   What is in here, for page authors:
+     .wrap            the one container: 1440px at most, 40px side padding (20px on phones)
+     .page-head       standard page header: optional .eyebrow, the h1, one .lede paragraph, optional .note
+     .section         a headed part of a page: a 1px rule, air, then its heading
+     .section-head    a heading on the left, a count or note in mono on the right
+     .label .eyebrow  small caps-mono labels (the only uppercase on the site, with figure headers)
+     .prose           the 72ch reading column, with list and quote styles
+     .note            a quiet explanatory line (15px, muted) under a heading, a table or a lede
+     .list-count      the count above a list: the number in ink, its definition muted
+     .more-link       the one link under a short list ("All 12 questions →")
+     .empty           an empty list, said in one line in the place the list would take
+     .fold            folded detail (details/summary) with a plus or minus; .fold-box puts it in a panel
+     .filter-row      a filter as one line of plain links; the chosen one carries aria-current="true"
+     .otp .otp-fold   "On this page" for a long page: a side list on wide screens, folded on narrow ones
+     .panel           flat bordered box; add .panel-pad for the standard inset
+     .btn             outlined button, 44px tall; add .btn-primary for the one main action; .btn-row lays them out
+     .table-scroll    wrap every data table in it: <div class="table-scroll" tabindex="0" role="region" aria-label="...">
+                      numeric cells take .num (right-aligned, tabular, mono)
+     .kv              definition rows (dl): term left, value right, stacked on phones
+     .pager           page links under a long list
+     .callout         notice box with a 2px accent rule
+     .tag             state, severity and kind labels (components StateLabel and Severity)
+     .rule            1px section divider
+     .muted .mono .nowrap
+     .verbatim        no style: marks text copied from a record (a title, a value) so tests can tell data from site copy
+   Three widths, and no others: the container (.wrap) for tables of five or more columns, boards and figures;
+   var(--measure-wide) for every narrower block (definition rows, small tables, panels, code, record lists);
+   72ch for prose.
+   The header, footer and back link are rendered by layouts/Base.astro from lib/nav.ts; pages add none of their own. */
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --color-ink: #16202a;
-  --color-muted: #4a5765;
-  --color-line: #c9d1d9;
-  --color-paper: #fbfbf9;
-  --color-surface: #ffffff;
-  --color-surface-subtle: #f1f3f4;
-  --color-accent: #0b5d6b;
-  --color-accent-hover: #084852;
-  --color-accent-soft: #e3f1f3;
-  --color-on-accent: #ffffff;
-  --color-warn: #8a4b00;
-  --color-warn-soft: #fff3e0;
-  --color-bad: #9b1c1c;
-  --color-bad-soft: #fdecec;
-  --color-good: #1f6b2a;
-  --color-good-soft: #e8f5ea;
-  --color-focus: #1a73e8;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* tokens:dark */
+  --color-paper: #0E1013;        /* bg */
+  --color-panel: #14171B;        /* panel */
+  --color-line: #262B31;         /* line */
+  --color-line-strong: #3A4048;  /* line-strong */
+  --color-ink: #E6E4DF;          /* text */
+  --color-muted: #A0A6AD;        /* muted */
+  --color-accent: #E0A33A;       /* accent: actions and focus */
+  --color-accent-text: #E7B060;  /* accent-text: links */
+  --color-good: #63B97F;         /* ok */
+  --color-spent: #4A5058;        /* spent / disabled */
+  --color-bad: #E5574F;          /* critical */
+  --color-graphic: #7A8189;      /* figure strokes (>= 3:1) */
+  /* end tokens:dark */
+  /* The primary button is the same in both themes. */
+  /* tokens:fixed */
+  --color-primary: #E0A33A;        /* primary button fill */
+  --color-primary-hover: #E7B060;  /* primary button fill, hover */
+  --color-on-accent: #121417;      /* text on the primary fill */
+  /* end tokens:fixed */
+  /* The root font size is 17px, so the smallest Tailwind step would land under the 13px floor. */
+  --text-xs: 13px;
+  --text-xs--line-height: 1.5;
 }
 
-:root {
-  color-scheme: light dark;
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --color-ink: #e7edf3;
-  --color-muted: #9aa7b6;
-  --color-line: #2d3948;
-  --color-paper: #0f141a;
-  --color-surface: #161d26;
-  --color-surface-subtle: #1e2733;
-  --color-accent: #4ec4d4;
-  --color-accent-hover: #6ad1df;
-  --color-accent-soft: #122a31;
-  --color-on-accent: #08161a;
-  --color-warn: #f0b05c;
-  --color-warn-soft: #2b2113;
-  --color-bad: #f28b82;
-  --color-bad-soft: #311819;
-  --color-good: #6fd182;
-  --color-good-soft: #142919;
-  --color-focus: #6cb4ff;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --color-ink: #e7edf3;
-    --color-muted: #9aa7b6;
-    --color-line: #2d3948;
-    --color-paper: #0f141a;
-    --color-surface: #161d26;
-    --color-surface-subtle: #1e2733;
-    --color-accent: #4ec4d4;
-    --color-accent-hover: #6ad1df;
-    --color-accent-soft: #122a31;
-    --color-on-accent: #08161a;
-    --color-warn: #f0b05c;
-    --color-warn-soft: #2b2113;
-    --color-bad: #f28b82;
-    --color-bad-soft: #311819;
-    --color-good: #6fd182;
-    --color-good-soft: #142919;
-    --color-focus: #6cb4ff;
+/* Light theme: only when the reader chose it (public/js/theme.js). Nothing stored means dark. */
+@layer theme {
+  :root[data-theme="light"] {
+    color-scheme: light;
+    /* tokens:light */
+    --color-paper: #F5F4F0;
+    --color-panel: #FFFFFF;
+    --color-line: #DEDBD3;
+    --color-line-strong: #BDB8AD;
+    --color-ink: #15171A;
+    --color-muted: #53585E;
+    --color-accent: #B8700F;
+    --color-accent-text: #8A5000;
+    --color-good: #2E7D4A;
+    --color-spent: #A9A59C;
+    --color-bad: #B3261E;
+    --color-graphic: #7D7870;
+    /* end tokens:light */
   }
 }
 
 @layer base {
-  html { color: var(--color-ink); background: var(--color-paper); font-family: var(--font-sans); line-height: 1.55; }
-  a { color: var(--color-accent); text-decoration: underline; text-underline-offset: 2px; }
-  a:hover { text-decoration-thickness: 2px; }
-  :focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; border-radius: 2px; }
-  h1 { font-size: 1.85rem; font-weight: 700; line-height: 1.2; margin: 0.5rem 0 1rem; }
-  h2 { font-size: 1.35rem; font-weight: 700; margin: 2rem 0 0.75rem; }
-  h3 { font-size: 1.1rem; font-weight: 600; margin: 1.25rem 0 0.5rem; }
-  p { margin: 0.6rem 0; }
-  code, pre, kbd { font-family: var(--font-mono); font-size: 0.92em; }
-  table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
-  th, td { border-bottom: 1px solid var(--color-line); padding: 0.4rem 0.5rem; text-align: left; vertical-align: top; }
-  th { font-weight: 600; background: var(--color-surface-subtle); }
-  caption { text-align: left; font-weight: 600; padding: 0.4rem 0; }
+  /* --hdr-h is the height of the pinned header; anchors clear it. On small screens the header is not pinned.
+     --measure-wide is the one width of a block that is narrower than the container and is not prose. */
+  :root { --hdr-h: 65px; --measure-wide: 920px; scroll-padding-top: calc(var(--hdr-h) + 20px); }
+  html { color: var(--color-ink); background: var(--color-paper); font-family: var(--font-sans); font-size: 17px; line-height: 1.6;
+    color-scheme: dark; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  :root[data-theme="light"] { color-scheme: light; }
+  body { background: var(--color-paper); overflow-wrap: break-word; }
+  a { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { color: var(--color-ink); text-decoration-thickness: 2px; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 0; }
+  ::selection { background: var(--color-primary); color: var(--color-on-accent); }
+
+  /* Type scale (mockup): page title 34px, h2 22px, h3 18px, body 17px/1.6. The home title is larger (styles/home.css). */
+  h1 { font-size: 34px; font-weight: 600; line-height: 1.18; letter-spacing: -0.01em; margin: 16px 0 14px; text-wrap: balance; }
+  h2 { font-size: 22px; font-weight: 600; line-height: 1.3; margin: 40px 0 12px; }
+  h3 { font-size: 18px; font-weight: 600; line-height: 1.35; margin: 26px 0 8px; }
+  h4 { font-size: 17px; font-weight: 600; line-height: 1.4; margin: 20px 0 6px; }
+  p { margin: 11px 0; }
+  strong, b { font-weight: 600; }
+  small { font-size: 14px; }
+
+  /* Mono is for hashes, IDs, counters and data. Long ones wrap instead of pushing the page sideways. */
+  code, pre, kbd, samp { font-family: var(--font-mono); font-size: max(0.92em, 13px); }
+  code, kbd, samp { overflow-wrap: anywhere; }
+  :not(pre) > code { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 2px; padding: 0 0.3em; }
+  /* Code blocks scroll inside their own box. (position: a box that scrolls must also hold its absolutely placed
+     descendants, such as screen-reader-only text; otherwise they widen the page.) */
+  pre { position: relative; max-width: 100%; overflow-x: auto; margin: 14px 0; padding: 14px 16px; background: var(--color-panel); border: 1px solid var(--color-line);
+    border-radius: 2px; font-size: 14.5px; line-height: 1.55; tab-size: 2; }
+  pre code { overflow-wrap: normal; font-size: inherit; }
+  hr { border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
+
+  /* Tables: sentence-case header cells in Plex Sans, 1px row rules, room to read. */
+  table { border-collapse: collapse; width: 100%; font-size: 15px; line-height: 1.5; }
+  th, td { border-bottom: 1px solid var(--color-line); padding: 10px 14px; text-align: left; vertical-align: top; }
+  th { font-family: var(--font-sans); font-weight: 600; }
+  thead th { font-size: 13.5px; color: var(--color-muted); white-space: nowrap; vertical-align: bottom; border-bottom-color: var(--color-line-strong); }
+  tbody tr:hover > * { background: var(--color-panel); }
+  caption { caption-side: top; text-align: left; font-size: 14px; font-weight: 500; color: var(--color-muted); padding: 0 0 8px; }
+
   dt { font-weight: 600; }
+  dd { overflow-wrap: anywhere; }
   ul.plain { list-style: none; padding: 0; }
-  meter { vertical-align: middle; height: 0.65rem; background: var(--color-surface-subtle); border: 1px solid var(--color-line); border-radius: 9999px; overflow: hidden; }
-  meter::-webkit-meter-bar { background: var(--color-surface-subtle); border: 0; border-radius: 9999px; }
-  meter::-webkit-meter-optimum-value { background: var(--color-accent); border-radius: 9999px; }
-  meter::-moz-meter-bar { background: var(--color-accent); border-radius: 9999px; }
+  input, select, textarea { background: var(--color-panel); color: var(--color-ink); border: 1px solid var(--color-line-strong); border-radius: 2px; }
+  input::placeholder, textarea::placeholder { color: var(--color-muted); }
+  select { min-height: 36px; padding: 4px 8px; }
+  button { color: inherit; }
+  details > summary { cursor: pointer; }
+  meter { vertical-align: middle; height: 0.65rem; background: var(--color-paper); border: 1px solid var(--color-line-strong); border-radius: 0; overflow: hidden; }
+  meter::-webkit-meter-bar { background: var(--color-paper); border: 0; border-radius: 0; }
+  meter::-webkit-meter-optimum-value { background: var(--color-accent); border-radius: 0; }
+  meter::-moz-meter-bar { background: var(--color-accent); border-radius: 0; }
+
+  @media (max-width: 640px) {
+    h1 { font-size: 28px; }
+    h2 { font-size: 20px; margin-top: 32px; }
+    select { min-height: 44px; }
+    details > summary { padding-top: 10px; padding-bottom: 10px; min-height: 44px; }
+  }
 }
 
 @layer components {
-  .skip-link { position: absolute; left: -9999px; top: 0; background: var(--color-surface); color: var(--color-accent); border: 1px solid var(--color-line); padding: 0.5rem 1rem; z-index: 10; }
-  .skip-link:focus { left: 0.5rem; top: 0.5rem; }
-  .wrap { max-width: 72rem; margin: 0 auto; padding: 0 1rem; }
-  .prose-ugc { overflow-wrap: anywhere; }
-  .prose-ugc ul { list-style: disc; padding-left: 1.5rem; }
-  .prose-ugc ol { list-style: decimal; padding-left: 1.5rem; }
-  .prose-ugc pre { background: var(--color-surface-subtle); padding: 0.75rem; overflow-x: auto; border-radius: 4px; }
-  .prose-ugc blockquote { border-left: 4px solid var(--color-line); padding-left: 0.75rem; color: var(--color-muted); }
-  .prose-ugc table { margin: 0.5rem 0; }
-  .card { border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-surface); padding: 0.9rem 1rem; }
+  /* ---- The shell ------------------------------------------------------------------------------------------ */
+
+  /* The one container: 1440px at most with 40px side padding, so 1360px of content (20px padding on phones).
+     Prose stays in the 72ch column inside it; tables, the board, figures and the home hero use the width. */
+  .wrap { width: 100%; max-width: 1440px; margin-left: auto; margin-right: auto; padding-left: 40px; padding-right: 40px; }
+  @media (max-width: 640px) { .wrap { padding-left: 20px; padding-right: 20px; } }
+
+  .skip-link { position: absolute; left: -9999px; top: 0; background: var(--color-primary); color: var(--color-on-accent); font-weight: 600; padding: 8px 16px; min-height: 44px; z-index: 50; }
+  .skip-link:focus { left: 8px; top: 8px; }
+
+  /* Header: one row. Brand in mono, the six entries of lib/nav.ts, the theme button; a 1px rule under it. */
+  .site-header { position: sticky; top: 0; z-index: 30; background: var(--color-paper); border-bottom: 1px solid var(--color-line); }
+  .site-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 32px; min-height: 64px; }
+  .brand { display: inline-flex; align-items: center; min-height: 44px; font-family: var(--font-mono); font-weight: 600; font-size: 16px; letter-spacing: 0.02em;
+    color: var(--color-ink); text-decoration: none; white-space: nowrap; }
+  .brand:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+  .site-nav { flex: 1 1 auto; min-width: 0; }
+  .site-nav ul { display: flex; flex-wrap: wrap; gap: 0 24px; list-style: none; margin: 0; padding: 0; }
+  .site-nav a { display: inline-flex; flex-direction: column; justify-content: center; align-items: center; min-height: 44px; font-size: 15px; line-height: 1.3; color: var(--color-muted);
+    text-decoration: none; white-space: nowrap; }
+  /* Each link reserves the width of its bold form, so the row does not shift from page to page. */
+  .site-nav a::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; pointer-events: none; user-select: none; }
+  .site-nav a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 7px; }
+  /* The section you are in: weight, ink and a 2px underline, never colour alone. */
+  .site-nav a[aria-current] { color: var(--color-ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 7px; }
+  .theme-btn { display: inline-flex; align-items: center; min-height: 36px; margin-left: auto; padding: 6px 14px; background: transparent; color: var(--color-ink);
+    border: 1px solid var(--color-line-strong); border-radius: 2px; font-family: var(--font-mono); font-size: 13px; line-height: 1.3; white-space: nowrap; cursor: pointer; }
+  .theme-btn:hover { border-color: var(--color-ink); }
+  .theme-btn[hidden] { display: none; }
+  /* Narrow windows: brand and theme button on the first row, the six entries below. The header scrolls away. */
+  @media (max-width: 959px) {
+    :root { --hdr-h: 0px; }
+    .site-header { position: static; }
+    .site-bar { gap: 0 16px; padding-top: 6px; padding-bottom: 6px; }
+    .brand { order: 1; flex: 1 1 auto; }
+    .theme-btn { order: 2; min-height: 44px; }
+    .site-nav { order: 3; flex: 1 0 100%; }
+  }
+  /* Phones: two tidy rows of three, in columns. */
+  @media (max-width: 599px) {
+    .site-nav ul { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 12px; }
+    /* A short entry ("Join", "Board") is still a 44px target. */
+    .site-nav a { display: flex; align-items: flex-start; min-width: 44px; }
+  }
+  @media (max-width: 359px) { .site-nav ul { grid-template-columns: repeat(2, auto); } }
+
+  /* Main column and the back link of drill-down pages (components/BackLink.astro). */
+  .site-main { padding-top: 24px; padding-bottom: 72px; }
+  .back-link { margin: -10px 0 0; font-size: 15px; line-height: 1.3; }
+  .back-link a { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-muted); text-decoration: none; }
+  .back-link a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; }
+  .back-link + *, .back-link + * > :first-child, .back-link + * > :first-child > :first-child { margin-top: 0; }
+
+  /* Footer: the same six entries, then the licence line, the Atom feed and the protocol text. */
+  .site-footer { border-top: 1px solid var(--color-line); padding: 12px 0 20px; }
+  .footer-nav ul { display: flex; flex-wrap: wrap; gap: 0 24px; list-style: none; margin: 0; padding: 0; }
+  .footer-nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: 15px; color: var(--color-muted); text-decoration: none; }
+  .footer-nav a:hover, .footer-meta a:hover { color: var(--color-ink); text-decoration: underline; }
+  .footer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 28px; list-style: none; margin: 0; padding: 0; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .footer-meta a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 4px; }
+  @media (max-width: 599px) {
+    .footer-nav ul { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 12px; }
+    .footer-nav a { min-width: 44px; }
+    .footer-meta > li:first-child { padding: 8px 0 4px; }
+  }
+  @media (max-width: 359px) { .footer-nav ul { grid-template-columns: repeat(2, auto); } }
+
+  /* ---- Shared classes --------------------------------------------------------------------------------------- */
+
+  /* Small caps-mono labels. Only for eyebrows on inner pages (sparingly), figure headers and home section labels.
+     Page titles, prose headings, navigation, buttons and table headers are sentence case in Plex Sans. */
+  .label, .eyebrow { margin: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 400; line-height: 1.5; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+  .eyebrow { letter-spacing: 0.08em; color: var(--color-accent-text); }
+  .eyebrow + h1, .label + h1 { margin-top: 8px; }
+
+  /* The reading column: about 72 characters per line. */
+  .prose { max-width: 72ch; }
+  .prose > :first-child { margin-top: 0; }
+  .prose > :last-child { margin-bottom: 0; }
+  .prose p, .prose ul, .prose ol, .prose blockquote { margin: 0 0 16px; }
+  .prose ul { list-style: disc; padding-left: 1.4rem; }
+  .prose ol { list-style: decimal; padding-left: 1.4rem; }
+  .prose li { margin: 6px 0; }
+  .prose li > ul, .prose li > ol { margin: 6px 0 0; }
+  .prose blockquote { border-left: 2px solid var(--color-line-strong); padding-left: 16px; color: var(--color-muted); }
+  /* Paragraphs and plain lists keep to the column even where a page has not marked its prose. */
+  :where(.site-main) :where(p, ul:not([class]), ol:not([class]), blockquote) { max-width: 72ch; }
+
+  /* A flat panel: 1px border, panel background, square corners. Add .panel-pad for the standard inset. */
+  .panel { border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .panel-pad { padding: 20px 22px; }
+  .panel-pad > :first-child { margin-top: 0; }
+  .panel-pad > :last-child { margin-bottom: 0; }
+
+  /* Buttons: .btn is the plain outlined button; .btn-primary makes it the one main action (amber with
+     near-black text in both themes). 44px tall. */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; min-height: 44px; padding: 10px 18px;
+    border: 1px solid var(--color-line-strong); border-radius: 2px; background: transparent; color: var(--color-ink); font-family: var(--font-sans); font-size: 15px;
+    font-weight: 500; line-height: 1.3; text-decoration: none; cursor: pointer; }
+  .btn:hover { border-color: var(--color-ink); color: var(--color-ink); text-decoration: none; }
+  .btn[hidden] { display: none; }
+  /* The outline is the darker amber in the light theme, so the button edge keeps 3:1 against a white panel. */
+  .btn-primary { background: var(--color-primary); border-color: var(--color-accent); color: var(--color-on-accent); font-weight: 600; }
+  .btn-primary:hover { background: var(--color-primary-hover); border-color: var(--color-accent); color: var(--color-on-accent); }
+  .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+  /* A table wider than its column scrolls inside this box, never the page. Give the box tabindex="0",
+     role="region" and an aria-label so keyboard users can scroll it. */
+  .table-scroll { position: relative; max-width: 100%; overflow-x: auto; margin: 12px 0 20px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .table-scroll > table { margin: 0; }
+  .table-scroll > table:has(thead th:nth-child(4)) { min-width: 640px; }
+  .table-scroll > table:has(thead th:nth-child(6)) { min-width: 820px; }
+  .table-scroll tbody tr:last-child > * { border-bottom: 0; }
+  .table-scroll tbody tr:hover > * { background: var(--color-paper); }
+  .table-scroll td.mono, .table-scroll td .mono, .table-scroll td code, .table-scroll time, .nowrap { white-space: nowrap; }
+  .table-scroll caption { padding: 10px 14px 6px; }
+  /* Numbers: right-aligned under a right-aligned header, tabular, in mono. */
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.num { font-family: var(--font-mono); }
+  /* Phones: a link in a table cell (an id, a login), in a note or in an empty state is a 44px target; the padding
+     does not move the text. */
+  @media (max-width: 640px) { .table-scroll :is(td, th) a, .note a, .empty a { display: inline-block; padding: 11px 0; margin: -11px 0; } }
+  /* Safety net for a data table that is not in a scroll box: four or more columns do not fit a phone, so the table
+     scrolls inside itself there instead of squeezing its columns to slivers or widening the page. */
+  @media (max-width: 640px) {
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table) { display: block; position: relative; max-width: 100%; overflow-x: auto; }
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table) :is(td.mono, td .mono) { white-space: nowrap; }
+  }
+
+  /* A headed part of a page: a 1px rule, air, then its heading. The same gap on every page. */
+  .section { margin-top: 44px; padding-top: 36px; border-top: 1px solid var(--color-line); }
+  /* The first section under the page head needs no rule: the head already sets it apart. */
+  .page-head + .section { margin-top: 0; padding-top: 0; border-top: 0; }
+  .section > :first-child { margin-top: 0; }
+  .section > :last-child { margin-bottom: 0; }
+  @media (max-width: 640px) { .section { margin-top: 36px; padding-top: 28px; } }
+
+  /* Section head: the heading on the left, a count or note in mono on the right ("Leads ... 3 leads",
+     "SITUATION REPORT ... snapshot time"). */
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; margin: 0 0 14px; }
+  .section-head > :is(h2, h3, h4) { margin: 0; }
+  .section-head > :is(p, span) { margin: 0; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  /* A section label as on the home page: the caps-mono label a step larger, in ink. */
+  .label.label-strong { font-size: 15px; font-weight: 600; letter-spacing: 0.08em; color: var(--color-ink); }
+
+  /* Section divider. */
+  .rule { height: 0; border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
+
+  /* A quiet explanatory line: under a heading, after a table, under the lede of a page. */
+  .note { max-width: 72ch; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  .section-head + .note { margin: 0 0 14px; }
+  :is(.table-scroll, .empty) + .note { margin: -6px 0 0; }
+  .page-head > .note { margin-top: 12px; }
+
+  /* The count above a list: the number in ink, its definition muted. */
+  .list-count { max-width: none; margin: 16px 0 10px; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  .list-count > strong:first-child { color: var(--color-ink); }
+
+  /* The one link under a short list: "All 12 questions →". */
+  .more-link { margin: 12px 0 0; max-width: none; font-size: 15px; font-weight: 500; line-height: 1.4; }
+  .more-link a { display: inline-flex; align-items: center; min-height: 32px; }
+  :is(.table-scroll, .empty) + .more-link { margin-top: -8px; }
+  @media (max-width: 640px) { .more-link a { min-height: 44px; } }
+
+  /* An empty list says what is empty, in one line, in the place the list would take. */
+  .empty { margin: 12px 0 20px; max-width: none; padding: 12px 16px; border: 1px solid var(--color-line); border-radius: 2px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
+
+  /* Folded detail (details/summary): a plus or minus in mono, then the label. The same on every page. */
+  .fold { font-size: 15px; line-height: 1.55; }
+  .fold > summary { display: block; width: fit-content; padding: 4px 0; color: var(--color-muted); list-style: none;
+    text-decoration: underline; text-decoration-color: var(--color-line-strong); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before { content: "+"; display: inline-block; width: 1.2em; font-family: var(--font-mono); text-decoration: none; }
+  .fold[open] > summary::before { content: "\2212"; }
+  .fold > summary:hover, .fold[open] > summary { color: var(--color-ink); text-decoration-color: currentColor; }
+  /* The same fold as a panel, for long content: the protocol text, a list of files. */
+  .fold-box { margin: 16px 0; max-width: var(--measure-wide); border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .fold-box > summary { width: auto; padding: 11px 16px; font-weight: 500; }
+  .fold-box[open] > summary { border-bottom: 1px solid var(--color-line); }
+  .fold-box > :not(summary) { margin: 0; }
+  .fold-box > :is(ul, p) { padding: 12px 16px 14px; max-width: none; }
+  .fold-box > ul { list-style: none; }
+  .fold-box > ul > li { padding: 4px 0; overflow-wrap: anywhere; }
+  .fold-box > .table-scroll { border: 0; }
+  @media (max-width: 640px) { .fold > summary { padding-top: 10px; padding-bottom: 10px; } }
+
+  /* A filter as one line of plain links: a label, then the values, each with its count inside the link
+     (<a><span class="filter-v">value</span><span class="filter-n">3</span></a>). Not navigation: the chosen value
+     carries aria-current="true" and is marked by weight and a heavier underline, never by colour alone. */
+  .filter-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 22px; list-style: none; margin: 6px 0 0; padding: 0; max-width: none; font-size: 15px; line-height: 1.5; }
+  .filter-row > .filter-label { min-width: 3.25rem; font-size: 14.5px; font-weight: 500; color: var(--color-muted); }
+  .filter-row a { display: inline-flex; align-items: center; min-height: 32px; color: var(--color-ink); text-decoration: none; }
+  .filter-v { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: var(--color-line-strong); }
+  .filter-row a:hover .filter-v { text-decoration-color: currentColor; }
+  .filter-row a[aria-current] .filter-v { font-weight: 600; text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+  .filter-n { margin-left: 6px; font-family: var(--font-mono); font-size: 13px; font-weight: 400; color: var(--color-muted); }
+  @media (max-width: 640px) { .filter-row a { min-height: 44px; } }
+
+  /* "On this page", for a long single page (About, the primer): a plain list of anchors beside the text on wide
+     screens (.otp), folded away on narrow ones (<details class="fold otp-fold">). Not tabs: no boxes, no row, no
+     selected state. Each page places the two itself. */
+  .otp { padding-left: 20px; border-left: 1px solid var(--color-line); }
+  .otp-title { margin: 0 0 8px; max-width: none; font-size: 13.5px; font-weight: 600; line-height: 1.5; color: var(--color-muted); }
+  :is(.otp, .otp-fold) :is(ul, ol) { list-style: none; margin: 0; padding: 0; max-width: none; }
+  .otp a { display: block; padding: 5px 0; font-size: 15px; line-height: 1.4; color: var(--color-muted); text-decoration: none; }
+  .otp a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  /* (The box takes the body size, so its 72ch is the reading column's 72ch; the label keeps the fold's 15px.) */
+  .otp-fold { max-width: 72ch; font-size: 1rem; border: 1px solid var(--color-line); border-radius: 2px; }
+  .otp-fold > summary { width: auto; padding: 10px 14px; font-size: 15px; font-weight: 500; }
+  .otp-fold > nav { padding: 0 14px 8px; }
+  .otp-fold a { display: flex; align-items: center; min-height: 44px; font-size: 15px; line-height: 1.35; color: var(--color-ink); text-decoration: none; border-top: 1px solid var(--color-line); }
+
+  /* Definition rows: term on the left, value on the right, a 1px rule under each; stacked on phones. */
+  .kv { display: grid; grid-template-columns: fit-content(18rem) minmax(0, 1fr); margin: 12px 0 20px; border-top: 1px solid var(--color-line); }
+  .kv > div { display: contents; }
+  .kv dt { padding: 10px 24px 10px 0; border-bottom: 1px solid var(--color-line); font-size: 15px; font-weight: 500; color: var(--color-muted); }
+  .kv dd { min-width: 0; margin: 0; padding: 10px 0; border-bottom: 1px solid var(--color-line); overflow-wrap: anywhere; }
+  @media (max-width: 640px) {
+    .kv { grid-template-columns: minmax(0, 1fr); }
+    .kv dt { padding: 10px 0 0; border-bottom: 0; }
+    .kv dd { padding: 2px 0 10px; }
+    /* A link inside a label or a value is a 44px target: vertical padding on an inline box enlarges the target and
+       leaves the line where it is (22px - 0.575em above and below makes 44px for a glyph box 1.15em tall). */
+    .kv :is(dt, dd) a { padding-block: calc(22px - 0.575em); }
+  }
+
+  /* ---- Page furniture --------------------------------------------------------------------------------------- */
+
+  /* Standard page header: optional eyebrow, the h1, one lede paragraph in the reading column. */
+  .page-head { margin: 16px 0 28px; }
+  .page-head > :first-child { margin-top: 0; }
+  .page-head > h1 { margin-bottom: 12px; }
+  .page-head > :last-child { margin-bottom: 0; }
+  .lede { max-width: 72ch; font-size: 19px; line-height: 1.55; }
+  @media (max-width: 640px) { .lede { font-size: 18px; } }
+
+  /* Page links under a long list ("Page 1", "Page 2"): the same outlined boxes; the current page by weight and ink. */
+  .pager { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 16px 0; padding: 0; }
+  .pager a { display: inline-flex; align-items: center; min-height: 32px; padding: 2px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; color: var(--color-ink);
+    font-size: 14.5px; text-decoration: none; }
+  .pager a:hover { border-color: var(--color-ink); }
+  .pager a[aria-current] { border-color: var(--color-ink); background: var(--color-panel); font-weight: 600; }
+  @media (max-width: 640px) { .pager a { min-height: 44px; } }
+
+  /* Callout and notice boxes: a panel with a 2px accent rule on the left. No coloured backgrounds. */
+  .callout { border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 2px; background: var(--color-panel); padding: 14px 18px; }
+  .callout > :first-child { margin-top: 0; }
+  .callout > :last-child { margin-bottom: 0; }
+
+  /* Tags (state, severity, kind): one neutral outlined style. Green only for verified or ok, red only for
+     critical; the meaning is always in the text as well. */
+  .tag { position: relative; display: inline-block; border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 1px 7px; background: transparent; color: var(--color-ink);
+    font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; white-space: nowrap; }
+  .tag-state, .tag-warn { color: var(--color-ink); }
+  .tag-good { color: var(--color-good); border-color: currentColor; }
+  .tag-bad { color: var(--color-bad); border-color: currentColor; }
+  /* Claimed severity: dashed outline. Verified severity: solid outline, heavier text. Distinct without colour.
+     A state that is not final yet (.tag-pending) takes the same dashed outline. */
+  .sev-claimed, .tag-pending { border-style: dashed; }
+  .sev-verified { border-style: solid; border-color: var(--color-ink); font-weight: 600; }
+  .sev-none { border-style: dotted; color: var(--color-muted); }
+  .sev-critical { color: var(--color-bad); border-color: currentColor; }
+  .unverified { font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--color-ink); white-space: nowrap; }
+
   .muted { color: var(--color-muted); }
   .mono { font-family: var(--font-mono); overflow-wrap: anywhere; }
-  .tag { display: inline-block; border: 1px solid currentColor; border-radius: 4px; padding: 0 0.4rem; font-size: 0.82rem; font-weight: 600; line-height: 1.5; white-space: nowrap; }
-  .tag-state { color: var(--color-ink); background: var(--color-surface-subtle); }
-  .tag-good { color: var(--color-good); background: var(--color-good-soft); }
-  .tag-bad { color: var(--color-bad); background: var(--color-bad-soft); }
-  .tag-warn { color: var(--color-warn); background: var(--color-warn-soft); }
-  /* Claimed severity: dashed outline, unfilled. Verified severity: solid, filled. Distinct without colour. */
-  .sev-claimed { border-style: dashed; color: var(--color-warn); background: var(--color-surface); }
-  .sev-verified { border-style: solid; border-width: 2px; color: var(--color-on-accent); background: var(--color-accent); border-color: var(--color-accent); }
-  .sev-none { border-style: dotted; color: var(--color-muted); background: var(--color-surface); }
-  .unverified { font-weight: 700; color: var(--color-bad); letter-spacing: 0.02em; }
-  .join-box { border: 2px solid var(--color-accent); border-radius: 8px; background: var(--color-accent-soft); padding: 1rem; }
-  .btn { display: inline-block; border: 2px solid var(--color-accent); background: var(--color-accent); color: var(--color-on-accent); border-radius: 6px; padding: 0.35rem 0.9rem; font-weight: 600; cursor: pointer; }
-  .btn:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
-  .facet a[aria-current="page"] { font-weight: 700; text-decoration: none; color: var(--color-ink); }
-  .ugc-block { border-left: 4px solid var(--color-warn); background: var(--color-warn-soft); padding: 0.75rem 1rem; }
 
-  .theme-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-surface-subtle); }
-  .theme-switch[hidden] { display: none; }
-  .theme-switch button { display: inline-flex; align-items: center; justify-content: center; width: 1.85rem; height: 1.85rem; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--color-muted); cursor: pointer; }
-  .theme-switch button:hover { color: var(--color-ink); }
-  .theme-switch button[aria-pressed="true"] { background: var(--color-accent); color: var(--color-on-accent); border-color: var(--color-accent); }
-  .theme-switch svg { width: 0.95rem; height: 0.95rem; flex-shrink: 0; }
+  /* Contributor-written Markdown (components/Md.astro): text in the reading column; tables and code scroll in place. */
+  .prose-ugc { overflow-wrap: anywhere; }
+  .prose-ugc > :where(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-width: 72ch; }
+  .prose-ugc ul { list-style: disc; padding-left: 1.5rem; }
+  .prose-ugc ol { list-style: decimal; padding-left: 1.5rem; }
+  .prose-ugc blockquote { border-left: 2px solid var(--color-line-strong); padding-left: 0.75rem; color: var(--color-muted); }
+  .prose-ugc table { position: relative; display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: 8px 0; }
+  .prose-ugc :is(h1, h2, h3, h4, h5, h6) { text-transform: none; letter-spacing: normal; }
+  /* The untrusted envelope (components/UntrustedText.astro): a dashed box with a one-line note above the text. */
+  .untrusted { position: relative; }
+  .untrusted-box { margin: 8px 0; padding: 10px 14px; border: 1px dashed var(--color-line-strong); border-radius: 2px; }
+  .untrusted-note { margin: 0 0 4px; font-size: 14px; line-height: 1.5; color: var(--color-muted); max-width: none; }
+  .untrusted-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* 404 page. */
+  .notfound { padding: 32px 0; }
+  .notfound-links { display: flex; flex-wrap: wrap; gap: 10px; list-style: none; padding: 0; margin: 24px 0 0; }
+
+  /* Copy button (public/js/copy.js): the icon swaps copy -> check inside the button for about 2 s; the status
+     text is for screen readers only. */
+  .copy-btn { display: inline-flex; align-items: center; gap: 8px; }
+  .copy-icon { display: inline-grid; width: 18px; height: 18px; }
+  .copy-icon svg { grid-area: 1 / 1; transition: opacity 0.18s ease, transform 0.18s ease; }
+  .copy-icon .icon-check { opacity: 0; transform: scale(0.6); }
+  .copy-btn[data-copy-state="copied"] .icon-copy { opacity: 0; transform: scale(0.6); }
+  .copy-btn[data-copy-state="copied"] .icon-check { opacity: 1; transform: scale(1); }
+  /* A successful copy shows "Copied" for the two seconds the check mark shows; a failed one shows a warning icon
+     and "Copy failed". All labels share one grid cell, so the button is always as wide as the longest and nothing
+     moves when the state changes. */
+  .copy-icon .icon-fail { opacity: 0; transform: scale(0.6); }
+  .copy-btn[data-copy-state="failed"] .icon-copy { opacity: 0; transform: scale(0.6); }
+  .copy-btn[data-copy-state="failed"] .icon-fail { opacity: 1; transform: scale(1); }
+  .copy-label { display: inline-grid; text-align: left; }
+  .copy-label > span { grid-area: 1 / 1; }
+  .copy-label :is(.label-done, .label-fail) { visibility: hidden; }
+  .copy-btn[data-copy-state="copied"] .label-idle, .copy-btn[data-copy-state="failed"] .label-idle { visibility: hidden; }
+  .copy-btn[data-copy-state="copied"] .label-done, .copy-btn[data-copy-state="failed"] .label-fail { visibility: visible; }
+  @media (prefers-reduced-motion: reduce) { .copy-icon svg { transition: none; } }
 }
 
-@media (forced-colors: active) {
-  .theme-switch button[aria-pressed="true"] {
-    background: Highlight;
-    color: HighlightText;
-    border-color: Highlight;
-    forced-color-adjust: none;
-  }
-}
+/* A failed copy must beat the primary fill. Unlayered so it wins over utilities on the button. */
+.copy-btn[data-copy-state="failed"], .copy-btn[data-copy-state="failed"]:hover {
+  background: var(--color-panel); color: var(--color-bad); border-color: var(--color-bad); box-shadow: none; }
 
 @media print {
-  :root, :root[data-theme="dark"] {
+  :root, :root[data-theme] {
     color-scheme: light;
-    --color-ink: #16202a;
-    --color-muted: #4a5765;
-    --color-line: #c9d1d9;
-    --color-paper: #ffffff;
-    --color-surface: #ffffff;
-    --color-surface-subtle: #f1f3f4;
-    --color-accent: #0b5d6b;
-    --color-accent-hover: #084852;
-    --color-accent-soft: #e3f1f3;
-    --color-on-accent: #ffffff;
-    --color-warn: #8a4b00;
-    --color-warn-soft: #fff3e0;
-    --color-bad: #9b1c1c;
-    --color-bad-soft: #fdecec;
-    --color-good: #1f6b2a;
-    --color-good-soft: #e8f5ea;
+    --color-ink: #15171A; --color-muted: #53585E; --color-line: #DEDBD3; --color-line-strong: #BDB8AD; --color-paper: #FFFFFF; --color-panel: #FFFFFF;
+    --color-accent: #B8700F; --color-accent-text: #8A5000; --color-good: #2E7D4A; --color-bad: #B3261E;
   }
-  .theme-switch { display: none; }
+  .site-header { position: static; }
+  .theme-btn, .skip-link, .site-nav, .footer-nav, .back-link { display: none; }
 }

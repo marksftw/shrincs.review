@@ -1,16 +1,20 @@
 ---
-// Dated platform notices (notices/NTC-*.md): title, date, summary, link to the full text.
+// Dated platform notices (notices/NTC-*.md): the title, then its date as a <time> on a line of its own (a column of
+// its own on wide screens), then the summary. The title and the date never share a line of text (UX audit item 3).
+import "../styles/pages-info.css";
+import Time from "./Time.astro";
 import { notices } from "../lib/data.ts";
 interface Props { limit?: number }
 const { limit = notices.length } = Astro.props;
 const shown = notices.slice(0, limit);
 ---
 {shown.length > 0 && (
-  <ul class="notices">
+  <ul class="pi-notices" data-notices>
     {shown.map((n) => (
-      <li>
-        <a href={`/notices/${n.id}/`}>{n.title}</a> <time datetime={n.date}>{n.date.slice(0, 10)}</time>
-        <p>{n.summary}</p>
+      <li data-notice={n.id}>
+        <p class="pi-notice-title"><a href={`/notices/${n.id}/`}>{n.title}</a></p>
+        <p class="pi-notice-date"><Time iso={n.date} /></p>
+        <p class="pi-notice-summary">{n.summary}</p>
       </li>
     ))}
   </ul>

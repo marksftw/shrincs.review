@@ -1,18 +1,35 @@
 ---
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
+import HashText from "../../components/HashText.astro";
 import { exportFiles } from "../../lib/export.ts";
+import { plural } from "../../lib/format.ts";
+
+const count = (n: number) => n.toLocaleString("en-US");
 ---
-<Base title="Data export">
-  <h1>Data export</h1>
-  <p class="max-w-3xl">Everything this site shows is also available as static JSON. Each file is named by the SHA-256 of its bytes, so a file
-    never changes once published; the <a href="/data/content-manifest.json">manifest</a> points at the current set. Live task-API data
-    (audit log and ledger segments) is published separately by the API in <code>/data/api-manifest.json</code>.</p>
-  <SnapshotNote />
-  <table data-manifest>
-    <thead><tr><th scope="col">Name</th><th scope="col">What it holds</th><th scope="col">Records</th><th scope="col">Bytes</th><th scope="col">File (SHA-256)</th></tr></thead>
-    <tbody>{exportFiles.map((f) => (
-      <tr><td>{f.name}</td><td>{f.description}</td><td>{f.records}</td><td>{f.bytes}</td><td><a href={f.path} class="mono text-xs">{f.sha256}</a></td></tr>
-    ))}</tbody>
-  </table>
+<Base title="Data export" description="Everything this site shows, as static JSON files named by their SHA-256.">
+  <header class="page-head">
+    <h1>Data export</h1>
+    <p class="lede">Everything this site shows is also available as static JSON. Each file is named by the SHA-256 of its bytes,
+      so a file never changes once published.</p>
+    <p>The <a href="/data/content-manifest.json">manifest</a> points at the current set. Live task-API data (audit log and ledger
+      segments) is published separately by the API in <code>/data/api-manifest.json</code>.</p>
+    <SnapshotNote />
+  </header>
+
+  <section class="section" aria-labelledby="files-h">
+    <h2 id="files-h">Files</h2>
+    <p class="list-count" data-file-count><strong>{plural(exportFiles.length, "file")}</strong> in the current set.</p>
+    {exportFiles.length === 0 ? <p class="empty">No export files in this build.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Export files">
+        <table data-manifest>
+          <thead><tr><th scope="col">Name</th><th scope="col">What it holds</th><th scope="col" class="num">Records</th><th scope="col" class="num">Bytes</th><th scope="col">File, named by its SHA-256</th></tr></thead>
+          <tbody>{exportFiles.map((f) => (
+            <tr data-export={f.name}><th scope="row" class="mono">{f.name}</th><td class="pi-wide">{f.description}</td><td class="num">{count(f.records)}</td><td class="num">{count(f.bytes)}</td><td class="pi-hash"><a href={f.path}><HashText value={f.sha256} /></a></td></tr>
+          ))}</tbody>
+        </table>
+      </div>
+    )}
+  </section>
 </Base>

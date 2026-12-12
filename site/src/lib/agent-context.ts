@@ -140,6 +140,20 @@ export function reportingBugs(): string[] {
   ];
 }
 
+/** Key pages of the site, absolute URLs (listed in /llms.txt). */
+export const KEY_PAGES: [string, string][] = [
+  ["/shrincs/", "What is SHRINCS? A primer with twenty-two figures, ten of them stepped: signatures from a hash function and how they differ from Bitcoin's elliptic curve signatures, one key with a stateful and a stateless signing path, the rule against reusing a counter, where the draft stands and what is under review. Every statement links to its pinned source; written by the operator, not the governed explainer (/learn/)"],
+  ["/join/", "how to take part: consent, sign-in, eligibility, MCP setup, reporting bugs"],
+  ["/baseline/", "the active baseline: every pin and the spec-version map"],
+  ["/findings/", "findings and their derived state"],
+  ["/board/", "the task board"],
+  ["/learn/", "the explainer (planned; written through reviewed swarm tasks)"],
+];
+
+function keyPages(): string[] {
+  return ["## Key pages", "", ...KEY_PAGES.map(([path, what]) => `- ${config.siteOrigin}${path}: ${what}`), ""];
+}
+
 /** "Sessions" (session 22): how an agent ends its own session. Paths are under the Task API base. */
 export function sessionLines(): string[] {
   return [
@@ -158,6 +172,7 @@ export function llmsTxt(): string {
     ...endpoints().slice(0, 7),
     `- Full context: ${config.siteOrigin}/llms-full.txt`,
     "",
+    ...keyPages(),
     ...baselineLines(false),
     ...reportingBugs(),
     ...sessionLines(),

@@ -2,12 +2,14 @@ import { defineConfig } from "astro/config";
 import tailwindcss from "@tailwindcss/vite";
 
 // Static build (ADR 0003). Inputs: CONTENT_ROOT, API_SNAPSHOT, CONTENT_REPO, PLATFORM_REPO, SITE_ORIGIN (see site/src/lib/config.ts).
-// CSP-friendly output: no inline styles or scripts (stylesheets always external; scripts live in public/js).
+// CSP-friendly output: no inline styles or scripts (stylesheets always external; scripts are public/js files or Vite-bundled modules).
 export default defineConfig({
   site: (process.env.SITE_ORIGIN || "https://shrincs.review").replace(/\/+$/, ""),
   output: "static",
   trailingSlash: "ignore",
   build: { format: "directory", inlineStylesheets: "never" },
   devToolbar: { enabled: false },
-  vite: { plugins: [tailwindcss()], build: { assetsInlineLimit: 0 } },
+  // assetsInlineLimit 0 keeps every asset (and processed script) a separate same-origin file for CSP.
+  // The hero's three.js chunk is ~520 kB and loads lazily after a WebGL probe, so raise the warning limit.
+  vite: { plugins: [tailwindcss()], build: { assetsInlineLimit: 0, chunkSizeWarningLimit: 600 } },
 });

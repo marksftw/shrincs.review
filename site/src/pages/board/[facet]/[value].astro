@@ -1,19 +1,34 @@
 ---
+// A facet of the board: every task of one kind, track or state, as one compact table (KICKOFF19 section 5).
+// The state pages are where a capped board column sends "Show all N".
+import "../../../styles/pages-board.css";
 import type { GetStaticPaths } from "astro";
-import { SKILL_TRACKS, TASK_KINDS } from "@shrincs/checker";
+import { SKILL_TRACKS, TASK_KINDS, TASK_STATES } from "@shrincs/checker";
 import Base from "../../../layouts/Base.astro";
 import BoardView from "../../../components/BoardView.astro";
+import SnapshotNote from "../../../components/SnapshotNote.astro";
 import { tasks } from "../../../lib/data.ts";
+import { boardTotals, facetRows, type BoardFacet } from "../../../lib/board.ts";
+import { plural } from "../../../lib/format.ts";
 
 export const getStaticPaths = (() => [
   ...TASK_KINDS.map((value) => ({ params: { facet: "kind", value } })),
   ...SKILL_TRACKS.map((value) => ({ params: { facet: "track", value } })),
+  ...TASK_STATES.map((value) => ({ params: { facet: "state", value } })),
 ]) satisfies GetStaticPaths;
-const facet = Astro.params.facet as "kind" | "track";
+const facet = Astro.params.facet as BoardFacet;
 const value = String(Astro.params.value);
-const rows = tasks.filter((t) => (facet === "kind" ? t.kind === value : t.track === value));
+const rows = facetRows(tasks, facet, value);
+const totals = boardTotals(rows);
+const phrase = { kind: "Tasks of kind", track: "Tasks on track", state: "Tasks in state" }[facet];
 ---
-<Base title={`Task board: ${facet} ${value}`}>
-  <h1>Task board: {facet} “{value}”</h1>
-  <BoardView rows={rows} active={{ facet, value }} />
+<Base title={`${phrase} ${value}`}>
+  <div class="page-head">
+    <h1>{phrase} {value}</h1>
+    <p class="list-count" data-board-count>{plural(totals.tasks, "task")}{totals.tasks > 0 && ` · ${totals.leased} of ${plural(totals.slots, "slot")} leased`}{totals.fulfilled > 0 && ` · ${totals.fulfilled} fulfilled`}</p>
+  </div>
+  {rows.length === 0
+    ? <p class="empty" data-board-empty>No {phrase.toLowerCase()} {value}.</p>
+    : <BoardView rows={rows} facet={facet} label={`${phrase} ${value}`} />}
+  <SnapshotNote />
 </Base>

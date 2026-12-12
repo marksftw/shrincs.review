@@ -1,11 +1,15 @@
 ---
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
 import Md from "../../components/Md.astro";
 import NoticeList from "../../components/NoticeList.astro";
+import Time from "../../components/Time.astro";
+import HashText from "../../components/HashText.astro";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { activeBaselinePins, notices, repo } from "../../lib/data.ts";
 import { CONTENT_ROOT } from "../../lib/config.ts";
+import { plural } from "../../lib/format.ts";
 
 const pins = activeBaselinePins().sort((a, b) => {
   const fam = (f: string) => (f === "-" ? "Z" : f);
@@ -26,64 +30,84 @@ const svPath = join(CONTENT_ROOT, "baseline", repo.baselineCurrent, "spec-versio
 const specVersions = existsSync(svPath) ? (JSON.parse(readFileSync(svPath, "utf8")) as { repo: string; source: string; chain: SpecVersion[] }) : null;
 const pinsOf = (b: string) => repo.pins.filter((p) => p.data.baseline === b).sort((a, c) => String(a.data.key).localeCompare(String(c.data.key)));
 const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not stated");
+const current = repo.baselineCurrent;
 ---
-<Base title="Baseline">
-  <h1>Baseline {repo.baselineCurrent}</h1>
-  {notices.length > 0 && (<section aria-labelledby="baseline-notices"><h2 id="baseline-notices">Notices</h2><NoticeList /></section>)}
-  <p class="max-w-3xl">
-    Every task and finding cites a pinned revision: a repository at a full commit hash. A baseline is an immutable, named set of such
-    pins; <code>baseline/CURRENT</code> names the active one. Upstream SHRINCS material is linked and pinned, never copied into this
-    repository. A new baseline is a reviewed pull request that adds a new directory.
-  </p>
-  <p class="text-sm" data-pin-count><strong>{pins.length}</strong> pins in {repo.baselineCurrent}. Counts: <code>PIN-{repo.baselineCurrent}-*</code> files in <code>baseline/{repo.baselineCurrent}/</code>.
-    {otherBaselines.length > 0 && <> Other baselines: {otherBaselines.join(", ")}.</>}</p>
+<Base title="Baseline" description="The exact, pinned versions of the SHRINCS specification and code that this review examines: each one a repository at a full commit hash.">
+  <header class="page-head">
+    <h1>Baseline <span class="verbatim">{current}</span></h1>
+    {/* Say plainly what this page is before any table: readers arrive here from "What is SHRINCS?". */}
+    <p class="lede" data-baseline-what>
+      The baseline is the exact, pinned versions of the SHRINCS specification and code that this review examines. Each pin is
+      a repository at one full commit hash, and every task and finding cites the pin it is about.
+    </p>
+    <p>A baseline is an immutable, named set of pins; <code>baseline/CURRENT</code> names the active one, which is
+      <strong class="verbatim">{current}</strong>. Upstream SHRINCS material is linked and pinned, never copied into this
+      repository. A new baseline is a reviewed pull request that adds a new directory.</p>
+  </header>
 
-  {pins.length === 0 ? <p class="card" data-baseline-empty>No pins are recorded for {repo.baselineCurrent} yet.</p> : (
-    <div class="overflow-x-auto">
-      <table data-baseline-table>
-        <caption>Pins of baseline {repo.baselineCurrent}</caption>
-        <thead>
-          <tr><th scope="col">Pin</th><th scope="col">Role</th><th scope="col">Lane</th><th scope="col">Repository and commit</th><th scope="col">License</th><th scope="col">Family</th><th scope="col">Constant-time claim</th><th scope="col">Date pinned</th><th scope="col">Changed since previous pin</th></tr>
-        </thead>
-        <tbody>
-          {pins.map((p) => {
-            const d = p.data;
-            const url = commitUrl(String(d.repo), String(d.commit));
-            return (
-              <tr id={d.id} data-pin={d.id}>
-                <td><a href={`/node/${d.id}/`} class="mono">{d.id}</a><br /><span class="text-sm">{d.title}</span></td>
-                <td>{d.role}</td>
-                <td>{d.lane ?? "—"}</td>
-                <td>{url ? <a href={url} class="mono">{d.repo}</a> : <span class="mono">{d.repo}</span>}<br /><span class="mono text-xs" title={`object format ${d.object_format}`}>{d.commit}</span> <span class="text-xs muted">({d.object_format})</span></td>
-                <td>{d.license}</td>
-                <td>{d.family}</td>
-                <td>{yesNo(d.constant_time_claim)}</td>
-                <td>{d.date_pinned}</td>
-                <td><Md text={d.changed_since_previous ?? "first pin"} /></td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+  <section class="section" aria-labelledby="pins-h">
+    <h2 id="pins-h">Pinned versions in baseline {current}</h2>
+    <p class="list-count" data-pin-count><strong>{plural(pins.length, "pin")}</strong> in <code>baseline/{current}/</code>.
+      {otherBaselines.length > 0 && <> Earlier baselines: {otherBaselines.join(", ")} (<a href="#older-h">listed below</a>).</>}</p>
+    {pins.length === 0 ? <p class="empty" data-baseline-empty>No pins are recorded for baseline {current} yet.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Pins of baseline ${current}`}>
+        <table class="pi-dense" data-baseline-table>
+          <thead>
+            <tr><th scope="col">Pin</th><th scope="col">Role and lane</th><th scope="col">Repository and commit</th><th scope="col">Licence</th><th scope="col">Family</th><th scope="col">Constant-time claim</th><th scope="col">Date pinned</th></tr>
+          </thead>
+          <tbody>
+            {pins.map((p) => {
+              const d = p.data;
+              const url = commitUrl(String(d.repo), String(d.commit));
+              // The change note is a sentence or a paragraph, so it gets a row of its own under the pin's row.
+              return (
+                <>
+                  <tr id={d.id} class="pi-has-note" data-pin={d.id}>
+                    <th scope="row" class="pi-pin"><a href={`/node/${d.id}/`} class="mono pi-keep">{d.id}</a><span class="pi-sub">{d.title}</span></th>
+                    <td>{d.role}{d.lane && <span class="pi-sub">lane: {d.lane}</span>}</td>
+                    <td>{url ? <a href={url} class="mono">{d.repo}</a> : <span class="mono">{d.repo}</span>}<span class="pi-sub pi-hash"><HashText value={String(d.commit)} /> ({d.object_format})</span></td>
+                    <td>{d.license}</td>
+                    <td>{d.family}</td>
+                    <td>{yesNo(d.constant_time_claim)}</td>
+                    <td><Time iso={String(d.date_pinned)} /></td>
+                  </tr>
+                  <tr class="pi-note-row" data-pin-note={d.id}>
+                    <td colspan="7"><span class="pi-note-label">Changed since the previous pin</span><Md text={d.changed_since_previous ?? "First pin."} /></td>
+                  </tr>
+                </>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    )}
+    <p class="note">The licence of every pinned artifact and the quotation rules are under <a href="/about/#licenses">Licences</a>.</p>
+  </section>
+
+  {notices.length > 0 && (
+    <section class="section" aria-labelledby="baseline-notices">
+      <h2 id="baseline-notices">Notices</h2>
+      <NoticeList limit={3} />
+      <p class="more-link"><a href="/notices/">{notices.length > 3 ? `All ${notices.length} notices` : "All notices"} →</a></p>
+    </section>
   )}
 
   {specVersions && (
-    <section aria-labelledby="sv-h" data-spec-versions>
-      <h2 id="sv-h">Spec-version map</h2>
-      <p class="text-sm max-w-3xl">Which commit of <code>{specVersions.repo}</code> each component implements or pins. Each commit is an ancestor of the
-        next: {specVersions.chain.map((c, i) => <><span class="mono">{c.commit.slice(0, 7)}</span>{c.commits_to_next !== null && i < specVersions.chain.length - 1 && <> → ({c.commits_to_next} commits) → </>}</>)}. {specVersions.source}</p>
-      <div class="overflow-x-auto">
-        <table class="max-w-4xl">
-          <thead><tr><th scope="col">Spec commit</th><th scope="col">Date</th><th scope="col">Commits behind {repo.baselineCurrent}</th><th scope="col">Used by</th><th scope="col">Pins</th><th scope="col"><code>signatures_valid.csv</code> fingerprint</th></tr></thead>
+    <section class="section" aria-labelledby="sv-h" data-spec-versions>
+      <h2 id="sv-h">Specification versions in use</h2>
+      <p>Which commit of <code>{specVersions.repo}</code> each component implements or pins. Each commit is an ancestor of the
+        next: {specVersions.chain.map((c, i) => <><span class="mono">{c.commit.slice(0, 7)}</span>{c.commits_to_next !== null && i < specVersions.chain.length - 1 && <> → ({plural(c.commits_to_next, "commit")}) → </>}</>)}. {specVersions.source}</p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Specification versions in use">
+        <table>
+          <thead><tr><th scope="col">Specification commit</th><th scope="col">Date</th><th scope="col" class="num">Commits behind {current}</th><th scope="col">Used by</th><th scope="col">Pins</th><th scope="col"><code>signatures_valid.csv</code> fingerprint</th></tr></thead>
           <tbody>{specVersions.chain.map((c) => (
             <tr data-spec-commit={c.commit}>
-              <td><a class="mono text-xs" href={`https://github.com/${specVersions.repo}/tree/${c.commit}`}>{c.commit}</a></td>
-              <td>{c.date}</td>
-              <td>{c.commits_behind_r1 ?? "not stated"}</td>
+              <td class="pi-hash"><a href={`https://github.com/${specVersions.repo}/tree/${c.commit}`}><HashText value={c.commit} /></a></td>
+              <td><Time iso={c.date} /></td>
+              <td class="num">{c.commits_behind_r1 ?? "not stated"}</td>
               <td>{c.label}</td>
-              <td>{c.used_by.map((id, i) => <>{i > 0 && ", "}<a class="mono text-xs" href={`/node/${id}/`}>{id}</a></>)}</td>
-              <td class="mono text-xs">{c.signatures_valid_fp ? c.signatures_valid_fp.slice(0, 12) + (c.signatures_valid_fp.length > 12 ? "…" : "") : "not stated"}</td>
+              <td>{c.used_by.map((id, i) => <>{i > 0 && ", "}<a class="mono" href={`/node/${id}/`}>{id}</a></>)}</td>
+              <td class="mono">{c.signatures_valid_fp ? c.signatures_valid_fp.slice(0, 12) + (c.signatures_valid_fp.length > 12 ? "…" : "") : "not stated"}</td>
             </tr>
           ))}</tbody>
         </table>
@@ -91,35 +115,36 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
     </section>
   )}
 
-  <section aria-labelledby="rev-h">
+  <section class="section" aria-labelledby="rev-h">
     <h2 id="rev-h">Revision map</h2>
-    <p class="text-sm muted">Which specification commit (the pin's <code>bip_window</code>) each pinned artifact targets. Artifacts on an older window need window-aware cross-testing.</p>
-    {windows.size === 0 ? <p class="muted">No pins yet.</p> : (
-      <table class="max-w-3xl">
-        <thead><tr><th scope="col">Spec window</th><th scope="col">Pins targeting it</th></tr></thead>
-        <tbody>{[...windows.entries()].sort().map(([w, keys]) => <tr><td class="mono">{w}</td><td>{keys.join(", ")}</td></tr>)}</tbody>
-      </table>
+    <p>Which specification commit (the pin's <code>bip_window</code>) each pinned artifact targets. Artifacts on an older window need window-aware cross-testing.</p>
+    {windows.size === 0 ? <p class="empty">No pins yet, so there is no revision map.</p> : (
+      <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Revision map">
+        <table>
+          <thead><tr><th scope="col">Specification window</th><th scope="col">Pins targeting it</th></tr></thead>
+          <tbody>{[...windows.entries()].sort().map(([w, keys]) => <tr><th scope="row" class="pi-hash"><HashText value={w} /></th><td>{keys.join(", ")}</td></tr>)}</tbody>
+        </table>
+      </div>
     )}
   </section>
 
   {otherBaselines.length > 0 && (
-    <section aria-labelledby="older-h" data-older-baselines>
+    <section class="section" aria-labelledby="older-h" data-older-baselines>
       <h2 id="older-h">Earlier baselines</h2>
-      <p class="text-sm max-w-3xl">Earlier baselines stay readable and unchanged. Findings, reviews and coverage notes filed against them keep their
+      <p>Earlier baselines stay readable and unchanged. Findings, reviews and coverage notes filed against them keep their
         baseline and are not invalidated by a re-pin; tasks on an earlier baseline wait for a re-pin (<code>stale-baseline</code>).</p>
       {otherBaselines.map((b) => (
-        <details>
-          <summary>Baseline {b}: {pinsOf(b).length} pins in <code>baseline/{b}/</code></summary>
-          <ul class="text-sm">{pinsOf(b).map((p) => <li><a class="mono" href={`/node/${p.data.id}/`}>{p.data.id}</a> <span class="mono text-xs">{p.data.repo}@{String(p.data.commit).slice(0, 12)}</span> {p.data.role}</li>)}</ul>
+        <details class="fold fold-box">
+          <summary>Baseline {b}: {plural(pinsOf(b).length, "pin")} in <code>baseline/{b}/</code></summary>
+          <ul>{pinsOf(b).map((p) => <li><a class="mono" href={`/node/${p.data.id}/`}>{p.data.id}</a> <span class="mono muted">{p.data.repo}@{String(p.data.commit).slice(0, 12)}</span> {p.data.role}</li>)}</ul>
         </details>
       ))}
     </section>
   )}
 
-  <section aria-labelledby="drift-h">
+  <section class="section" aria-labelledby="drift-h">
     <h2 id="drift-h">Upstream drift</h2>
     <p>The orchestrator's read-only upstream watch publishes a drift report (commits ahead, files touched, fingerprint changes) in its
       <a href="/orchestrator/">run reports</a>, and the operator runs a read-only drift check weekly that compares every pin with its branch head and the BIP PR head. Re-pinning happens at most weekly, by reviewed pull request. The project never writes anything outside the <code>shrincsnet</code> GitHub organisation (protocol F4).</p>
   </section>
-  <p class="text-sm">Licences of every pinned artifact and the quotation rules: <a href="/about/licenses/">licenses</a>.</p>
 </Base>

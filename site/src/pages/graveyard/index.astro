@@ -1,13 +1,22 @@
 ---
+// The full graveyard: a drill-down of /findings/ (the layout adds the back link). Every entry keeps its own anchor
+// (#GRV-…), which finding pages and the Findings page link to.
+import "../../styles/pages-b.css";
 import { GRAVEYARD_KINDS, GRAVEYARD_REASONS } from "@shrincs/checker";
 import Base from "../../layouts/Base.astro";
 import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
+import Time from "../../components/Time.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
+import WrapId from "../../components/WrapId.astro";
 import { findings, graveyard, repo, snapshot } from "../../lib/data.ts";
+import { plural } from "../../lib/format.ts";
+import { facetCounts, newest } from "../../lib/work.ts";
 
-const entries = [...graveyard].sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
-const count = (pred: (e: (typeof entries)[number]) => boolean) => entries.filter(pred).length;
+// Same order as the graveyard section of /findings/: newest first, and within a day the highest number first.
+const entries = newest(graveyard, (g) => g.at, (g) => g.id, graveyard.length);
+const byKind = facetCounts(GRAVEYARD_KINDS, entries, (e, k) => e.kind === k);
+const byReason = facetCounts(GRAVEYARD_REASONS, entries, (e, r) => e.reason_code === r);
 // Per-target counts: releases without a submission (from leases) and refuted findings (from derived state).
 const targetsOfTask = (task: string) => repo.tasks.find((t) => t.data.id === task)?.data.targets ?? (task.startsWith("FND-") ? [task] : []);
 const perTarget = new Map<string, { releases: number; refutations: number }>();
@@ -20,46 +29,56 @@ for (const l of snapshot.leases) if ((l.state === "released" && l.release_reason
 for (const f of findings) if (f.state === "refuted") for (const t of f.targets) bump(t, "refutations");
 const hasGrvPage = (id: string) => repo.graveyard.some((g) => g.data.id === id);
 ---
-<Base title="Graveyard" feed={{ href: "/activity/graveyard.xml", title: "Graveyard activity" }}>
-  <h1>Graveyard</h1>
-  <p class="max-w-3xl">What did not work, kept in public so nobody repeats it blindly: refuted and withdrawn findings, abandoned approaches,
-    leads that came to nothing, and refutation attempts that failed (which strengthen the finding they targeted). Entries are never deleted.
-    Most are derived automatically from findings and leases; null results and failed refutations are submitted as files.</p>
-  <p class="text-sm" data-graveyard-count><strong>{entries.length}</strong> entr{entries.length === 1 ? "y" : "ies"}. Counts: derived entries plus merged <code>GRV-</code> files.</p>
+<Base title="Graveyard" description="What did not work in the open SHRINCS security review, kept on the record: refuted and withdrawn findings, null results and failed refutations."
+  feed={{ href: "/activity/graveyard.xml", title: "Graveyard activity" }}>
+  <header class="page-head">
+    <h1>Graveyard</h1>
+    <p class="lede">What did not work, kept in public so nobody repeats it blindly: refuted and withdrawn findings, abandoned approaches,
+      leads that came to nothing, and refutation attempts that failed (which strengthen the finding they targeted).</p>
+    <p class="note">Entries are never deleted. Most are derived automatically from findings and leases; null results and failed refutations are submitted as files.</p>
+  </header>
 
-  <section aria-labelledby="kind-h">
-    <h2 id="kind-h">By kind and reason</h2>
-    <div class="grid gap-4 md:grid-cols-2">
-      <table><caption>By kind</caption><thead><tr><th scope="col">Kind</th><th scope="col">Entries</th></tr></thead>
-        <tbody>{GRAVEYARD_KINDS.map((k) => <tr><td>{k}</td><td>{count((e) => e.kind === k)}</td></tr>)}</tbody></table>
-      <table><caption>By reason code</caption><thead><tr><th scope="col">Reason</th><th scope="col">Entries</th></tr></thead>
-        <tbody>{GRAVEYARD_REASONS.map((r) => <tr><td>{r}</td><td>{count((e) => e.reason_code === r)}</td></tr>)}</tbody></table>
-    </div>
-  </section>
-
-  <section aria-labelledby="tgt-h">
-    <h2 id="tgt-h">Per target</h2>
-    <SnapshotNote />
-    <p class="text-sm">Releases counts leases released for a reason other than a submission, or expired, on tasks about the target. Refutations counts findings about the target whose derived state is refuted.</p>
-    {perTarget.size === 0 ? <p class="muted">Nothing recorded per target yet.</p> : (
-      <table class="max-w-3xl"><thead><tr><th scope="col">Target</th><th scope="col">Releases</th><th scope="col">Refutations</th></tr></thead>
-        <tbody>{[...perTarget.entries()].sort().map(([t, v]) => <tr><td><Ref id={t} withTitle /></td><td>{v.releases}</td><td>{v.refutations}</td></tr>)}</tbody></table>
-    )}
-  </section>
+  <dl class="filters filter-rows" data-graveyard-summary>
+    <div><dt>Entries</dt><dd data-graveyard-count><strong>{entries.length}</strong>: derived entries plus merged <code>GRV-</code> files, newest first</dd></div>
+    <div><dt>By kind</dt><dd>{byKind.length === 0 ? <span class="muted">none yet</span> : <ul class="tally">{byKind.map((c) => <li>{c.value}<span class="filter-n"> {c.n}</span></li>)}</ul>}</dd></div>
+    <div><dt>By reason code</dt><dd>{byReason.length === 0 ? <span class="muted">none yet</span> : <ul class="tally">{byReason.map((c) => <li>{c.value}<span class="filter-n"> {c.n}</span></li>)}</ul>}</dd></div>
+  </dl>
 
   <section aria-labelledby="all-h">
-    <h2 id="all-h">All entries</h2>
-    {entries.length === 0 ? <p class="muted">The graveyard is empty.</p> : (
-      <ol class="list-none p-0 space-y-2">
+    <h2 id="all-h" class="sr-only">All entries</h2>
+    {entries.length === 0 ? <p class="empty">The graveyard is empty.</p> : (
+      <ol class="entry-list" data-graveyard-entries>
         {entries.map((e) => (
-          <li class="card" id={e.id}>
-            <p class="m-0">{hasGrvPage(e.id) ? <a href={`/node/${e.id}/`} class="mono">{e.id}</a> : <span class="mono">{e.id}</span>} · <strong>{e.kind}</strong> · reason <code>{e.reason_code}</code> · {e.derived ? "derived" : "submitted"} · <time datetime={e.at}>{e.at}</time></p>
-            <p class="m-0">Subject: <Ref id={e.subject} withTitle /></p>
-            {e.summary && <p class="m-0 text-sm">{e.summary}</p>}
-            {e.authors.length > 0 && <p class="m-0 text-sm">Credited: {e.authors.map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}</p>}
+          <li class="entry" id={e.id} data-entry={e.id}>
+            <p class="entry-meta">
+              <WrapId id={e.id} href={hasGrvPage(e.id) ? `/node/${e.id}/` : null} />
+              <span><strong>{e.kind}</strong>, reason <code>{e.reason_code}</code></span>
+              <span>{e.derived ? "derived" : "submitted"}</span>
+              <Time iso={e.at} />
+            </p>
+            <p class="entry-subject">About <Ref id={e.subject} withTitle /></p>
+            {e.summary && <p class="entry-summary">{e.summary}</p>}
+            {e.authors.length > 0 && <p class="entry-credit">Credited: {e.authors.map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}</p>}
           </li>
         ))}
       </ol>
     )}
+  </section>
+
+  <section class="section" aria-labelledby="tgt-h">
+    <div class="section-head">
+      <h2 id="tgt-h">Per target</h2>
+      <p>{plural(perTarget.size, "target")}</p>
+    </div>
+    <p class="note">Releases counts leases released for a reason other than a submission, or expired, on tasks about the target. Refutations counts findings about the target whose derived state is refuted.</p>
+    {perTarget.size === 0 ? <p class="empty">Nothing recorded per target yet.</p> : (
+      <div class="table-scroll table-narrow" tabindex="0" role="region" aria-label="Releases and refutations per target">
+        <table>
+          <thead><tr><th scope="col">Target</th><th scope="col" class="num">Releases</th><th scope="col" class="num">Refutations</th></tr></thead>
+          <tbody>{[...perTarget.entries()].sort().map(([t, v]) => <tr><td><Ref id={t} withTitle /></td><td class="num">{v.releases}</td><td class="num">{v.refutations}</td></tr>)}</tbody>
+        </table>
+      </div>
+    )}
+    <SnapshotNote />
   </section>
 </Base>

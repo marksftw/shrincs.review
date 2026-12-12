@@ -1,59 +1,69 @@
 ---
+import "../styles/pages-info.css";
 import type { SnapshotAuditEntry } from "@shrincs/checker";
 import SnapshotNote from "./SnapshotNote.astro";
 import Ref from "./Ref.astro";
+import Time from "./Time.astro";
+import HashText from "./HashText.astro";
 import { auditOps } from "../lib/audit.ts";
 import { loginOf, personHref, snapshot } from "../lib/data.ts";
+import { plural } from "../lib/format.ts";
 
 interface Props { entries: SnapshotAuditEntry[]; page: number; pageCount: number; base: string; total: number; op?: string }
 const { entries, page, pageCount, base, total, op } = Astro.props;
 const href = (p: number) => (p === 1 ? base : `${base}page/${p}/`);
 const roots = snapshot.status.audit_root ?? [];
 ---
-<p class="max-w-3xl">Every state change the task API makes is an append-only, hash-chained entry: each entry's hash covers the previous
-  entry's hash, so any edit to history is detectable. The full log is also in the <a href="/data/">data export</a>.</p>
-<SnapshotNote />
-<nav aria-labelledby="audit-filter" class="facet card text-sm my-3">
-  <h2 id="audit-filter" class="mt-0 text-base">Filter by operation</h2>
-  <p class="m-0"><a href="/audit/" aria-current={!op ? "page" : undefined}>All operations</a>{auditOps.map((o) => <> · <a href={`/audit/op/${o}/`} aria-current={op === o ? "page" : undefined}>{o}</a></>)}</p>
-</nav>
-<p class="text-sm" data-audit-count><strong>{total}</strong> entr{total === 1 ? "y" : "ies"}{op && <> with operation <code>{op}</code></>}, newest first, {entries.length} on page {page} of {pageCount}.
-  Counts: audit entries contained in the API snapshot.</p>
-{entries.length === 0 ? <p class="muted">No audit entries.</p> : (
-  <div class="overflow-x-auto">
-    <table>
-      <thead><tr><th scope="col">Seq</th><th scope="col">Time (UTC)</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Change</th><th scope="col">Reason</th><th scope="col">Hash</th></tr></thead>
-      <tbody>
-        {entries.map((a) => {
-          const m = /^u(\d+)$/.exec(a.actor);
-          return (
-            <tr id={`seq-${a.seq}`} data-audit-seq={a.seq}>
-              <td class="mono">{a.seq}</td>
-              <td><time datetime={a.at}>{a.at}</time></td>
-              <td>{m ? <a href={personHref(Number(m[1]))}>{loginOf(Number(m[1]))}</a> : a.actor}</td>
-              <td class="mono">{a.op}</td>
-              <td><Ref id={a.object} /></td>
-              <td>{a.prior_state ?? "—"} → {a.new_state ?? "—"}</td>
-              <td>{a.reason ?? ""}</td>
-              <td class="mono text-xs"><span title={`previous ${a.prev_hash}`}>{a.hash}</span></td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  </div>
-)}
-{pageCount > 1 && (
-  <nav aria-label="Audit log pages" class="my-3">
-    <ul class="flex flex-wrap gap-2 list-none p-0">
+<section class="section" aria-labelledby="entries-h">
+  <h2 id="entries-h">Entries</h2>
+  {/* A filter, not navigation: plain links, the chosen one marked with aria-current="true" (the header owns "page"). */}
+  <ul class="filter-row" aria-label="Filter by operation" data-audit-filter>
+    <li class="filter-label">Operation</li>
+    <li><a href="/audit/" aria-current={!op ? "true" : undefined}><span class="filter-v">All operations</span></a></li>
+    {auditOps.map((o) => <li><a class="mono" href={`/audit/op/${o}/`} aria-current={op === o ? "true" : undefined}><span class="filter-v">{o}</span></a></li>)}
+  </ul>
+  <p class="list-count" data-audit-count><strong>{plural(total, "entry", "entries")}</strong>{op && <> with operation <code>{op}</code></>}, newest first.
+    {pageCount > 1 && <> Showing {entries.length} on page {page} of {pageCount}.</>} Counted from the task API snapshot.</p>
+  {entries.length === 0 ? <p class="empty">No audit entries{op && <> with operation <code>{op}</code></>} in this snapshot.</p> : (
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Audit log entries">
+      <table data-audit-table>
+        <thead><tr><th scope="col" class="num">Seq</th><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Change</th><th scope="col">Reason</th><th scope="col">Hash</th></tr></thead>
+        <tbody>
+          {entries.map((a) => {
+            const m = /^u(\d+)$/.exec(a.actor);
+            return (
+              <tr id={`seq-${a.seq}`} data-audit-seq={a.seq}>
+                <td class="num mono">{a.seq}</td>
+                <td><Time iso={a.at} /></td>
+                <td class="pi-keep">{m ? <a href={personHref(Number(m[1]))}>{loginOf(Number(m[1]))}</a> : a.actor}</td>
+                <td class="mono">{a.op}</td>
+                <td><Ref id={a.object} /></td>
+                <td class="pi-keep">{a.prior_state ?? "none"} → {a.new_state ?? "none"}</td>
+                <td>{a.reason ?? ""}</td>
+                <td class="pi-hash" data-audit-hash><HashText value={a.hash} /></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  )}
+  {pageCount > 1 && (
+    <ul class="pager" aria-label="Audit log pages" data-audit-pages>
       {Array.from({ length: pageCount }, (_, i) => i + 1).map((p) => <li><a href={href(p)} aria-current={p === page ? "page" : undefined}>Page {p}</a></li>)}
     </ul>
-  </nav>
-)}
-<section aria-labelledby="roots-h">
+  )}
+  <SnapshotNote />
+</section>
+
+<section class="section" aria-labelledby="roots-h">
   <h2 id="roots-h">Daily root hashes</h2>
-  {roots.length === 0 ? <p class="muted">No daily roots in this snapshot.</p> : (
-    <table class="max-w-3xl"><thead><tr><th scope="col">Date</th><th scope="col">Root hash</th></tr></thead>
-      <tbody>{roots.map((r) => <tr><td>{r.date}</td><td class="mono text-xs">{r.hash}</td></tr>)}</tbody></table>
+  {roots.length === 0 ? <p class="empty">No daily root hashes in this snapshot.</p> : (
+    <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Daily root hashes">
+      <table data-audit-roots>
+        <thead><tr><th scope="col">Date</th><th scope="col">Root hash</th></tr></thead>
+        <tbody>{roots.map((r) => <tr><th scope="row" class="pi-keep"><Time iso={r.date} /></th><td class="pi-hash"><HashText value={r.hash} /></td></tr>)}</tbody>
+      </table>
+    </div>
   )}
 </section>

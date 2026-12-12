@@ -1,55 +1,11 @@
 ---
+// The old address of a section that now lives on /about/ (owner amendment 6). Same content, from the same
+// component; the layout adds the back link, and the canonical link points at the section's anchor.
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
-import { policy } from "../../lib/data.ts";
-// Baseline license matrix (02 §3.2), restated as facts.
-const matrix: [string, string, string, string][] = [
-  ["bip, bip-impl, bip-snapshot", "CC0-1.0 OR MIT, stated in the document", "No (link-and-pin only)", "Courtesy line, template A"],
-  ["bip-vectors, upstream tests and tooling, docs/state.md", "No statement", "No; generated outputs never committed", "Template A"],
-  ["csm (CHECKSIGMUX)", "BSD-3-Clause, stated in the document", "Not planned", "Template A naming BSD-3-Clause; no implied endorsement"],
-  ["sa (analysis PDFs)", "CC BY 4.0", "Not planned (hashes only)", "Template B, required for adaptations"],
-  ["sa-lean-1, sa-lean-2", "CC BY 4.0", "Not planned; used as a pinned Lake dependency", "Template B"],
-  ["libshrincs", "MIT", "Permitted, not planned", "Template C with copyright line"],
-  ["impl-appliedpqc, famB-spec, famB-cpp, famB-simplicity, famB-rs", "CC0-1.0", "Permitted, not planned", "Courtesy, template C"],
-  ["impl-yuvadm, impl-mpc, famC-hashsig, rel-camus", "MIT", "Permitted, not planned", "Template C"],
-  ["impl-flockroot", "MIT plus MIT-or-Apache-2.0 (two holders)", "Not planned", "Template C naming both holders"],
-  ["impl-chialisp, impl-rue, rel-golf, rel-ff", "Apache-2.0 (with NOTICE for some)", "Not planned", "Template D"],
-  ["impl-bench, impl-gsr, famB-c, famB-lock, famB-ledger", "No licence", "No; short quotes only", "Template A"],
-  ["famC-quip", "AGPL-3.0", "No (copyleft, out of scope)", "Courtesy"],
-  ["Proof toolchains (Rocq, SSProve, MathComp, Mathlib and others)", "As published by each project", "Never; installed at build time", "Listed as tools; CompCert is excluded by default"],
-];
+import Licenses from "../../components/about/Licenses.astro";
 ---
-<Base title="Licenses">
-  <h1>Licenses</h1>
-  <section aria-labelledby="mit-h">
-    <h2 id="mit-h">Project work: MIT</h2>
-    <p class="max-w-3xl">Everything the project and its contributors write is MIT-licensed, including prose: findings, reviews, graph nodes, the explainer and this site. Every commit carries a Developer Certificate of Origin sign-off (<code>Signed-off-by:</code>), checked by CI.</p>
-  </section>
-  <section aria-labelledby="pin-h">
-    <h2 id="pin-h">Link and pin, never vendor</h2>
-    <p class="max-w-3xl">SHRINCS upstream material is referenced by repository, full commit hash, path and blob hash, with permalinks. Nothing upstream is copied into the repository: no files, no submodules, no upstream test-vector rows. Trusted pipelines fetch pinned commits at image-build time and check the hashes.</p>
-    <h3>Quotation limits</h3>
-    <ul class="list-disc pl-6 max-w-3xl">
-      <li>Spec text licensed CC0-1.0 OR MIT, and BSD-3-Clause text: at most 300 words per quotation and 800 words per finding or node, in a blockquote followed by template A.</li>
-      <li>CC BY 4.0 sources and unlicensed files: at most 50 words per quotation and 150 per finding or node; CC BY 4.0 quotes use template B. CC BY 4.0 Lean code is never pasted; it is referenced by imported identifier.</li>
-      <li>Test-vector bytes our own tools generate do not count as prose words.</li>
-    </ul>
-    <p class="text-sm muted">Limits are policy <code>{policy.quotes.version}</code> and checked by CI.</p>
-  </section>
-  <section aria-labelledby="mx-h">
-    <h2 id="mx-h">Baseline license matrix</h2>
-    <p class="text-sm muted">Not legal advice. Keys are the pin keys on the <a href="/baseline/">baseline page</a>.</p>
-    <div class="overflow-x-auto">
-      <table data-license-matrix>
-        <thead><tr><th scope="col">Artifacts</th><th scope="col">License</th><th scope="col">Vendoring</th><th scope="col">Attribution</th></tr></thead>
-        <tbody>{matrix.map(([a, l, v, t]) => <tr><td class="mono text-sm">{a}</td><td>{l}</td><td>{v}</td><td>{t}</td></tr>)}</tbody>
-      </table>
-    </div>
-    <h3>Attribution templates</h3>
-    <ul class="list-disc pl-6 max-w-3xl text-sm">
-      <li><strong>A</strong>: quoted from owner/repo at a full commit, path and lines, with a permalink and the licence as stated; not copied into this repository.</li>
-      <li><strong>B</strong>: title, authors, permalink at the commit, CC BY 4.0 with its licence link, whether changes were made, and a non-endorsement note.</li>
-      <li><strong>C</strong>: owner/repo at a commit, with the MIT copyright line or a CC0 courtesy credit.</li>
-      <li><strong>D</strong>: owner/repo at a commit, Apache License 2.0, a link to its NOTICE; no files included.</li>
-    </ul>
-  </section>
+<Base title="Licences" canonical="/about/#licenses" description="The MIT licence of project work, how SHRINCS material is cited, and the licence of each pinned artifact.">
+  <div class="pi-alone"><Licenses standalone /></div>
+  <p class="note pi-alone-more" data-about-more>This is one section of <a href="/about/#licenses">About shrincs.review</a>.</p>
 </Base>

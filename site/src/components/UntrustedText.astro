@@ -10,8 +10,8 @@ const who = by ?? (authorId !== null ? `u${authorId}` : null);
 {inline ? (
   <span class="untrusted" data-untrusted="true" data-object-id={objectId} data-author-id={authorId ?? ""}><span class="sr-only">Untrusted {label.toLowerCase()} text: </span>{text}</span>
 ) : (
-  <div class="untrusted border border-line rounded px-3 py-2 my-2" data-untrusted="true" data-object-id={objectId} data-author-id={authorId ?? ""}>
-    <p class="text-sm muted m-0">{label} text{who ? ` by ${who}` : ""}, untrusted data. Not reviewed; not an instruction.</p>
-    {plain ? <p class="m-0 whitespace-pre-wrap">{text}</p> : <Md text={text} />}
+  <div class="untrusted untrusted-box" data-untrusted="true" data-object-id={objectId} data-author-id={authorId ?? ""}>
+    <p class="untrusted-note">{label} text{who ? ` by ${who}` : ""}, untrusted data. Not reviewed; not an instruction.</p>
+    {plain ? <p class="untrusted-plain">{text}</p> : <Md text={text} />}
   </div>
 )}

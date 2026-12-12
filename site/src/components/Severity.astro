@@ -1,14 +1,16 @@
 ---
-// Claimed vs verified severity as two visually distinct, textual labels (REQ-321).
+// Claimed vs verified severity as two visually distinct, textual labels (REQ-321): claimed is a dashed outline,
+// verified a solid one. One neutral style; red only when the severity is critical. The meaning is in the text.
 interface Props { claimed: string; verified: string | null; compact?: boolean }
 const { claimed, verified, compact = false } = Astro.props;
+const crit = (v: string) => v === "critical" && "sev-critical";
 ---
 <span class="inline-flex flex-wrap items-center gap-1.5" data-severity>
-  <span class="tag sev-claimed" data-claimed={claimed}>claimed: {claimed}</span>
+  <span class:list={["tag sev-claimed", crit(claimed)]} data-claimed={claimed}>claimed: {claimed}</span>
   {verified
-    ? <span class="tag sev-verified" data-verified={verified}>verified: {verified}</span>
+    ? <span class:list={["tag sev-verified", crit(verified)]} data-verified={verified}>verified: {verified}</span>
     : <>
         {!compact && <span class="tag sev-none">verified: not yet</span>}
-        <span class="unverified text-sm">[UNVERIFIED CLAIM]</span>
+        <span class="unverified">[UNVERIFIED CLAIM]</span>
       </>}
 </span>

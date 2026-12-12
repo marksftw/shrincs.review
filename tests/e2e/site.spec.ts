@@ -14,7 +14,9 @@ const ROUTES = [
   "/node/PIN-R0-bip/", "/board/", "/board/kind/area-review/", "/board/track/engineering/", "/activity/", "/activity/findings/",
   "/leaderboards/", "/leaderboards/reviews/30d/", "/leaderboards/reviewers/all/", "/people/", "/people/alice-fixture/", "/graveyard/",
   "/baseline/", "/status/", "/audit/", "/orchestrator/", "/about/", "/about/independence/", "/about/governance/", "/about/licenses/",
-  "/data/", "/learn/",
+  "/data/", "/learn/", "/shrincs/", "/notices/", "/notices/NTC-2026-12-08-fixture/", "/audit/op/lease.issue/", "/board/state/open/",
+  // The two fixture records that carry an automatic review (ADR 0035): a finding and a graph node.
+  "/findings/FND-000002/", "/node/CON-one-time-signature/",
 ];
 
 for (const route of ROUTES) {
@@ -38,9 +40,10 @@ test("homepage has exactly one short join line naming the same-origin protocol U
   const line = page.locator("[data-join-line]");
   await expect(line).toHaveCount(1);
   await expect(line).toHaveText("Get https://shrincs.review/protocol.txt and tell me the next steps.");
-  // Integrity stays discoverable next to the line: hash, tagged original and how to check the signature.
+  // Integrity stays discoverable next to the line, by links: the values are shown on /status/ only (owner amendment 1).
   const integrity = page.locator("[data-join-integrity]");
-  await expect(integrity).toContainText(/SHA-256 [0-9a-f]{64}/);
+  await expect(integrity.locator("a[href='/status/']")).toHaveCount(1);
+  expect(await integrity.textContent()).not.toMatch(/[0-9a-f]{64}|\d+\.\d+\.\d+|RW[0-9A-Za-z+/]{20,}/);
   await expect(integrity.locator("a[href='https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt']")).toHaveCount(1);
   await expect(integrity.locator("a[href='/join/#proto']")).toHaveCount(1);
   await expect(page.getByText("A free, non-commercial public-good resource; editorially independent")).toBeVisible();
@@ -140,6 +143,65 @@ test("copy button is progressive enhancement", async ({ page, context, javaScrip
   expect(clip).toBe("Get https://shrincs.review/protocol.txt and tell me the next steps.");
 });
 
+// The button is sized by its idle label; the shorter failed label shares its grid cell, so nothing moves.
+// Checked on the themed home page and on /join, at desktop and phone widths.
+for (const [path, width] of [["/", 1440], ["/", 390], ["/join/", 1440], ["/join/", 390]] as const) {
+test(`a failed copy shows a visible state without moving the layout (${path} at ${width}px)`, async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "copy button needs JS");
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => Promise.reject(new Error("denied")) } });
+    document.execCommand = () => false;
+  });
+  await page.goto(path);
+  const btn = page.locator("button[data-copy-target='join-line']");
+  await expect(btn).toBeVisible();
+  await btn.scrollIntoViewIfNeeded(); // boxes are viewport-relative; measure at the scroll position the click uses
+  const before = await btn.boundingBox();
+  // The button hugs its content: padding + icon + gap + idle label, give or take a pixel of rounding.
+  const content = await btn.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const icon = el.querySelector(".copy-icon")!.getBoundingClientRect().width;
+    // Measure the idle text itself: grid items stretch to the cell, so the span's own box would hide a wider hidden label.
+    const r = document.createRange();
+    r.selectNodeContents(el.querySelector(".label-idle")!);
+    const idle = r.getBoundingClientRect().width;
+    return parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth)
+      + icon + parseFloat(cs.columnGap || "0") + idle;
+  });
+  expect(Math.abs(before!.width - content)).toBeLessThan(2);
+  const lineBefore = await page.locator("[data-join-line]").boundingBox();
+  await btn.click();
+  await expect(btn).toHaveAttribute("data-copy-state", "failed");
+  await expect(btn.locator(".label-fail")).toBeVisible();
+  await expect(btn.locator(".label-idle")).toBeHidden();
+  await expect(btn.locator(".icon-fail")).toHaveCSS("opacity", "1");
+  // The failed look must beat the amber primary fill: critical (#E5574F, global.css tokens:dark) on the panel.
+  await expect(btn).toHaveCSS("background-image", "none");
+  await expect(btn).toHaveCSS("color", "rgb(229, 87, 79)");
+  await expect(page.locator("#join-copy-status")).toHaveText("Copy failed: select the text and copy it by hand.");
+  expect(await btn.boundingBox()).toEqual(before);
+  expect(await page.locator("[data-join-line]").boundingBox()).toEqual(lineBefore);
+  await page.waitForTimeout(2300);
+  await expect(btn).toHaveAttribute("data-copy-state", "failed");
+});
+}
+
+// The home fold (owner direction, session 17): the h1, the "What is SHRINCS?" link, the join line and its copy button
+// all sit above the fold at desktop and phone sizes; nothing scrolls sideways. (No status strip: owner amendment 1.)
+for (const [width, height] of [[1440, 900], [390, 844]] as const) {
+test(`homepage fold holds the join line and the What is SHRINCS link (${width}x${height})`, async ({ page, javaScriptEnabled }) => {
+  await page.setViewportSize({ width, height });
+  await page.goto("/");
+  const bottom = async (sel: string) => { const b = await page.locator(sel).first().boundingBox(); expect(b, sel).not.toBeNull(); return b!.y + b!.height; };
+  for (const sel of ["#hero-title", "a[data-what-is]", "[data-join-line]"]) expect(await bottom(sel), sel).toBeLessThanOrEqual(height);
+  if (javaScriptEnabled) expect(await bottom("button[data-copy-target='join-line']")).toBeLessThanOrEqual(height);
+  await expect(page.locator("#hero-title")).toHaveText("An open security review of SHRINCS, done by your agents");
+  await expect(page.locator("a[data-what-is]")).toHaveAttribute("href", "/shrincs/");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+});
+}
+
 test("intake items never appear on the homepage but do on /findings, /activity and their own page", async ({ page }) => {
   await page.goto("/");
   expect(await page.content()).not.toContain("FND-000090");
@@ -232,6 +294,8 @@ test("llms.txt and llms-full.txt: generated agent context with both MCP servers 
   expect(s).toContain("https://shrincs.review/api/v1/mcp");
   expect(s).toContain("https://mcp.shrincsnet.com/mcp");
   expect(s).toContain("https://shrincs.review/llms-full.txt");
+  expect(s).toContain("## Key pages");
+  expect(s).toContain("- https://shrincs.review/shrincs/: What is SHRINCS?");
   expect(s).toMatch(/Current baseline\n\nBaseline R\d+ \(baseline\/CURRENT\)/);
   expect(s).toContain("No writes outside the shrincsnet GitHub organisation");
   const full = await (await request.get("/llms-full.txt")).text();
@@ -327,42 +391,42 @@ test("findings filter works without JS via facet pages, and combines with JS", a
   for (const r of await rows.all()) await expect(r).toHaveAttribute("data-claimed", "critical");
   if (javaScriptEnabled) {
     await page.goto("/findings/");
+    await page.locator("[data-more-filters] > summary").click(); // the combine form is folded under "More filters"
     await page.locator("#findings-filter select[name='type']").selectOption("sec");
     for (const r of await page.locator("#findings-table tbody tr:visible").all()) await expect(r).toHaveAttribute("data-type", "sec");
   }
 });
 
-test("theme defaults to system and can be toggled and persisted", async ({ page, javaScriptEnabled }) => {
-  await page.emulateMedia({ colorScheme: "dark" });
+test("theme defaults to dark and can be toggled and persisted", async ({ page, javaScriptEnabled }) => {
+  // A light OS preference must not override the dark default when nothing is stored (owner direction, session 17).
+  // One button since the redesign ("Light theme" when dark, "Dark theme" when light); tests/e2e/shell.spec.ts has the rest.
+  await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
-  const switcher = page.locator("[data-theme-switch]");
+  const toggle = page.locator("[data-theme-toggle]");
+  const DARK = "rgb(14, 16, 19)"; // #0E1013 (global.css tokens:dark)
+  const LIGHT = "rgb(245, 244, 240)"; // #F5F4F0 (global.css tokens:light)
   if (!javaScriptEnabled) {
-    await expect(switcher).toBeHidden();
-    // CSS media query still applies dark theme without JS.
-    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+    await expect(toggle).toBeHidden();
+    await expect(page.locator("html")).toHaveCSS("background-color", DARK);
     return;
   }
-  await expect(switcher).toBeVisible();
-  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
-  await expect(switcher.locator("[data-theme-set='system']")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("Light theme");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveCSS("background-color", DARK);
 
-  await switcher.locator("[data-theme-set='light']").click();
+  await toggle.click();
+  await expect(toggle).toHaveText("Dark theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(switcher.locator("[data-theme-set='light']")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(251, 251, 249)");
+  await expect(page.locator("html")).toHaveCSS("background-color", LIGHT);
 
   await page.goto("/findings/");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(page.locator("[data-theme-set='light']")).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveText("Dark theme");
 
-  await page.locator("[data-theme-set='dark']").click();
+  await toggle.click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
-
-  await page.locator("[data-theme-set='system']").click();
-  await expect(page.locator("html")).not.toHaveAttribute("data-theme");
-  await expect(page.locator("[data-theme-set='system']")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("html")).toHaveCSS("background-color", DARK);
 });
 
 test("follow-up questions from merged work show as proposed leads on questions, board and leads (ADR 0016)", async ({ page }) => {
@@ -464,6 +528,39 @@ test("node page shows an advisory (proof-related) automatic review; pages withou
   await expect(page.locator("[data-auto-review]")).toHaveCount(0);
 });
 
+// The automatic review in this site's design: the same definition rows, tags and widths as the rest of a record page.
+test("the automatic review is laid out as the other sections of a record page, on a desktop and on a phone", async ({ page }) => {
+  for (const [route, id, state] of [["/findings/FND-000002/", "FND-000002", "provisional"], ["/node/CON-one-time-signature/", "CON-one-time-signature", "advisory"]] as const) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(route);
+    const sec = page.locator(`[data-auto-review='${id}']`);
+    // Inside the record, after the record's own content and before the sections that follow it.
+    await expect(page.locator(`.record [data-auto-review='${id}']`)).toHaveCount(1);
+    const rows = sec.locator("dl.kv > div");
+    expect(await rows.locator("dt").allInnerTexts()).toEqual(["State", "What that means", "Verdict", "Severity", "Confidence", "Model", "Date"]);
+    expect(await sec.locator("dl.kv .tag").allInnerTexts()).toEqual(["automatic review", state]);
+    await expect(sec.locator("dl.kv time")).toHaveText(/^2026-12-09 1[01]:00 UTC$/);
+    await expect(sec.locator("h3")).toHaveText("Reasoning");
+    await expect(sec.locator("[data-auto-reasoning] .untrusted-box")).toHaveCount(1);
+    // The rows and the reasoning stop at the width every such block of a record has.
+    const wide = await page.locator(".record > section > dl.kv").evaluateAll((dls) => dls.map((d) => Math.round(d.getBoundingClientRect().width)));
+    expect(wide.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(wide).size, `${route}: ${wide.join(" ")}`).toBe(1);
+    expect((await sec.locator(".untrusted-box").boundingBox())!.width).toBeLessThanOrEqual(wide[0]!);
+    // Term left, value right; on a phone the value sits under its term and nothing leaves the window.
+    const pair = async () => ({ dt: (await rows.nth(2).locator("dt").boundingBox())!, dd: (await rows.nth(2).locator("dd").boundingBox())! });
+    let b = await pair();
+    expect(b.dd.x).toBeGreaterThan(b.dt.x + 40);
+    expect(Math.abs(b.dd.y - b.dt.y)).toBeLessThan(6);
+    await page.setViewportSize({ width: 390, height: 844 });
+    b = await pair();
+    expect(Math.round(b.dd.x)).toBe(Math.round(b.dt.x));
+    expect(b.dd.y).toBeGreaterThan(b.dt.y + 10);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    for (const box of await sec.locator("dl.kv, .untrusted-box, h2, h3, p.note").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().right))) expect(box).toBeLessThanOrEqual(390);
+  }
+});
+
 test("findings without implementer entries have no Implementer section", async ({ page }) => {
   await page.goto("/findings/FND-000002/");
   await expect(page.locator("[data-implementer-section]")).toHaveCount(0);
@@ -485,4 +582,28 @@ test("people page shows the Implementer role; leads list implementer focus as pr
   const row = page.locator("[data-priority-proposal='IMN-000005']");
   await expect(row).toContainText("Counter rollback after restore");
   await expect(row.locator("[data-state='proposed']")).toHaveCount(1);
+});
+
+test("/shrincs/ primer: h1, operator status line, error-report line, and a source list of pinned permalinks or internal pages", async ({ page }) => {
+  const res = await page.goto("/shrincs/");
+  expect(res?.status()).toBe(200);
+  const main = page.locator("main#main");
+  await expect(main.locator("h1")).toHaveText("What is SHRINCS?");
+  // The operator-summary notice is one status line under the answer; the bug-form route is the page's last line.
+  const note = main.locator("[data-primer-status]");
+  await expect(note).toHaveCount(1);
+  await expect(note).toContainText("orientation written by the site's operator");
+  await expect(note.locator("a[href='/learn/']")).toHaveCount(1);
+  await expect(main.locator("[data-report-error] a[href*='/issues/new?template=bug.yml']")).toHaveCount(1);
+  const links = main.locator("[data-source-list] a");
+  expect(await links.count()).toBeGreaterThan(0);
+  for (const href of await links.evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? ""))) {
+    const pinned = /^https:\/\/github\.com\/[^/]+\/[^/]+\/(blob|tree)\/[0-9a-f]{40}(\/|$)/.test(href);
+    const internal = href.startsWith("/") && !href.startsWith("//");
+    expect(pinned || internal, href).toBe(true);
+  }
+  // bitcoin/bips PR 2407 is cited in a code span, never linked (AGENTS.md section 8, protocol F5).
+  await expect(main.locator("a[href*='bitcoin/bips']")).toHaveCount(0);
+  await page.goto("/learn/");
+  await expect(page.locator("main#main a[href='/shrincs/']:not([data-back-link])")).toHaveCount(1); // besides the layout's back link
 });

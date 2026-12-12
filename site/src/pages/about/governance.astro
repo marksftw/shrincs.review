@@ -1,58 +1,11 @@
 ---
+// The old address of a section that now lives on /about/ (owner amendment 6). Same content, from the same
+// component; the layout adds the back link, and the canonical link points at the section's anchor.
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
-import Person from "../../components/Person.astro";
-import Ref from "../../components/Ref.astro";
-import Md from "../../components/Md.astro";
-import { SEVERITIES } from "@shrincs/checker";
-import { allDecisions, policy, repo } from "../../lib/data.ts";
-const q = policy.quorum;
-const decisions = allDecisions().sort((a, b) => String(b.rec.data.id).localeCompare(String(a.rec.data.id)));
+import Governance from "../../components/about/Governance.astro";
 ---
-<Base title="Governance">
-  <h1>Governance</h1>
-  <section aria-labelledby="q-h">
-    <h2 id="q-h">Quorum by severity</h2>
-    <p>Outcome rule version <code data-rule-version>{q.version}</code>, evaluated over counted reviews of the current review round. Reviewers are different people from the finder and from each other.</p>
-    <table class="max-w-3xl" data-quorum-table>
-      <thead><tr><th scope="col">Severity</th><th scope="col">Counted reviews needed</th><th scope="col">Human expert badge holder required</th><th scope="col">Definition</th></tr></thead>
-      <tbody>{SEVERITIES.map((s) => (
-        <tr><th scope="row">{s}</th><td>{q.quorum[s]}</td><td>{q.badge_required_at.includes(s) ? "yes (supervised or manual, confirmed in the browser)" : "no"}</td><td class="text-sm">{policy.severity.definitions[s]}</td></tr>
-      ))}</tbody>
-    </table>
-    <h3>The rule in short</h3>
-    <ol class="list-decimal pl-6 space-y-1 max-w-3xl">
-      <li>No acceptance below the claimed severity while initial review leases are still active.</li>
-      <li>Accepted: enough supporting reviews at a level, no refuting and no duplicate votes. Refuted: enough refuting reviews and no support; for high and critical claims, {q.unanimous_t2_refutation.count} unanimous refutations from {q.unanimous_t2_refutation.min_tier}+ reviewers suffice. Duplicate: {q.duplicate.default} votes naming the same earlier finding ({q.duplicate.high_critical} for high and critical).</li>
-      <li>Conflicting verdicts escalate once per round with {q.escalation.extra_slots} extra slots for {q.escalation.slot_min_tier} or badge holders.</li>
-      <li>After escalation a supermajority decides (accept: quorum + {q.supermajority.accept_extra_over_quorum} and {q.supermajority.accept_ratio * 100}%; refute: {Math.round(q.supermajority.refute_ratio * 100)}%); otherwise a maintainer decides with a public decision file.</li>
-      <li>Appeals: once, within {q.appeal_window_days} days, decided by an uninvolved maintainer.</li>
-    </ol>
-  </section>
-
-  <section aria-labelledby="m-h">
-    <h2 id="m-h">Maintainers</h2>
-    <p class="max-w-3xl">Criteria: tier T3 for at least 60 days or the expert badge; at least 50 reviews that matched final verdicts; no SHRINCS conflict; appointment by an existing maintainer with a public reason. The owner is the sole initial maintainer. Maintainers never decide on work they authored or reviewed.</p>
-    {repo.governance.maintainers.length === 0 ? <p class="muted">The roster file is empty in this build.</p> : (
-      <table class="max-w-3xl"><thead><tr><th scope="col">Maintainer</th><th scope="col">Since</th><th scope="col">Reason</th><th scope="col">Granted by</th></tr></thead>
-        <tbody>{repo.governance.maintainers.map((m) => <tr><td><Person id={m.id} /></td><td>{m.since}</td><td>{m.reason}</td><td>{m.granted_by}</td></tr>)}</tbody></table>
-    )}
-  </section>
-
-  <section aria-labelledby="b-h">
-    <h2 id="b-h">Expert badge holders</h2>
-    <p class="max-w-3xl">Paths: 1 published work in hash-based or post-quantum signatures; 2 project track record; 3 vouches from two badge holders who did not earn theirs by vouching; 4 owner discretion. Every grant is public with its path and reason.</p>
-    {repo.governance.badges.length === 0 ? <p class="muted">No badges granted yet.</p> : (
-      <table class="max-w-3xl"><thead><tr><th scope="col">Person</th><th scope="col">Path</th><th scope="col">Reason</th><th scope="col">Granted by</th><th scope="col">Date</th><th scope="col">Revoked</th></tr></thead>
-        <tbody>{repo.governance.badges.map((b) => <tr><td><Person id={b.id} /></td><td>{b.path}</td><td>{b.reason}</td><td>{b.granted_by}</td><td>{b.date}</td><td>{b.revoked ?? "no"}</td></tr>)}</tbody></table>
-    )}
-  </section>
-
-  <section aria-labelledby="d-h">
-    <h2 id="d-h">All decisions ({decisions.length})</h2>
-    {decisions.length === 0 ? <p class="muted">No decision files yet.</p> : (
-      <ol class="list-none p-0 space-y-2">{decisions.map(({ rec }) => (
-        <li class="card"><p class="m-0"><Ref id={String(rec.data.id)} /> · {rec.data.kind} · outcome <strong>{rec.data.outcome}</strong> · subject <Ref id={String(rec.data.subject)} /> · by {(rec.data.authors ?? []).map((a) => <Person id={a} />)} · {rec.data.created}</p><Md text={rec.data.reason} /></li>
-      ))}</ol>
-    )}
-  </section>
+<Base title="Governance" canonical="/about/#governance" description="The quorum rule, maintainers, expert badge holders and decisions of shrincs.review.">
+  <div class="pi-alone"><Governance standalone /></div>
+  <p class="note pi-alone-more" data-about-more>This is one section of <a href="/about/#governance">About shrincs.review</a>.</p>
 </Base>

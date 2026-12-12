@@ -3,8 +3,11 @@
 // field is untrusted and rendered through Astro's escaping (UntrustedText, plain), never as HTML or Markdown.
 // State labels: "advisory" (prover rule: proof-related, never decided automatically), "provisional" (high or critical,
 // awaiting a maintainer), "overturned" (counted reviews in the appeal window decided otherwise), else "decided".
+// Laid out as the other sections of a record page are: a note, the state as tags, definition rows (.kv), then the
+// reasoning in its untrusted box. Shared classes only: the section is rendered on finding and node pages.
 import UntrustedText from "./UntrustedText.astro";
 import Ref from "./Ref.astro";
+import Time from "./Time.astro";
 import type { SiteDesignation } from "../lib/data.ts";
 
 interface Props { id: string; d: SiteDesignation; overturned?: boolean }
@@ -20,26 +23,24 @@ const stateNote: Record<string, string> = {
   decided: d.status === "confirmed" ? "Decided; confirmed by a maintainer." : "Decided by the automatic review unless counted reviews overturn it within the appeal window.",
 };
 const conf = typeof d.confidence === "number" && Number.isFinite(d.confidence) ? d.confidence.toFixed(2) : "not given";
-const tagCls = state === "decided" ? "tag-state" : "tag-warn";
+// The state is always in the text of the tag; a state that is not final is also marked by a dashed outline.
+const tagCls = state === "decided" ? "tag-state" : "tag-warn tag-pending";
 const isDup = typeof d.duplicate_of === "string" && /^[A-Z]+-[A-Za-z0-9-]+$/.test(d.duplicate_of);
 ---
 <section aria-labelledby={`auto-h-${id}`} data-auto-review={id} data-auto-review-state={state}>
   <h2 id={`auto-h-${id}`}>Automatic review</h2>
-  <p class="text-sm muted m-0">An automatic review by a model, not a person. It never counts as a person's review.</p>
-  <div class="flex flex-wrap gap-2 items-center my-2">
-    <span class="tag tag-state">automatic review</span>
-    <span class={`tag ${tagCls}`} data-auto-review-label>{state}</span>
-  </div>
-  <p class="text-sm m-0" data-auto-review-note>{stateNote[state]}</p>
-  <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 mt-2">
-    <dt>Verdict</dt><dd data-auto-verdict>{d.verdict}{isDup && <> of <Ref id={d.duplicate_of as string} /></>}</dd>
-    <dt>Severity</dt><dd data-auto-severity>{d.severity ?? "none"}</dd>
-    <dt>Confidence</dt><dd data-auto-confidence>{conf}</dd>
-    <dt>Model</dt><dd class="mono" data-auto-model>{d.model}</dd>
-    <dt>Date</dt><dd><time datetime={d.at}>{d.at}</time></dd>
-    {d.confirmed_at && <><dt>Confirmed</dt><dd><time datetime={d.confirmed_at}>{d.confirmed_at}</time></dd></>}
-    {d.prover_verification?.at && <><dt>Prover verification</dt><dd><time datetime={d.prover_verification.at}>{d.prover_verification.at}</time></dd></>}
+  <p class="note">An automatic review by a model, not a person. It never counts as a person's review.</p>
+  <dl class="kv">
+    <div><dt>State</dt><dd><span class="tag tag-state">automatic review</span> <span class={`tag ${tagCls}`} data-auto-review-label>{state}</span></dd></div>
+    <div><dt>What that means</dt><dd data-auto-review-note>{stateNote[state]}</dd></div>
+    <div><dt>Verdict</dt><dd data-auto-verdict>{d.verdict}{isDup && <> of <Ref id={d.duplicate_of as string} /></>}</dd></div>
+    <div><dt>Severity</dt><dd data-auto-severity>{d.severity ?? "none"}</dd></div>
+    <div><dt>Confidence</dt><dd data-auto-confidence>{conf}</dd></div>
+    <div><dt>Model</dt><dd class="mono" data-auto-model>{d.model}</dd></div>
+    <div><dt>Date</dt><dd><Time iso={d.at} /></dd></div>
+    {d.confirmed_at && <div><dt>Confirmed</dt><dd><Time iso={d.confirmed_at} /></dd></div>}
+    {d.prover_verification?.at && <div><dt>Prover verification</dt><dd><Time iso={d.prover_verification.at} /></dd></div>}
   </dl>
-  <p class="font-semibold m-0 mt-2">Reasoning</p>
+  <h3>Reasoning</h3>
   <div data-auto-reasoning><UntrustedText text={String(d.reasoning ?? "")} objectId={id} authorId={null} plain label="Automatic review" by="the model" /></div>
 </section>

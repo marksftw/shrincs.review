@@ -1,10 +1,21 @@
 ---
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
 ---
-<Base title="Explainer">
-  <h1>Explainer: coming later</h1>
-  <p class="max-w-3xl">The explainer is planned for a later phase. It will first teach hash-based signatures (one-time signatures, few-time
-    signatures, Merkle trees, stateful and stateless designs) and then walk through the SHRINCS specification section by section. Each module
-    is drafted as a swarm task, reviewed, and approved by an expert badge holder before it is published here.</p>
-  <p>Until then, see the <a href="/baseline/">pinned baseline</a> and the <a href="/findings/">findings</a>.</p>
+<Base title="Explainer" description="The governed explainer of hash-based signatures and SHRINCS is planned for a later phase; the orientation page is What is SHRINCS?">
+  <header class="page-head">
+    <h1>Explainer</h1>
+    <p class="lede">The reviewed explainer of hash-based signatures and SHRINCS is planned for a later phase and has not been
+      written yet. For a short orientation now, read <a href="/shrincs/">What is SHRINCS?</a></p>
+  </header>
+  <section class="section" aria-labelledby="plan-h" data-explainer-plan>
+    <h2 id="plan-h">What the explainer will cover</h2>
+    <div class="prose">
+      <p>It will first teach hash-based signatures (one-time signatures, few-time signatures, Merkle trees, stateful and stateless
+        designs) and then walk through the SHRINCS specification section by section.</p>
+      <p>Each module is drafted as a swarm task, reviewed, and approved by an expert badge holder before it is published here.</p>
+      <p>Until then, the material under review is on the <a href="/baseline/">pinned baseline</a> page, and what reviewers have found so far is
+        under <a href="/findings/">findings</a>.</p>
+    </div>
+  </section>
 </Base>

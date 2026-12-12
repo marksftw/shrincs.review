@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { crc32, generate, MANIFEST, manifestText, OG, ROOT, sha256 } from "../brand/generate.ts";
+import { COLORS, crc32, generate, MANIFEST, manifestText, OG, ROOT, sha256 } from "../brand/generate.ts";
 
 // The brand assets are generated from committed geometry (scripts/brand/generate.ts). Running the generator here
 // (Node) must give the same bytes as the committed files written by `bun scripts/brand/generate.ts`.
@@ -48,12 +48,45 @@ describe("brand assets", () => {
     for (let y = 0; y < h; y++) expect(png.raw[y * (w * bpp + 1)]).toBe(0); // filter byte
   });
 
-  it("the share image is opaque, the apple touch icon is opaque, the favicon has transparent corners", () => {
-    expect(parsePng(files.get("site/public/og.png")!).colorType).toBe(2);
-    expect(parsePng(files.get("site/public/apple-touch-icon.png")!).colorType).toBe(2);
-    const fav = parsePng(files.get("site/public/favicon-32.png")!);
-    expect(fav.colorType).toBe(6);
-    expect(fav.raw[1 + 3]).toBe(0); // top-left pixel alpha
+  it("the share image and both icons are opaque: the icons are square tiles, as the site's buttons are", () => {
+    for (const path of ["site/public/og.png", "site/public/apple-touch-icon.png", "site/public/favicon-32.png"]) expect(parsePng(files.get(path)!).colorType, path).toBe(2);
+  });
+
+  // RGB of one pixel of an opaque PNG.
+  const pixel = (png: ReturnType<typeof parsePng>, x: number, y: number) => [...png.raw.subarray(y * (png.width * 3 + 1) + 1 + x * 3, y * (png.width * 3 + 1) + 4 + x * 3)];
+
+  it("the share image shows the home page's tree: dark ground, a verified root, three spent keys, one signing", () => {
+    const og = parsePng(files.get("site/public/og.png")!);
+    expect(pixel(og, 4, 4)).toEqual(COLORS.bg);
+    expect(pixel(og, OG.width - 5, OG.height - 5)).toEqual(COLORS.bg);
+    // Centres of the root, of the three spent leaves and of the leaf that signs (geometry of treeShapes()).
+    expect(pixel(og, 1022, 96)).toEqual(COLORS.ok);
+    for (const [x, y] of [[1110, 158], [1052, 220], [994, 282]]) expect(pixel(og, x!, y!), `${x},${y}`).toEqual(COLORS.spent);
+    expect(pixel(og, 936, 344)).toEqual(COLORS.accent);
+    // The hashes on the path between that leaf and the root, and the path's edge half way between two of them.
+    for (const [x, y] of [[964, 158], [906, 220], [848, 282]]) expect(pixel(og, x!, y!), `${x},${y}`).toEqual(COLORS.path);
+    expect(pixel(og, 993, 127)).toEqual(COLORS.accent);
+    const svg = new TextDecoder().decode(files.get("site/brand/og.svg")!);
+    expect(svg.match(/<rect /g)!.length).toBeGreaterThan(40); // the tree is drawn, not only the two lines of text
+  });
+
+  it("the icons are the accent tile with the mark in the background colour", () => {
+    for (const [path, size] of [["site/public/favicon-32.png", 32], ["site/public/apple-touch-icon.png", 180]] as const) {
+      const png = parsePng(files.get(path)!);
+      for (const [x, y] of [[0, 0], [size - 1, 0], [0, size - 1], [size - 1, size - 1]]) expect(pixel(png, x!, y!), `${path} corner ${x},${y}`).toEqual(COLORS.accent);
+      let mark = 0;
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (pixel(png, x, y).join() === COLORS.bg.join()) mark++;
+      expect(mark, path).toBeGreaterThan((size * size) / 20);
+    }
+  });
+
+  it("every colour of the brand assets is a token of the site's dark theme", () => {
+    const css = readFileSync(join(ROOT, "site/src/styles/global.css"), "utf8").toLowerCase();
+    const hex = (c: readonly number[]) => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+    const tokens: Record<string, string> = { bg: "--color-paper", line: "--color-line-strong", ink: "--color-ink", soft: "--color-muted", accent: "--color-accent", ok: "--color-good", spent: "--color-spent" };
+    for (const [name, token] of Object.entries(tokens)) expect(css, `${name} = ${token}`).toContain(`${token}: ${hex(COLORS[name as keyof typeof COLORS])};`);
+    // `path` is not a token: it is the accent over the background, and must sit between the two.
+    COLORS.path.forEach((v, i) => { expect(v).toBeGreaterThan(COLORS.bg[i]!); expect(v).toBeLessThan(COLORS.accent[i]!); });
   });
 
   it("the SVGs carry the same text as the design, with no fonts, scripts or styles", () => {

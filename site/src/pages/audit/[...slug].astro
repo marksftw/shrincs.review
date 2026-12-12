@@ -1,5 +1,6 @@
 ---
 // /audit/, /audit/page/<n>/, /audit/op/<op>/, /audit/op/<op>/page/<n>/ — paged and filterable without JavaScript.
+import "../../styles/pages-info.css";
 import type { GetStaticPaths } from "astro";
 import type { SnapshotAuditEntry } from "@shrincs/checker";
 import Base from "../../layouts/Base.astro";
@@ -21,7 +22,11 @@ export const getStaticPaths = (() => {
 }) satisfies GetStaticPaths;
 const props = Astro.props;
 ---
-<Base title={props.op ? `Audit log: ${props.op}` : props.page > 1 ? `Audit log, page ${props.page}` : "Audit log"}>
-  <h1>Audit log{props.op && <>: <code>{props.op}</code></>}{props.page > 1 && `, page ${props.page}`}</h1>
+<Base title={props.op ? `Audit log: ${props.op}` : props.page > 1 ? `Audit log, page ${props.page}` : "Audit log"} description="Every state change the task API makes, as an append-only, hash-chained log.">
+  <header class="page-head">
+    <h1>Audit log{props.op && <>: <code class="verbatim">{props.op}</code></>}{props.page > 1 && `, page ${props.page}`}</h1>
+    <p class="lede">Every state change the task API makes is an append-only, hash-chained entry: each entry's hash covers the previous
+      entry's hash, so any edit to history is detectable. The full log is also in the <a href="/data/">data export</a>.</p>
+  </header>
   <AuditTable {...props} />
 </Base>

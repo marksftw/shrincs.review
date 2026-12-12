@@ -1,107 +1,145 @@
 ---
-// Node page view (01 §11.6): body, front matter as facts, outgoing links and backlinks grouped by type, discussion, history.
+// A record page (01 §11.6 node page): header with the identifier, what the record is, the title and the header
+// fields; then the body in the reading column; then the facts from the front matter, follow-ups, pinned
+// references, typed links and history. Used for graph nodes, tasks, pins, reviews, questions and leads.
+// Slots: "fields" adds header fields (<div><dt>…</dt><dd>…</dd></div>), "after-body" adds sections after the body.
+import "../styles/pages-b.css";
 import Person from "./Person.astro";
 import Agent from "./Agent.astro";
 import Ref from "./Ref.astro";
 import Md from "./Md.astro";
 import Links from "./Links.astro";
 import StateLabel from "./StateLabel.astro";
+import Time from "./Time.astro";
 import FollowUpList from "./FollowUpList.astro";
+import PinTable, { type PinRow } from "./PinTable.astro";
 import AutoReviewSection from "./AutoReviewSection.astro";
 import { designationFor, followUps, hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../lib/config.ts";
+import { plural } from "../lib/format.ts";
+import { fieldLabel, fitHeadings, isTimestamp } from "../lib/work.ts";
 
-interface Props { node: NodeEntry }
-const { node } = Astro.props;
+interface Props { node: NodeEntry; /** Front-matter keys the page shows itself, left out of the facts. */ skip?: string[] }
+const { node, skip = [] } = Astro.props;
 const status = nodeStatus(node.id);
 const canonical = hrefFor(node.id);
+const here = Astro.url.pathname.replace(/\/?$/, "/");
+// The graph-node view of a record that has a main page elsewhere (a finding, a lead) points to it.
+const mainPage = here.startsWith("/node/") && canonical && canonical !== here ? canonical : null;
 const task = tasks.find((t) => t.id === node.id);
+// The list a record of this type belongs to, linked from the "Type" field.
+const LIST_OF: Record<string, string> = { question: "/questions/", lead: "/leads/", graveyard: "/graveyard/", finding: "/findings/", task: "/board/" };
+const listHref = LIST_OF[node.type] ?? null;
+// Short front-matter fields that say what a record is about; shown in the header when the record has them.
+const HEADLINE: [key: string, label: string][] = [["subject", "About"], ["verdict", "Verdict"], ["kind", "Kind"], ["baseline", "Baseline"]];
+const headline = HEADLINE.map(([key, label]) => ({ key, label, value: node.data[key] })).filter((h) => typeof h.value === "string" && h.value !== "" && !skip.includes(h.key)) as { key: string; label: string; value: string }[];
+// The automatic review of this record, if the snapshot has one (ADR 0035).
 const designation = designationFor(node.id);
 // Fields shown elsewhere on the page or structural.
-const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups"]);
+const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups", "created", "updated", "discussion_url", ...headline.map((h) => h.key), ...skip]);
 // Follow-up text is contributor data: shown only through FollowUpList (untrusted container, ADR 0016), never as a raw fact.
 const ownFollowUps = followUps.filter((f) => f.source === node.id);
 const facts = Object.entries(node.data).filter(([k, v]) => !SKIP.has(k) && v !== null && v !== undefined && v !== "");
-const pins = (Array.isArray(node.data.pins) ? node.data.pins : []) as { pin: string; path: string; blob?: string; lines?: string; symbol?: string; permalink?: string }[];
-const fmt = (v: unknown): string => (typeof v === "string" ? v : JSON.stringify(v));
-const isIdList = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && /^[A-Z]+-[A-Za-z0-9-]+$/.test(x));
+const pins = (Array.isArray(node.data.pins) ? node.data.pins : []) as PinRow[];
+const ID = /^[A-Z]+-[A-Za-z0-9-]+$/;
+const isIdList = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && ID.test(x));
 const isPeopleKey = (k: string) => ["asker", "answerer", "asker_credit", "holder"].includes(k);
+const isPeople = (k: string, v: unknown): v is number | number[] => isPeopleKey(k) && (typeof v === "number" || (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "number")));
+const isScalar = (x: unknown): x is string | number | boolean => ["string", "number", "boolean"].includes(typeof x);
+const isScalarList = (v: unknown): v is (string | number | boolean)[] => Array.isArray(v) && v.length > 0 && v.every(isScalar);
+// A flat map such as a pin's paths ({ "SHRINCS.md": "<blob id>" }) reads better as rows than as JSON.
+const isScalarMap = (v: unknown): v is Record<string, string | number | boolean> => typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length > 0 && Object.values(v).every(isScalar);
+const updated = typeof node.data.updated === "string" ? node.data.updated : "";
 ---
-<p class="text-sm"><span class="muted">{node.type}</span> · <span class="mono">{node.id}</span>{canonical && canonical !== `/node/${node.id}/` && <> · main page: <a href={canonical}>{canonical}</a></>}</p>
-<h1>{node.title}</h1>
-<div class="flex flex-wrap gap-2 items-center mb-3">
-  {status && <StateLabel state={status} prefix="Status" />}
-  {task && <StateLabel state={task.state} prefix="Task state" />}
-  {node.data.deprecated === true && <span class="tag tag-warn">deprecated</span>}
-</div>
-{node.summary && <Md text={node.summary} class="text-lg" />}
+<div class="record" data-record={node.id}>
+  <header class="page-head record-head">
+    <p class="record-kicker"><span class="mono">{node.id}</span> · <span data-record-type>{fieldLabel(node.type)}</span></p>
+    <h1><span class="verbatim">{node.title}</span></h1>
+    {node.summary && <Md text={node.summary} class="lede" />}
+  </header>
 
-{node.authors.length > 0 && (
-  <p data-credit>Written by {node.authors.map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}{node.agent && <> using <Agent agent={node.agent} /></>}.</p>
-)}
-
-{task && (
-  <section aria-labelledby="slots-h">
-    <h2 id="slots-h">Slots</h2>
-    <p>{task.active} of {task.slots} slot{task.slots === 1 ? "" : "s"} leased, {task.fulfilled} fulfilled.{task.holders.length > 0 && <> Held by {task.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /> (<span class="mono">{h.lease}</span>)</>)}.</>}</p>
-    <p class="text-sm muted">Live state from the task API snapshot. See the <a href="/board/">board</a>.</p>
-  </section>
-)}
-
-<section aria-labelledby="body-h">
-  <h2 id="body-h">Content</h2>
-  {node.body.trim() ? <Md text={node.body} /> : <p class="muted">No body text.</p>}
-</section>
-
-{designation && <AutoReviewSection id={node.id} d={designation} />}
-
-<section aria-labelledby="facts-h">
-  <h2 id="facts-h">Facts</h2>
-  <dl class="grid grid-cols-1 sm:grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-    {facts.map(([k, v]) => (
-      <>
-        <dt class="mono text-sm">{k}</dt>
-        <dd class="m-0 overflow-x-auto">
-          {isPeopleKey(k) && (typeof v === "number" || (Array.isArray(v) && v.every((x) => typeof x === "number")))
-            ? ([] as number[]).concat(v as number | number[]).map((id, i) => <>{i > 0 && ", "}<Person id={id} /></>)
-            : isIdList(v) ? v.map((id, i) => <>{i > 0 && ", "}<Ref id={id} /></>)
-            : typeof v === "string" && /^[A-Z]+-[A-Za-z0-9-]+$/.test(v) && hrefFor(v) ? <Ref id={v} />
-            : typeof v === "string" && v.length > 80 ? <Md text={v} />
-            : typeof v === "object" ? <code class="text-sm whitespace-pre-wrap">{JSON.stringify(v, null, 1)}</code>
-            : <span class="mono text-sm">{fmt(v)}</span>}
-        </dd>
-      </>
-    ))}
-    <dt class="mono text-sm">license</dt><dd class="m-0">{fmt(node.data.license ?? "MIT")}</dd>
+  <dl class="record-fields" data-record-fields>
+    {status && <div><dt>Status</dt><dd><StateLabel state={status} prefix="Status" /></dd></div>}
+    {task && <div><dt>Task state</dt><dd><StateLabel state={task.state} prefix="Task state" /></dd></div>}
+    {task && <div><dt>Slots</dt><dd>{task.active} of {task.slots} leased, {task.fulfilled} fulfilled</dd></div>}
+    <slot name="fields" />
+    <div><dt>Type</dt><dd>{listHref ? <a href={listHref}>{node.type}</a> : node.type}{node.data.deprecated === true && <> <span class="tag tag-warn">deprecated</span></>}</dd></div>
+    {headline.map((h) => <div data-field={h.key}><dt>{h.label}</dt><dd>{ID.test(h.value) && hrefFor(h.value) ? <Ref id={h.value} /> : <span class="mono">{h.value}</span>}</dd></div>)}
+    {node.authors.length > 0 && (
+      <div class="field-wide"><dt>Written by</dt><dd data-credit>{node.authors.map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}{node.agent && <>, using <Agent agent={node.agent} /></>}</dd></div>
+    )}
+    {node.created && <div><dt>Created</dt><dd><Time iso={node.created} /></dd></div>}
+    {updated && updated !== node.created && <div><dt>Updated</dt><dd><Time iso={updated} /></dd></div>}
+    {mainPage && <div><dt>Main page</dt><dd><a href={mainPage}>{mainPage}</a></dd></div>}
   </dl>
-</section>
 
-{ownFollowUps.length > 0 && (
-  <section aria-labelledby="fu-h">
-    <h2 id="fu-h">Follow-up questions raised here</h2>
-    <FollowUpList items={ownFollowUps} showState />
+  {task && task.holders.length > 0 && (
+    <section aria-labelledby="slots-h">
+      <h2 id="slots-h">Current leases</h2>
+      <p>{plural(task.holders.length, "slot")} held: {task.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /> (<span class="mono">{h.lease}</span>)</>)}.</p>
+      <p class="note">Live state from the task API snapshot. See the <a href="/board/">board</a>.</p>
+    </section>
+  )}
+
+  <section aria-labelledby="body-h">
+    <h2 id="body-h">Content</h2>
+    {node.body.trim() ? <Md text={fitHeadings(node.body, 3, node.title)} /> : <p class="muted">No body text.</p>}
   </section>
-)}
-{pins.length > 0 && (
-  <section aria-labelledby="pins-h">
-    <h2 id="pins-h">Pinned references</h2>
-    <ul class="list-disc pl-6">
-      {pins.map((p) => (
-        <li><Ref id={p.pin} /> <span class="mono">{p.path}</span>{(p.symbol || p.lines) && <> at <span class="mono">{p.symbol ?? p.lines}</span></>}{p.permalink?.startsWith("https://") && <> · <a href={p.permalink} rel="ugc nofollow noopener">permalink</a></>}</li>
+
+  {designation && <AutoReviewSection id={node.id} d={designation} />}
+
+  <slot name="after-body" />
+
+  <section aria-labelledby="facts-h">
+    <h2 id="facts-h">Facts</h2>
+    <dl class="kv" data-facts>
+      {facts.map(([k, v]) => (
+        <div>
+          <dt>{fieldLabel(k)}</dt>
+          <dd>
+            {isPeople(k, v) ? ([] as number[]).concat(v).map((id, i) => <>{i > 0 && ", "}<Person id={id} /></>)
+              : isIdList(v) ? v.map((id, i) => <>{i > 0 && ", "}<Ref id={id} /></>)
+              : typeof v === "string" && ID.test(v) && hrefFor(v) ? <Ref id={v} />
+              : isTimestamp(v) ? <Time iso={v} />
+              : typeof v === "string" && /^https:\/\/\S+$/.test(v) ? <a href={v} rel="ugc nofollow noopener">{v}</a>
+              : typeof v === "string" && v.length > 80 ? <Md text={v} />
+              : typeof v === "string" && /\s/.test(v.trim()) ? v
+              : typeof v === "boolean" ? (v ? "yes" : "no")
+              : Array.isArray(v) && v.length === 0 ? <span class="muted">none</span>
+              : isScalarList(v) ? <span class="mono">{v.join(", ")}</span>
+              : isScalarMap(v) ? <ul class="fact-map">{Object.entries(v).map(([name, val]) => <li><span class="mono">{name}</span>: <span class="mono">{String(val)}</span></li>)}</ul>
+              : typeof v === "object" ? <code class="fact-json">{JSON.stringify(v, null, 1)}</code>
+              : <span class="mono">{String(v)}</span>}
+          </dd>
+        </div>
       ))}
+      <div><dt>License</dt><dd><span class="mono">{String(node.data.license ?? "MIT")}</span></dd></div>
+    </dl>
+  </section>
+
+  {ownFollowUps.length > 0 && (
+    <section aria-labelledby="fu-h">
+      <h2 id="fu-h">Follow-up questions raised here</h2>
+      <FollowUpList items={ownFollowUps} showState label="Follow-up questions raised here" />
+    </section>
+  )}
+  {pins.length > 0 && (
+    <section aria-labelledby="pins-h">
+      <h2 id="pins-h">Pinned references</h2>
+      <PinTable pins={pins} label="Pinned references" />
+    </section>
+  )}
+
+  <Links id={node.id} />
+
+  <section aria-labelledby="hist-h">
+    <h2 id="hist-h">Discussion and history</h2>
+    <ul class="link-list">
+      {typeof node.data.discussion_url === "string" && node.data.discussion_url.startsWith("https://github.com/")
+        ? <li><a href={node.data.discussion_url} rel="ugc nofollow noopener">Discussion thread</a></li>
+        : <li><a href={discussionSearchUrl(node.id)}>Search discussions for {node.id}</a></li>}
+      <li><a href={historyUrl(node.path)}>Change history (git log)</a></li>
+      <li><a href={blobUrl(node.path)}>Source file <span class="mono">{node.path}</span></a></li>
     </ul>
   </section>
-)}
-
-<Links id={node.id} />
-
-<section aria-labelledby="hist-h">
-  <h2 id="hist-h">Discussion and history</h2>
-  <ul class="list-disc pl-6">
-    {typeof node.data.discussion_url === "string" && node.data.discussion_url.startsWith("https://github.com/")
-      ? <li><a href={node.data.discussion_url} rel="ugc nofollow noopener">Discussion thread</a></li>
-      : <li><a href={discussionSearchUrl(node.id)}>Search discussions for {node.id}</a></li>}
-    <li><a href={historyUrl(node.path)}>Change history (git log)</a></li>
-    <li><a href={blobUrl(node.path)}>Source file <span class="mono">{node.path}</span></a></li>
-  </ul>
-</section>
+</div>

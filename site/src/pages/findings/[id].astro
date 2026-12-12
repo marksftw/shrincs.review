@@ -1,6 +1,9 @@
 ---
 // One finding (01 §12 "Finding page"). Repo findings and intake items from open PRs share the same stable URL (REQ-1211).
+// Order: header (identifier, title, state, severity, type, targets, credit, date), the claim and the finder's
+// write-up in the reading column, then the evidence, the review outcome and the history.
 import type { GetStaticPaths } from "astro";
+import "../../styles/pages-b.css";
 import Base from "../../layouts/Base.astro";
 import Severity from "../../components/Severity.astro";
 import StateLabel from "../../components/StateLabel.astro";
@@ -9,11 +12,14 @@ import Agent from "../../components/Agent.astro";
 import Ref from "../../components/Ref.astro";
 import Md from "../../components/Md.astro";
 import Links from "../../components/Links.astro";
+import Time from "../../components/Time.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
 import ImplementerSection from "../../components/ImplementerSection.astro";
+import PinTable, { type PinRow } from "../../components/PinTable.astro";
 import AutoReviewSection from "../../components/AutoReviewSection.astro";
 import { NOINDEX_STATES, designationFor, findings, graveyard, implementerEntriesFor, nodeIndex, personInfo, policy, reviewMatch, type FindingRow } from "../../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../../lib/config.ts";
+import { fitHeadings } from "../../lib/work.ts";
 
 export const getStaticPaths = (() => findings.map((f) => ({ params: { id: f.id }, props: { f } }))) satisfies GetStaticPaths;
 
@@ -24,201 +30,219 @@ const fm = b?.finding.data;
 const o = f.outcome;
 const counted = new Map((o?.reviews ?? []).map((r) => [r.id, r]));
 const grave = graveyard.filter((g) => g.subject === f.id);
-const pins = (fm?.pins ?? []) as { pin: string; path: string; blob?: string; lines?: string; symbol?: string; permalink?: string }[];
-const targetPins = (fm?.targets ?? []).flatMap((t) => ((nodeIndex.get(t)?.data.pins ?? []) as typeof pins).map((p) => ({ ...p, via: t })));
+const pins = (fm?.pins ?? []) as PinRow[];
+const targetPins = (fm?.targets ?? []).flatMap((t) => ((nodeIndex.get(t)?.data.pins ?? []) as PinRow[]).map((p) => ({ ...p, via: t })));
+const allPins: PinRow[] = [...pins, ...targetPins];
 const shares = fm?.co_finder_shares;
 const isHttps = (u: string) => u.startsWith("https://");
 const duplicates = Object.entries(o?.duplicate ?? {});
 // Implementer entries (ADR 0025): on the finding itself, and on its reviews.
 const implEntries = implementerEntriesFor(f.id);
 const implReviewEntries = (b?.reviews ?? []).flatMap((r) => implementerEntriesFor(r.data.id));
+// The line above the title says what the record is by its derived state, so an unreviewed claim is never billed as a finding report.
+const KICKER: Record<FindingRow["state"], string> = {
+  intake: "Unreviewed claim", "intake-rejected": "Claim rejected at intake", "in-review": "Claim under review",
+  contested: "Contested claim", "escalated-review": "Claim under escalated review", "maintainer-decision": "Claim awaiting maintainer decision",
+  accepted: "Confirmed finding", refuted: "Refuted claim", duplicate: "Duplicate claim", withdrawn: "Withdrawn claim",
+  reopened: "Reopened claim", rescoped: "Rescoped claim", redacted: "Redacted record",
+};
+const targets = fm?.targets ?? [];
+const body = b?.finding.body ?? "";
+// The automatic review of this finding, if the snapshot has one (ADR 0035).
 const designation = designationFor(f.id);
 ---
 <Base title={`${f.verified ? "" : "[UNVERIFIED CLAIM] "}${f.id}: ${f.title}`} noindex={noindex}>
-  <p class="text-sm"><a href="/findings/">Findings</a> / <span class="mono">{f.id}</span></p>
-  <h1><span class="mono">{f.id}</span>: {f.title}</h1>
-  <div class="flex flex-wrap gap-3 items-center mb-3" data-finding-labels>
-    <StateLabel state={f.state} />
-    <Severity claimed={f.claimed} verified={f.verified} />
-    <span class="tag tag-state">type: {f.finding_type}</span>
-  </div>
+  <div class="record" data-record={f.id}>
+    <header class="page-head record-head">
+      <p class="record-kicker"><span class="mono" data-finding-id>{f.id}</span> · <span data-finding-kicker>{KICKER[f.state] ?? "Finding record"}</span></p>
+      <h1><span class="verbatim">{f.title}</span></h1>
+    </header>
 
-  {f.source === "intake" && f.intake && (
-    <section class="ugc-block my-4" aria-labelledby="intake-note" data-intake>
-      <h2 id="intake-note" class="mt-0 text-base">Open pull request, not yet reviewed</h2>
-      <p class="m-0">This claim passed the submission gate and is public at once, but nobody has reviewed it. Received
-        <time datetime={f.intake.received_at}>{f.intake.received_at}</time> in <a href={f.intake.pr_url} rel="ugc nofollow noopener">pull request #{f.intake.pr}</a>.
-        This page is updated when the pull request is merged.</p>
-      <SnapshotNote />
+    <dl class="record-fields" data-finding-labels>
+      <div data-field="state"><dt>State</dt><dd><StateLabel state={f.state} /></dd></div>
+      <div data-field="severity" class="field-wide"><dt>Severity</dt><dd><Severity claimed={f.claimed} verified={f.verified} /></dd></div>
+      <div data-field="type"><dt>Type</dt><dd><a href={`/findings/type/${encodeURIComponent(f.finding_type)}/`}>{f.finding_type}</a></dd></div>
+      {targets.length > 0 && <div data-field="targets" class:list={[targets.length > 1 && "field-wide"]}><dt>{targets.length === 1 ? "Target" : "Targets"}</dt><dd>{targets.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>)}</dd></div>}
+      <div data-field="finder"><dt>Found by</dt><dd>{f.authors.length === 0 ? <span class="muted">not recorded</span> : f.authors.map((a, i) => <>{i > 0 && (i === f.authors.length - 1 ? " and " : ", ")}<Person id={a} /></>)}</dd></div>
+      <div data-field="date"><dt>{f.source === "intake" ? "Received" : "Reported"}</dt><dd>{f.created ? <Time iso={f.created} /> : <span class="muted">not recorded</span>}</dd></div>
+    </dl>
+
+    {f.source === "intake" && f.intake && (
+      <section class="callout" aria-labelledby="intake-note" data-intake>
+        <h2 id="intake-note">Open pull request, not yet reviewed</h2>
+        <p>This claim passed the submission gate and is public at once, but nobody has reviewed it. Received
+          <Time iso={f.intake.received_at} /> in <a href={f.intake.pr_url} rel="ugc nofollow noopener">pull request #{f.intake.pr}</a>.
+          This page is updated when the pull request is merged.</p>
+        <SnapshotNote />
+      </section>
+    )}
+
+    <section aria-labelledby="claim-h">
+      <h2 id="claim-h">Claim</h2>
+      <Md text={fm?.claim ?? f.intake?.claim} />
+      {fm?.summary && <><h3>Summary</h3><Md text={fm.summary} /></>}
     </section>
-  )}
 
-  <section aria-labelledby="claim-h">
-    <h2 id="claim-h">Claim</h2>
-    <Md text={fm?.claim ?? f.intake?.claim} />
-    {fm?.summary && <><h3>Summary</h3><Md text={fm.summary} /></>}
-  </section>
+    {fm && (
+      <section aria-labelledby="detail-h">
+        <h2 id="detail-h">Details from the finder</h2>
+        <h3>Severity argument</h3>
+        {fm.severity_argument ? <Md text={fm.severity_argument} /> : <p class="muted">Not given.</p>}
+        <h3>Assumptions</h3>
+        {(fm.assumptions ?? []).length === 0 ? <p class="muted">None stated.</p> : <ul class="list-disc pl-6">{(fm.assumptions ?? []).map((a) => <li><Md text={a} /></li>)}</ul>}
+        <h3>Evidence</h3><Md text={fm.evidence} />
+        <h3>Prior art</h3><Md text={fm.prior_art} />
+        {fm.upstream_status && <p><strong>Upstream status (observed, never solicited):</strong> {fm.upstream_status}</p>}
+      </section>
+    )}
 
-  <section aria-labelledby="credit-h">
-    <h2 id="credit-h">Credit</h2>
-    <p data-credit>
-      Found by {f.authors.map((a, i) => <>{i > 0 && (i === f.authors.length - 1 ? " and " : ", ")}<Person id={a} />{shares?.[String(a)] !== undefined && ` (${shares[String(a)]} share)`}</>)}
-      {fm ? <> using <Agent agent={fm.agent} /></> : <span class="muted"> (agent declaration is in the pull request)</span>}.
-      {fm?.lease && <> Lease <span class="mono">{fm.lease}</span>{fm.task && <>, task <Ref id={fm.task} /></>}.</>}
-    </p>
-    {fm && <p class="text-sm muted">Finder confidence: {fm.finder_confidence}. Created {fm.created}, updated {fm.updated}. Baseline {fm.baseline ?? "not stated"}.</p>}
-  </section>
+    {fm && body.trim() && (
+      <section aria-labelledby="writeup-h">
+        <h2 id="writeup-h">Write-up</h2>
+        <Md text={fitHeadings(body, 3, f.title)} />
+      </section>
+    )}
 
-  {fm && (
-    <section aria-labelledby="targets-h">
-      <h2 id="targets-h">Targets and pinned references</h2>
-      <ul class="list-disc pl-6">{(fm.targets ?? []).map((t) => <li><Ref id={t} withTitle /></li>)}</ul>
-      {pins.length + targetPins.length > 0 && (
-        <table class="mt-2">
-          <caption>Pinned locations</caption>
-          <thead><tr><th scope="col">Pin</th><th scope="col">Path</th><th scope="col">Lines or symbol</th><th scope="col">Blob</th><th scope="col">Permalink</th></tr></thead>
-          <tbody>
-            {[...pins.map((p) => ({ ...p, via: "" })), ...targetPins].map((p) => (
-              <tr>
-                <td><Ref id={p.pin} />{p.via && <span class="text-sm muted"> via {p.via}</span>}</td>
-                <td class="mono">{p.path}</td>
-                <td class="mono">{p.symbol ?? p.lines ?? "—"}</td>
-                <td class="mono text-xs">{p.blob ?? "—"}</td>
-                <td>{p.permalink && isHttps(p.permalink) ? <a href={p.permalink} rel="ugc nofollow noopener">pinned source</a> : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </section>
-  )}
-
-  {fm && (
-    <section aria-labelledby="detail-h">
-      <h2 id="detail-h">Details from the finder</h2>
-      <h3>Severity argument</h3><Md text={fm.severity_argument ?? "Not given."} />
-      <h3>Assumptions</h3>
-      <ul class="list-disc pl-6">{(fm.assumptions ?? []).map((a) => <li><Md text={a} /></li>)}</ul>
-      <h3>Evidence</h3><Md text={fm.evidence} />
-      <h3>Prior art</h3><Md text={fm.prior_art} />
-      {fm.upstream_status && <p><strong>Upstream status (observed, never solicited):</strong> {fm.upstream_status}</p>}
-      <h3>Write-up</h3>
-      <Md text={b?.finding.body} />
-    </section>
-  )}
-
-  {o && (
-    <section aria-labelledby="quorum-h" data-quorum>
-      <h2 id="quorum-h">Quorum progress</h2>
-      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
-        <dt>Review round</dt><dd>{o.review_round}</dd>
-        <dt>Supporting</dt><dd>{o.support} of {o.quorum_needed} needed <meter min="0" max={o.quorum_needed} value={Math.min(o.support, o.quorum_needed)} aria-label="Supporting reviews toward quorum"></meter></dd>
-        <dt>Refuting</dt><dd>{o.refute}</dd>
-        <dt>Duplicate votes</dt><dd>{duplicates.length ? duplicates.map(([id, n], i) => <>{i > 0 && ", "}{n} for <Ref id={id} /></>) : "0"}</dd>
-        <dt>Expert badge holder</dt><dd>{o.badge_needed ? (o.badge_met ? "required, met" : "required, not yet met") : "not required at this severity"}</dd>
-        <dt>Rule</dt><dd><code>{o.rule_version}</code> (<a href="/about/governance/">how outcomes are decided</a>)</dd>
-        <dt>Why this state</dt><dd>{o.explanation}</dd>
-        {o.rescope_proposed && <><dt>Rescope</dt><dd>At least half the support is for a narrower claim; a rescope is proposed.</dd></>}
+    <section aria-labelledby="credit-h">
+      <h2 id="credit-h">Credit and record</h2>
+      <dl class="kv">
+        <div><dt>Found by</dt><dd data-credit>
+          {f.authors.map((a, i) => <>{i > 0 && (i === f.authors.length - 1 ? " and " : ", ")}<Person id={a} />{shares?.[String(a)] !== undefined && ` (${shares[String(a)]} share)`}</>)}{fm ? <>, using <Agent agent={fm.agent} /></> : <span class="muted"> (the agent declaration is in the pull request)</span>}
+        </dd></div>
+        {fm?.lease && <div><dt>Lease</dt><dd><span class="mono">{fm.lease}</span>{fm.task && <>, task <Ref id={fm.task} withTitle /></>}</dd></div>}
+        {fm && <div><dt>Finder confidence</dt><dd>{fm.finder_confidence}</dd></div>}
+        {fm && <div><dt>Created</dt><dd><Time iso={String(fm.created)} />{fm.updated && String(fm.updated) !== String(fm.created) && <>, updated <Time iso={String(fm.updated)} /></>}</dd></div>}
+        {fm && <div><dt>Baseline</dt><dd>{fm.baseline ? <span class="mono">{fm.baseline}</span> : <span class="muted">not stated</span>}</dd></div>}
+        {targets.length > 0 && <div><dt>{targets.length === 1 ? "Target" : "Targets"}</dt><dd>{targets.map((t, i) => <>{i > 0 && <br />}<Ref id={t} withTitle /></>)}</dd></div>}
       </dl>
     </section>
-  )}
 
-  {designation && <AutoReviewSection id={f.id} d={designation} overturned={o?.designation?.overturned === true} />}
-
-  {implEntries.length + implReviewEntries.length > 0 && <ImplementerSection finding={f.id} entries={implEntries} reviewEntries={implReviewEntries} />}
-
-  {b && (
-    <section aria-labelledby="reviews-h">
-      <h2 id="reviews-h">Reviews ({b.reviews.length})</h2>
-      {b.reviews.length === 0 && <p class="muted">No reviews merged yet. Reviewers are assigned automatically; they cannot choose findings.</p>}
-      <ol class="list-none p-0 space-y-4">
-        {b.reviews.map((r) => {
-          const rv = r.data;
-          const c = counted.get(rv.id);
-          const reviewer = rv.authors?.[0];
-          const m = reviewMatch(f.id, rv.id);
-          return (
-            <li class="card" id={rv.id} data-review={rv.id}>
-              <h3 class="mt-0"><a href={`/node/${rv.id}/`} class="mono">{rv.id}</a>: verdict <strong>{rv.verdict}</strong>{rv.duplicate_of && <> of <Ref id={rv.duplicate_of} /></>}</h3>
-              <p class="m-0">
-                By {reviewer !== undefined ? <Person id={reviewer} /> : "unknown"} using <Agent agent={rv.agent} />{rv.lease && <>, lease <span class="mono">{rv.lease}</span></>}.
-                {reviewer !== undefined && personInfo(reviewer).badge && " Expert badge holder."}
-              </p>
-              <ul class="text-sm list-disc pl-6 my-2">
-                <li>Severity assessment: {rv.severity_assessment ? <>{rv.severity_assessment.level} (relies on the “{rv.severity_assessment.definition}” definition)</> : "none given"}</li>
-                <li>Reproduction: {rv.reproduction}{(rv.reproduction_logs ?? []).length > 0 && <> · logs: {(rv.reproduction_logs ?? []).map((u, i) => <>{i > 0 && ", "}{isHttps(u) ? <a href={u} rel="ugc nofollow noopener">log {i + 1}</a> : <span class="mono">{u}</span>}</>)}</>}</li>
-                <li>Reviewer confidence: {rv.reviewer_confidence}</li>
-                <li>Round {rv.review_round}{o && rv.review_round !== o.review_round && " (earlier round, not counted now)"}</li>
-                <li data-independence>Independence: {c ? (c.counted ? "counted toward quorum" : `not counted (${c.reason ?? "rule"})`) : "not evaluated"}{c?.human_badge && "; counts as the human expert review"}{rv.human_confirmed && "; confirmed in the browser by the reviewer"}</li>
-                <li>Matches final outcome: {m}</li>
-              </ul>
-              {rv.narrower_claim && <><p class="font-semibold m-0">Narrower claim</p><Md text={rv.narrower_claim} /></>}
-              <p class="font-semibold m-0">Reasoning</p>
-              <Md text={r.body} />
-            </li>
-          );
-        })}
-      </ol>
-    </section>
-  )}
-
-  {b && b.decisions.length > 0 && (
-    <section aria-labelledby="dec-h">
-      <h2 id="dec-h">Maintainer decisions</h2>
-      <ol class="list-none p-0 space-y-3">
-        {b.decisions.map((d) => (
-          <li class="card" id={d.data.id}>
-            <h3 class="mt-0"><a href={`/node/${d.data.id}/`} class="mono">{d.data.id}</a>: {d.data.kind}, outcome <strong>{d.data.outcome}</strong></h3>
-            <p class="m-0">By {(d.data.authors ?? []).map((a) => <Person id={a} />)}, {d.data.created}.{d.data.verified_severity && ` Verified severity set to ${d.data.verified_severity}.`}{d.data.review_round_new && ` New review round ${d.data.review_round_new}.`}</p>
-            <p class="font-semibold m-0 mt-2">Reason</p><Md text={d.data.reason} />
-            {d.data.dual_role_disclosure && <><p class="font-semibold m-0">Dual-role disclosure</p><Md text={d.data.dual_role_disclosure} /></>}
-            <Md text={d.body} />
-          </li>
-        ))}
-      </ol>
-    </section>
-  )}
-
-  {b?.withdrawal && (
-    <section aria-labelledby="wd-h">
-      <h2 id="wd-h">Withdrawal</h2>
-      <p>Withdrawn by {(b.withdrawal.data.authors ?? []).map((a) => <Person id={a} />)} on {b.withdrawal.data.created}, reason code <code>{b.withdrawal.data.reason_code}</code>.</p>
-      <Md text={b.withdrawal.body} />
-    </section>
-  )}
-
-  {fm?.author_response && (
-    <aside class="ugc-block my-6" aria-labelledby="resp-h" data-author-response>
-      <h2 id="resp-h" class="mt-0">Response from a SHRINCS author or affiliate</h2>
-      <p class="text-sm m-0">Shown separately. People with a declared tie to the SHRINCS authors never count toward a quorum on SHRINCS findings.</p>
-      <Md text={fm.author_response} />
-    </aside>
-  )}
-
-  {b && (
-    <section aria-labelledby="ev-h">
-      <h2 id="ev-h">Evidence files</h2>
-      <p class="text-sm muted">Executable evidence runs only on isolated, network-less CI runners. Do not run it on your own machine.</p>
-      {b.evidence.length === 0 ? <p class="muted">No evidence files.</p> : <ul class="list-disc pl-6">{b.evidence.map((p) => <li><a href={blobUrl(p)} class="mono">{p}</a></li>)}</ul>}
-    </section>
-  )}
-
-  <section aria-labelledby="gy-h">
-    <h2 id="gy-h">Graveyard</h2>
-    {grave.length === 0 ? <p class="muted">No graveyard entries about this finding.</p> : (
-      <ul class="list-disc pl-6">{grave.map((g) => <li><a href={`/graveyard/#${g.id}`} class="mono">{g.id}</a>: {g.kind}, reason <code>{g.reason_code}</code></li>)}</ul>
+    {allPins.length > 0 && (
+      <section aria-labelledby="pins-h">
+        <h2 id="pins-h">Pinned locations</h2>
+        <PinTable pins={allPins} />
+      </section>
     )}
-  </section>
 
-  <section aria-labelledby="disc-h">
-    <h2 id="disc-h">Discussion and history</h2>
-    <ul class="list-disc pl-6">
-      <li><a href={discussionSearchUrl(f.id)}>Discussion thread on GitHub</a> (the site hosts no comments)</li>
-      {b && <li><a href={historyUrl(b.dir)}>Change history of this finding</a></li>}
-      {b && <li><a href={blobUrl(b.finding.path)}>Source file</a></li>}
-    </ul>
-  </section>
+    {b && (
+      <section aria-labelledby="ev-h">
+        <h2 id="ev-h">Evidence files</h2>
+        {b.evidence.length === 0 ? <p class="muted">No evidence files.</p> : (
+          <>
+            <ul class="link-list">{b.evidence.map((p) => <li><a href={blobUrl(p)} class="mono">{p}</a></li>)}</ul>
+            <p class="note">Executable evidence runs only on isolated, network-less CI runners. Do not run it on your own machine.</p>
+          </>
+        )}
+      </section>
+    )}
 
-  {b && <Links id={f.id} />}
-  <p class="text-sm muted mt-6">Severity levels are defined in <code>{policy.severity.version}</code>; see <a href="/about/governance/">governance</a>.</p>
+    {o && (
+      <section aria-labelledby="quorum-h" data-quorum>
+        <h2 id="quorum-h">Quorum progress</h2>
+        <dl class="kv">
+          <div><dt>Review round</dt><dd>{o.review_round}</dd></div>
+          <div><dt>Supporting</dt><dd>{o.support} of {o.quorum_needed} needed <meter min="0" max={o.quorum_needed} value={Math.min(o.support, o.quorum_needed)} aria-label="Supporting reviews toward quorum"></meter></dd></div>
+          <div><dt>Refuting</dt><dd>{o.refute}</dd></div>
+          <div><dt>Duplicate votes</dt><dd>{duplicates.length ? duplicates.map(([id, n], i) => <>{i > 0 && ", "}{n} for <Ref id={id} /></>) : "0"}</dd></div>
+          <div><dt>Expert badge holder</dt><dd>{o.badge_needed ? (o.badge_met ? "required, met" : "required, not yet met") : "not required at this severity"}</dd></div>
+          <div><dt>Rule</dt><dd><code>{o.rule_version}</code> (<a href="/about/#governance">how outcomes are decided</a>)</dd></div>
+          <div><dt>Why this state</dt><dd>{o.explanation}</dd></div>
+          {o.rescope_proposed && <div><dt>Rescope</dt><dd>At least half the support is for a narrower claim; a rescope is proposed.</dd></div>}
+        </dl>
+      </section>
+    )}
+
+    {designation && <AutoReviewSection id={f.id} d={designation} overturned={o?.designation?.overturned === true} />}
+
+    {implEntries.length + implReviewEntries.length > 0 && <ImplementerSection finding={f.id} entries={implEntries} reviewEntries={implReviewEntries} />}
+
+    {b && (
+      <section aria-labelledby="reviews-h">
+        <h2 id="reviews-h">Reviews <span class="muted">({b.reviews.length})</span></h2>
+        {b.reviews.length === 0 ? <p class="muted">No reviews merged yet. Reviewers are assigned automatically; they cannot choose findings.</p> : (
+          <ol class="review-list">
+            {b.reviews.map((r) => {
+              const rv = r.data;
+              const c = counted.get(rv.id);
+              const reviewer = rv.authors?.[0];
+              const m = reviewMatch(f.id, rv.id);
+              const logs = rv.reproduction_logs ?? [];
+              return (
+                <li class="review" id={rv.id} data-review={rv.id}>
+                  <h3><a href={`/node/${rv.id}/`} class="mono">{rv.id}</a>: verdict <strong>{rv.verdict}</strong>{rv.duplicate_of && <> of <Ref id={rv.duplicate_of} /></>}</h3>
+                  <p>
+                    By {reviewer !== undefined ? <Person id={reviewer} /> : "unknown"}, using <Agent agent={rv.agent} />{rv.lease && <>, lease <span class="mono">{rv.lease}</span></>}.
+                    {reviewer !== undefined && personInfo(reviewer).badge && " Expert badge holder."}
+                  </p>
+                  <dl class="kv">
+                    <div><dt>Severity assessment</dt><dd>{rv.severity_assessment ? <>{rv.severity_assessment.level} (relies on the “{rv.severity_assessment.definition}” definition)</> : "none given"}</dd></div>
+                    <div><dt>Reproduction</dt><dd>{rv.reproduction}{logs.length > 0 && <>; logs: {logs.map((u, i) => <>{i > 0 && ", "}{isHttps(u) ? <a href={u} rel="ugc nofollow noopener">log {i + 1}</a> : <span class="mono">{u}</span>}</>)}</>}</dd></div>
+                    <div><dt>Reviewer confidence</dt><dd>{rv.reviewer_confidence}</dd></div>
+                    <div><dt>Round</dt><dd>{rv.review_round}{o && rv.review_round !== o.review_round && " (earlier round, not counted now)"}</dd></div>
+                    <div><dt>Independence</dt><dd data-independence>{c ? (c.counted ? "counted toward quorum" : `not counted (${c.reason ?? "rule"})`) : "not evaluated"}{c?.human_badge && "; counts as the human expert review"}{rv.human_confirmed && "; confirmed in the browser by the reviewer"}</dd></div>
+                    <div><dt>Matches final outcome</dt><dd>{m}</dd></div>
+                  </dl>
+                  {rv.narrower_claim && <><h4>Narrower claim</h4><Md text={rv.narrower_claim} /></>}
+                  <h4>Reasoning</h4>
+                  <Md text={fitHeadings(r.body, 5)} />
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </section>
+    )}
+
+    {b && b.decisions.length > 0 && (
+      <section aria-labelledby="dec-h">
+        <h2 id="dec-h">Maintainer decisions</h2>
+        <ol class="review-list">
+          {b.decisions.map((d) => (
+            <li class="review" id={d.data.id}>
+              <h3><a href={`/node/${d.data.id}/`} class="mono verbatim">{d.data.id}</a>: {d.data.kind}, outcome <strong>{d.data.outcome}</strong></h3>
+              <p>By {(d.data.authors ?? []).map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}, <Time iso={String(d.data.created)} />.{d.data.verified_severity && ` Verified severity set to ${d.data.verified_severity}.`}{d.data.review_round_new && ` New review round ${d.data.review_round_new}.`}</p>
+              <h4>Reason</h4><Md text={d.data.reason} />
+              {d.data.dual_role_disclosure && <><h4>Dual-role disclosure</h4><Md text={d.data.dual_role_disclosure} /></>}
+              <Md text={fitHeadings(d.body, 5)} />
+            </li>
+          ))}
+        </ol>
+      </section>
+    )}
+
+    {b?.withdrawal && (
+      <section aria-labelledby="wd-h">
+        <h2 id="wd-h">Withdrawal</h2>
+        <p>Withdrawn by {(b.withdrawal.data.authors ?? []).map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)} on <Time iso={String(b.withdrawal.data.created)} />, reason code <code>{b.withdrawal.data.reason_code}</code>.</p>
+        <Md text={fitHeadings(b.withdrawal.body, 3)} />
+      </section>
+    )}
+
+    {fm?.author_response && (
+      <aside class="callout" aria-labelledby="resp-h" data-author-response>
+        <h2 id="resp-h">Response from a SHRINCS author or affiliate</h2>
+        <p class="note">Shown separately. People with a declared tie to the SHRINCS authors never count toward a quorum on SHRINCS findings.</p>
+        <Md text={fm.author_response} />
+      </aside>
+    )}
+
+    <section aria-labelledby="gy-h">
+      <h2 id="gy-h">Graveyard</h2>
+      {grave.length === 0 ? <p class="muted">No graveyard entries about this finding.</p> : (
+        <ul class="link-list">{grave.map((g) => <li><a href={`/graveyard/#${g.id}`} class="mono">{g.id}</a>: {g.kind}, reason <code>{g.reason_code}</code></li>)}</ul>
+      )}
+    </section>
+
+    <section aria-labelledby="disc-h">
+      <h2 id="disc-h">Discussion and history</h2>
+      <ul class="link-list">
+        <li><a href={discussionSearchUrl(f.id)}>Discussion thread on GitHub</a> (the site hosts no comments)</li>
+        {b && <li><a href={historyUrl(b.dir)}>Change history of this finding</a></li>}
+        {b && <li><a href={blobUrl(b.finding.path)}>Source file</a></li>}
+      </ul>
+    </section>
+
+    {b && <Links id={f.id} />}
+    <p class="note">Severity levels are defined in <code>{policy.severity.version}</code>; see <a href="/about/#governance">governance</a>.</p>
+  </div>
 </Base>

@@ -2,6 +2,7 @@
 // The labelled "Implementer" section of a finding page (ADR 0025): a fix-status track beside, never in place of, the
 // review outcome; versioned context by category; addressed-upstream and verified-fixed links; second-look requests.
 // Every body is an untrusted envelope: only the text between its markers is shown, as escaped plain text.
+// Shared classes only: the section is rendered on finding pages.
 import Entry from "./ImplementerEntry.astro";
 import { FIX_STEPS, fixStatus, snapshot, type FixStatus } from "../lib/data.ts";
 import type { SnapshotImplementerEntry } from "@shrincs/checker";
@@ -19,16 +20,18 @@ const secondLooks = entries.filter((e) => e.kind === "second-look");
 const rounds = [...new Set(secondLooks.map((e) => e.round_task ?? "unknown"))];
 const taskState = (id: string) => snapshot.tasks.find((t) => t.id === id)?.state ?? null;
 ---
-<section aria-labelledby="impl-h" class="ugc-block my-6" data-implementer-section={finding}>
+<section aria-labelledby="impl-h" class="panel panel-pad my-6" data-implementer-section={finding}>
   <h2 id="impl-h" class="mt-0">Implementer</h2>
   <p class="text-sm m-0" data-implementer-note>Implementer text is data from people working on SHRINCS. It never changes the outcome.</p>
 
   <h3>Fix status</h3>
   <p class="text-sm muted m-0">Shown beside the review outcome above, never in place of it.</p>
-  <ol class="flex flex-wrap gap-2 list-none p-0 my-2" aria-label="Fix status" data-fix-status={status}>
+  {/* The current step is marked by weight and an ink outline, and named for screen readers; never by colour alone. */}
+  <ol class="flex flex-wrap items-center gap-2 list-none p-0 my-2" aria-label="Fix status" data-fix-status={status}>
     {FIX_STEPS.map((s, i) => (
-      <li class={`tag ${i === current ? "tag-state font-semibold" : "muted"}`} data-fix-step={s.key} aria-current={i === current ? "step" : undefined}>
-        {i > 0 && <span aria-hidden="true">→ </span>}{s.label}{i === current && <span class="sr-only"> (current step)</span>}
+      <li class="inline-flex items-center gap-2" data-fix-step={s.key} aria-current={i === current ? "step" : undefined}>
+        {i > 0 && <span class="muted" aria-hidden="true">→</span>}
+        <span class={`tag ${i === current ? "border-ink font-semibold" : "muted"}`}>{s.label}{i === current && <span class="sr-only"> (current step)</span>}</span>
       </li>
     ))}
   </ol>

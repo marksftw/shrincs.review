@@ -1,66 +1,96 @@
 ---
+// The findings table with its filters. The filters are plain links to the pre-built facet pages, so they work
+// without JavaScript; /js/filter.js adds a form that combines them on the page. No tabs, no chips.
+import "../styles/pages-b.css";
 import Severity from "./Severity.astro";
 import StateLabel from "./StateLabel.astro";
-import Person from "./Person.astro";
-import Ref from "./Ref.astro";
+import Time from "./Time.astro";
 import { FACETS, type FacetKey } from "../lib/facets.ts";
-import { loginOf, type FindingRow } from "../lib/data.ts";
+import { plural } from "../lib/format.ts";
+import { dateOnly, facetCounts } from "../lib/work.ts";
+import { findings, loginOf, type FindingRow } from "../lib/data.ts";
 
 interface Props { rows: FindingRow[]; active?: { facet: FacetKey; value: string } }
 const { rows, active } = Astro.props;
 const facetKeys = Object.keys(FACETS) as FacetKey[];
+// The two facets most readers want are always on screen; the rest fold away under "More filters".
+const FIRST: FacetKey[] = ["state", "claimed"];
+const MORE = facetKeys.filter((k) => !FIRST.includes(k));
+const MONO: FacetKey[] = ["target"];
+const counts = (k: FacetKey) => facetCounts(FACETS[k].values(), findings, FACETS[k].match, active?.facet === k ? active.value : undefined);
+const isActive = (k: FacetKey, v: string) => active?.facet === k && active.value === v;
 ---
-<nav aria-labelledby="facets-heading" class="facet card text-sm my-4">
-  <h2 id="facets-heading" class="mt-0 text-base">Filter findings</h2>
-  <p class="muted m-0">Each link opens a pre-built filtered list and works without JavaScript. <a href="/findings/" aria-current={!active ? "page" : undefined}>Show all</a>.</p>
-  {facetKeys.map((k) => {
-    const values = FACETS[k].values();
-    return (
-      <details open={active?.facet === k} class="mt-2">
-        <summary class="cursor-pointer font-semibold">{FACETS[k].label}</summary>
-        <ul class="flex flex-wrap gap-x-3 gap-y-1 list-none pl-4 mt-1">
-          {values.length === 0 ? <li class="muted">none yet</li> : values.map((v) => (
-            <li><a href={`/findings/${k}/${encodeURIComponent(v)}/`} aria-current={active?.facet === k && active.value === v ? "page" : undefined}>{v}</a></li>
-          ))}
-        </ul>
-      </details>
-    );
-  })}
-  <form id="findings-filter" data-filter-for="findings-table" hidden class="mt-3 flex flex-wrap gap-3 items-end">
-    <p class="w-full m-0 muted">Or combine filters on this page:</p>
-    {facetKeys.map((k) => (
-      <label class="flex flex-col">
-        <span>{FACETS[k].label}</span>
-        <select name={k} class="border border-line rounded px-1 py-0.5 bg-surface text-ink">
-          <option value="">any</option>
-          {FACETS[k].values().map((v) => <option value={v}>{v}</option>)}
-        </select>
-      </label>
+<div class="filters" role="group" aria-label="Filter findings" data-filters>
+  <dl class="filter-rows">
+    {FIRST.map((k) => (
+      <div data-facet={k}>
+        <dt>{FACETS[k].label}</dt>
+        <dd>
+          {counts(k).length === 0 ? <span class="muted">none yet</span> : (
+            <ul class="filter-row">
+              {counts(k).map((c) => (
+                <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{c.value}</span><span class="filter-n"> {c.n}</span></a></li>
+              ))}
+            </ul>
+          )}
+        </dd>
+      </div>
     ))}
-    <output name="count" aria-live="polite" class="text-sm"></output>
-  </form>
-</nav>
+  </dl>
+  <details class="fold filter-more" open={!!active && MORE.includes(active.facet)} data-more-filters>
+    <summary>More filters</summary>
+    <dl class="filter-rows">
+      {MORE.map((k) => (
+        <div data-facet={k}>
+          <dt>{FACETS[k].label}</dt>
+          <dd>
+            {counts(k).length === 0 ? <span class="muted">none yet</span> : (
+              <ul class="filter-row">
+                {counts(k).map((c) => (
+                  <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} class:list={[MONO.includes(k) && "mono"]} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{c.value}</span><span class="filter-n"> {c.n}</span></a></li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+    <form id="findings-filter" class="filter-form" data-filter-for="findings-table" hidden>
+      <p class="filter-form-note">Or combine filters on this page:</p>
+      {facetKeys.map((k) => (
+        <label>
+          <span>{FACETS[k].label}</span>
+          <select name={k}>
+            <option value="">any</option>
+            {FACETS[k].values().map((v) => <option value={v}>{v}</option>)}
+          </select>
+        </label>
+      ))}
+      <output name="count" aria-live="polite"></output>
+    </form>
+  </details>
+</div>
 
-<p class="text-sm" data-findings-count>
-  <strong>{rows.length}</strong> finding{rows.length === 1 ? "" : "s"} listed. Counts: every merged finding plus every open finding pull request
-  that passed the submission gate (intake), newest ID first.
+<p class="list-count" data-findings-count>
+  {active
+    ? <><strong>{rows.length}</strong> of {plural(findings.length, "finding")} listed here, newest first. <a href="/findings/" data-show-all>Show all {plural(findings.length, "finding")}</a></>
+    : <><strong>{plural(rows.length, "finding")}</strong>, newest first: every merged finding, and every open finding pull request that passed the submission gate.</>}
 </p>
-{rows.length === 0 ? <p class="muted">No findings match.</p> : (
-  <div class="overflow-x-auto">
-    <table id="findings-table">
+{rows.length === 0 ? <p class="empty">No findings match this filter.</p> : (
+  <div class="table-scroll findings-scroll" tabindex="0" role="region" aria-label="Findings">
+    {/* Explicit roles: on a phone the rows are laid out as stacked blocks (pages-b.css), and the roles keep the table a table. */}
+    <table id="findings-table" class="findings-table" role="table">
       <caption class="sr-only">Findings</caption>
-      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Severity</th><th scope="col">Targets</th><th scope="col">Finder</th></tr></thead>
-      <tbody>
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">ID</th><th scope="col" role="columnheader">Title</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader" class="col-sev">Severity</th><th scope="col" role="columnheader">Reported</th></tr></thead>
+      <tbody role="rowgroup">
         {rows.map((f) => (
-          <tr data-row data-type={f.finding_type} data-state={f.state} data-claimed={f.claimed} data-verified={f.verified ?? "unverified"}
+          <tr role="row" data-row data-type={f.finding_type} data-state={f.state} data-claimed={f.claimed} data-verified={f.verified ?? "unverified"}
               data-target={f.targets.join(" ")} data-finder={f.authors[0] !== undefined ? loginOf(f.authors[0]) : ""} data-source={f.source}>
-            <td><a href={`/findings/${f.id}/`} class="mono">{f.id}</a></td>
-            <td>{f.title}{f.source === "intake" && <span class="text-sm muted"> (open pull request)</span>}</td>
-            <td>{f.finding_type}</td>
-            <td><StateLabel state={f.state} /></td>
-            <td><Severity claimed={f.claimed} verified={f.verified} compact /></td>
-            <td>{f.targets.length ? f.targets.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : <span class="muted">—</span>}</td>
-            <td>{f.authors[0] !== undefined ? <Person id={f.authors[0]} /> : "—"}</td>
+            <td role="cell"><a href={`/findings/${f.id}/`} class="mono">{f.id}</a></td>
+            <td role="cell" class="col-title">{f.title}{f.source === "intake" && <span class="muted"> (open pull request)</span>}</td>
+            <td role="cell"><StateLabel state={f.state} /></td>
+            <td role="cell"><Severity claimed={f.claimed} verified={f.verified} compact /></td>
+            <td role="cell" class="col-date">{f.created ? <Time iso={dateOnly(f.created)} /> : "not recorded"}</td>
           </tr>
         ))}
       </tbody>

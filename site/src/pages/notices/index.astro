@@ -1,10 +1,16 @@
 ---
+import "../../styles/pages-info.css";
 import Base from "../../layouts/Base.astro";
 import NoticeList from "../../components/NoticeList.astro";
 import { notices } from "../../lib/data.ts";
+import { plural } from "../../lib/format.ts";
 ---
-<Base title="Notices" feed={{ href: "/activity/notices.xml", title: "Notices" }}>
-  <h1>Notices</h1>
-  <p>Dated notices about rule and baseline changes. Each one also appears in the <a href="/activity/">activity feed</a>.</p>
-  {notices.length ? <NoticeList /> : <p>No notices yet.</p>}
+<Base title="Notices" feed={{ href: "/activity/notices.xml", title: "Notices" }} description="Dated notices about rule and baseline changes on shrincs.review.">
+  <header class="page-head">
+    <h1>Notices</h1>
+    <p class="lede">Dated notices about rule and baseline changes. Each one also appears in the <a href="/activity/">activity feed</a>.</p>
+  </header>
+  {notices.length
+    ? <><p class="list-count" data-notice-count><strong>{plural(notices.length, "notice")}</strong>, newest first.</p><NoticeList /></>
+    : <p class="empty" data-notices-empty>No notices have been published yet.</p>}
 </Base>

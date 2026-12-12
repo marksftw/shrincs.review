@@ -1,13 +1,12 @@
 ---
 import type { GetStaticPaths } from "astro";
 import Base from "../../../layouts/Base.astro";
-import ActivityList from "../../../components/ActivityList.astro";
+import ActivityPage from "../../../components/board/ActivityPage.astro";
 import { OBJECT_TYPES, activity } from "../../../lib/data.ts";
 
 export const getStaticPaths = (() => Object.keys(OBJECT_TYPES).map((type) => ({ params: { type } }))) satisfies GetStaticPaths;
 const type = String(Astro.params.type);
 ---
 <Base title={`Activity: ${OBJECT_TYPES[type]}`} feed={{ href: `/activity/${type}.xml`, title: `${OBJECT_TYPES[type]} activity` }}>
-  <h1>Activity: {OBJECT_TYPES[type]}</h1>
-  <ActivityList items={activity.filter((a) => a.objectType === type)} type={type} />
+  <ActivityPage items={activity.filter((a) => a.objectType === type)} type={type} />
 </Base>

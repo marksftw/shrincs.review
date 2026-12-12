@@ -1,13 +1,16 @@
 import { FINDING_STATES, FINDING_TYPES, SEVERITIES } from "@shrincs/checker";
 import { findings, loginOf, type FindingRow } from "./data.ts";
 
+// Severities are listed worst first (critical ... informational), the order a reader scans them in.
+const WORST_FIRST: string[] = [...SEVERITIES].reverse();
+
 export const FACETS = {
   type: { label: "Type", values: () => [...FINDING_TYPES] as string[], match: (f: FindingRow, v: string) => f.finding_type === v },
   state: { label: "State", values: () => [...FINDING_STATES] as string[], match: (f: FindingRow, v: string) => f.state === v },
-  claimed: { label: "Claimed severity", values: () => [...SEVERITIES] as string[], match: (f: FindingRow, v: string) => f.claimed === v },
+  claimed: { label: "Claimed severity", values: () => WORST_FIRST, match: (f: FindingRow, v: string) => f.claimed === v },
   verified: {
     label: "Verified severity",
-    values: () => [...SEVERITIES, "unverified"] as string[],
+    values: () => [...WORST_FIRST, "unverified"],
     match: (f: FindingRow, v: string) => (v === "unverified" ? f.verified === null : f.verified === v),
   },
   target: {

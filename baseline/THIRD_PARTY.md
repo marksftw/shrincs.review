@@ -1,7 +1,8 @@
 # Third-party material: attribution and license record
 
 Everything in this repository is MIT-licensed project work (C2, C10, REQ-1319). **Nothing upstream is vendored**
-(the one first-party exception, `shrincsnet/bitcoin-dev`, is described next).
+(the one first-party exception, `shrincsnet/bitcoin-dev`, is described next). Third-party code the built site serves
+comes from pinned npm packages; see "Shipped in the site" below.
 Every SHRINCS-related artifact below is *linked and pinned* by full commit hash in `baseline/R0/`. No upstream
 files, generated `V-up` test-vector rows, PDFs, proofs or images are committed to git (C17, REQ-314, REQ-334).
 Upstream code runs only inside isolated, no-network CI runners at build time.
@@ -120,6 +121,16 @@ Lean code is referenced by imported identifier only and never pasted or adapted.
 
 Standards and papers (FIPS 180-4, FIPS 205, RFC 2104, RFC 8017, RFC 8391, RFC 8554, ePrint papers) are cited by
 link only.
+
+## Shipped in the site
+
+The built site serves these third-party assets. Each comes from an exact-pinned npm package recorded in `bun.lock`
+with its integrity hash, is used unmodified under its own license, and is emitted into `site/dist` by the site build.
+
+| Asset | Version | License | How it is shipped |
+|---|---|---|---|
+| IBM Plex Sans | @fontsource/ibm-plex-sans 5.3.1 | SIL Open Font License 1.1, Copyright 2019 IBM Corp. | Not committed: `@fontsource/ibm-plex-sans` is an exact pin in `site/package.json` with its integrity hash in `bun.lock`. `site/src/layouts/Base.astro` imports the latin 400, 500, 600 weights and the site build emits those font files into `dist`. The OFL text ships in the package as `LICENSE`. |
+| IBM Plex Mono | @fontsource/ibm-plex-mono 5.3.2 | SIL Open Font License 1.1, Copyright 2017 IBM Corp. | Not committed: `@fontsource/ibm-plex-mono` is an exact pin in `site/package.json` with its integrity hash in `bun.lock`. `site/src/layouts/Base.astro` imports the latin 400, 500, 600 weights and the site build emits those font files into `dist`. The OFL text ships in the package as `LICENSE`. |
 
 ## Platform dependencies
 

@@ -1,6 +1,10 @@
 // Brand assets for the static site: the share image (og.png, 1200x630) and the icon set (favicon.svg,
 // favicon-32.png, apple-touch-icon.png), plus site/brand/og.svg as the design reference.
 //
+// The share image is the site's own look: its dark background, its title and tagline, and the drawing of the home
+// page's Fig. 1, the specification's unbalanced Merkle tree with one signature's path hashed up to the root. The
+// colours are the dark theme's tokens (site/src/styles/global.css); the icons are the accent tile of its buttons.
+//
 // Everything comes from the geometry in this file: a tiny stroke font for the glyphs we need, rectangles and
 // stroked polylines. The same geometry is written out as SVG and rasterised here (4x4 or 8x8 supersampling, exact
 // union per sample), so the SVG and the PNG depict the same design. No fonts, no network, no dependencies.
@@ -29,9 +33,16 @@ interface Scene {
   shapes: Shape[];
 }
 
-export const COLORS = { bg: [11, 93, 107] as Rgb, band: [8, 74, 85] as Rgb, ink: [255, 255, 255] as Rgb, soft: [215, 238, 241] as Rgb, accent: [143, 211, 220] as Rgb };
+// The dark theme's tokens: --bg, --line-strong, --text, --muted, --accent, --ok, --spent; `path` is the accent at
+// about a third over the background, the fill of a hash on the path in Fig. 1.
+export const COLORS = {
+  bg: [14, 16, 19] as Rgb, line: [58, 64, 72] as Rgb, ink: [230, 228, 223] as Rgb, soft: [160, 166, 173] as Rgb,
+  accent: [224, 163, 58] as Rgb, path: [77, 60, 31] as Rgb, ok: [99, 185, 127] as Rgb, spent: [74, 80, 88] as Rgb,
+};
 export const TITLE = "shrincs.review";
 export const TAGLINE = "Open security review of SHRINCS";
+/** The tree of the home page's Fig. 1: eight one-time keys, three spent, the fourth signing. */
+export const TREE = { leaves: 8, signing: 3 };
 export const OG = { width: 1200, height: 630 };
 
 // ---- stroke font ------------------------------------------------------------------------------------------
@@ -127,28 +138,82 @@ function text(s: string, x: number, baseline: number, scale: number, strokeUnits
 
 // ---- scenes -----------------------------------------------------------------------------------------------
 
+const rect = (x: number, y: number, w: number, h: number, color: Rgb): Shape => ({ kind: "rect", x, y, w, h, r: 0, color });
+
+/** A square node centred on `c`: a solid or dashed outline `t` thick around a fill, or the fill alone. */
+function node(c: Pt, size: number, fill: Rgb, outline?: { color: Rgb; t: number; dashed?: boolean }): Shape[] {
+  const x = c[0] - size / 2, y = c[1] - size / 2;
+  if (!outline) return [rect(x, y, size, size, fill)];
+  const { color, t } = outline;
+  if (!outline.dashed) return [rect(x, y, size, size, color), rect(x + t, y + t, size - 2 * t, size - 2 * t, fill)];
+  // Three dashes a side, the outer two closing the corners.
+  const dash = (size - 2 * 4) / 3, out: Shape[] = [rect(x, y, size, size, fill)];
+  for (let k = 0; k < 3; k++) {
+    const o = k * (dash + 4);
+    out.push(rect(x + o, y, dash, t, color), rect(x + o, y + size - t, dash, t, color), rect(x, y + o, t, dash, color), rect(x + size - t, y + o, t, dash, color));
+  }
+  return out;
+}
+
+/**
+ * The drawing of the home page's Fig. 1 (site/src/lib/merkle.ts): an unbalanced tree in which every node on the
+ * spine has the next spine node and one leaf as children. Leaf `signing` is the one-time key in use: the leaves
+ * before it are spent, and its path is hashed up to the root with one sibling hash per level.
+ */
+function treeShapes(): Shape[] {
+  const { leaves, signing } = TREE;
+  const root: Pt = [1022, 96], down: Pt = [-58, 62], out: Pt = [88, 62], box = 32, t = 3;
+  const last = leaves - 1; // the last leaf ends the spine
+  const spine = (k: number): Pt => [root[0] + k * down[0], root[1] + k * down[1]];
+  const leaf = (k: number): Pt => (k === last ? spine(last) : [spine(k)[0] + out[0], spine(k)[1] + out[1]]);
+  const edges: Pt[][] = [], path: Pt[][] = [];
+  for (let k = 0; k < last; k++) {
+    (k < signing ? path : edges).push([spine(k), spine(k + 1)]);
+    (k === signing ? path : edges).push([spine(k), leaf(k)]);
+  }
+  const shapes: Shape[] = [
+    { kind: "stroke", paths: edges, width: 2.5, color: COLORS.line },
+    { kind: "stroke", paths: path, width: 5, color: COLORS.accent },
+  ];
+  const amber = { color: COLORS.accent, t };
+  for (let k = last; k >= 0; k--) {
+    // Leaves: spent with a sibling-hash outline, the signing key filled, the rest unused.
+    if (k < signing) shapes.push(...node(leaf(k), box, COLORS.spent, { ...amber, dashed: true }));
+    else if (k === signing) shapes.push(...node(leaf(k), box, COLORS.accent));
+    else shapes.push(...node(leaf(k), box, COLORS.bg, { color: COLORS.line, t }));
+    // Spine: the root verified, the hashes on the path, the sibling hash under the signing key's parent, the rest.
+    if (k === 0) shapes.push(...node(spine(0), box, COLORS.ok));
+    else if (k <= signing) shapes.push(...node(spine(k), box, COLORS.path, amber));
+    else if (k === signing + 1 && k < last) shapes.push(...node(spine(k), box, COLORS.bg, { ...amber, dashed: true }));
+    else if (k < last) shapes.push(...node(spine(k), box, COLORS.bg, { color: COLORS.line, t }));
+  }
+  const label = "root", scale = 4, stroke = 0.7;
+  shapes.push(text(label, root[0] - box / 2 - 18 - textWidth(label) * scale, root[1] + 2 * scale, scale, stroke, COLORS.soft));
+  return shapes;
+}
+
 export function ogScene(): Scene {
   const { width: W, height: H } = OG;
-  const left = 100, span = W - 2 * left;
+  const left = 80, titleSpan = 590, tagSpan = 560;
   const titleStroke = 0.62, tagStroke = 0.72;
-  const titleScale = span / (textWidth(TITLE) + titleStroke);
-  const tagScale = Math.min(7, span / (textWidth(TAGLINE) + tagStroke));
+  const titleScale = titleSpan / (textWidth(TITLE) + titleStroke);
+  const tagScale = tagSpan / (textWidth(TAGLINE) + tagStroke);
   return {
     w: W,
     h: H,
     label: `${TITLE}: ${TAGLINE}`,
     shapes: [
-      { kind: "rect", x: 0, y: 0, w: W, h: H, r: 0, color: COLORS.bg },
-      { kind: "rect", x: 0, y: H - 28, w: W, h: 28, r: 0, color: COLORS.band },
-      text(TITLE, left + (titleStroke * titleScale) / 2, 305, titleScale, titleStroke, COLORS.ink),
-      { kind: "rect", x: left, y: 350, w: 112, h: 10, r: 5, color: COLORS.accent },
-      text(TAGLINE, left + (tagStroke * tagScale) / 2, 455, tagScale, tagStroke, COLORS.soft),
+      rect(0, 0, W, H, COLORS.bg),
+      ...treeShapes(),
+      text(TITLE, left + (titleStroke * titleScale) / 2, 250, titleScale, titleStroke, COLORS.ink),
+      rect(left, 290, 96, 8, COLORS.accent),
+      text(TAGLINE, left + (tagStroke * tagScale) / 2, 352, tagScale, tagStroke, COLORS.soft),
     ],
   };
 }
 
-/** Square icon: a white stroke-font "s" on the brand colour. `rounded` gives the favicon its corner radius. */
-export function iconScene(size: number, rounded: boolean): Scene {
+/** Square icon: a stroke-font "s" in the background colour on the accent, the look of the site's filled buttons. */
+export function iconScene(size: number): Scene {
   const scale = size / 8, stroke = 0.9;
   const g = glyph("s");
   return {
@@ -156,8 +221,8 @@ export function iconScene(size: number, rounded: boolean): Scene {
     h: size,
     label: TITLE,
     shapes: [
-      { kind: "rect", x: 0, y: 0, w: size, h: size, r: rounded ? (size * 6) / 32 : 0, color: COLORS.bg },
-      text("s", (size - g.w * scale) / 2, (size + 4 * scale) / 2, scale, stroke, COLORS.ink),
+      rect(0, 0, size, size, COLORS.accent),
+      text("s", (size - g.w * scale) / 2, (size + 4 * scale) / 2, scale, stroke, COLORS.bg),
     ],
   };
 }
@@ -365,9 +430,9 @@ export function generate(): Map<string, Uint8Array> {
   return new Map<string, Uint8Array>([
     ["site/brand/og.svg", enc(toSvg(og))],
     ["site/public/og.png", png(og, 4)],
-    ["site/public/favicon.svg", enc(toSvg(iconScene(32, true)))],
-    ["site/public/favicon-32.png", png(iconScene(32, true), 8)],
-    ["site/public/apple-touch-icon.png", png(iconScene(180, false), 8)],
+    ["site/public/favicon.svg", enc(toSvg(iconScene(32)))],
+    ["site/public/favicon-32.png", png(iconScene(32), 8)],
+    ["site/public/apple-touch-icon.png", png(iconScene(180), 8)],
   ]);
 }
 

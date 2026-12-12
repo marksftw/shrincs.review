@@ -1,6 +1,8 @@
 ---
-// Pre-rendered single-facet filter pages so filtering works without JavaScript (REQ-1314).
+// Pre-rendered single-facet filter pages so filtering works without JavaScript (REQ-1314). A drill-down of
+// /findings/: the layout adds the back link.
 import type { GetStaticPaths } from "astro";
+import "../../../styles/pages-b.css";
 import Base from "../../../layouts/Base.astro";
 import FindingsList from "../../../components/FindingsList.astro";
 import { FACETS, type FacetKey } from "../../../lib/facets.ts";
@@ -12,9 +14,11 @@ export const getStaticPaths = (() =>
 const facet = Astro.params.facet as FacetKey;
 const value = decodeURIComponent(String(Astro.params.value));
 const rows = findings.filter((f) => FACETS[facet].match(f, value));
+const label = FACETS[facet].label.toLowerCase();
 ---
-<Base title={`Findings: ${FACETS[facet].label.toLowerCase()} ${value}`} scripts={["/js/filter.js"]}>
-  <h1>Findings with {FACETS[facet].label.toLowerCase()} “{value}”</h1>
-  <p><a href="/findings/">All findings</a></p>
+<Base title={`Findings: ${label} ${value}`} scripts={["/js/filter.js"]}>
+  <header class="page-head">
+    <h1>Findings with {label} “<span class="verbatim">{value}</span>”</h1>
+  </header>
   <FindingsList rows={rows} active={{ facet, value }} />
 </Base>

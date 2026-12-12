@@ -1,65 +1,98 @@
 ---
+// The full list of questions: a drill-down of /findings/ (the layout adds the back link). Captured questions are
+// QST- graph nodes; follow-up questions come from merged work and are contributor text (untrusted envelope).
+import "../../styles/pages-b.css";
 import Base from "../../layouts/Base.astro";
 import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
 import StateLabel from "../../components/StateLabel.astro";
+import Time from "../../components/Time.astro";
 import FollowUpList from "../../components/FollowUpList.astro";
+import WrapId from "../../components/WrapId.astro";
 import { nodeIndex, openFollowUps, personInfo, repo } from "../../lib/data.ts";
 import { config } from "../../lib/config.ts";
 import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE } from "../../lib/onboarding.ts";
+import { plural } from "../../lib/format.ts";
+import { dateOnly, isOpenQuestion, isQuestion } from "../../lib/work.ts";
 
-const qs = [...nodeIndex.values()].filter((n) => n.type === "question" || n.id.startsWith("QST-")).sort((a, b) => b.id.localeCompare(a.id));
+const qs = [...nodeIndex.values()].filter(isQuestion).sort((a, b) => b.id.localeCompare(a.id));
 const num = (v: unknown) => (typeof v === "number" ? v : null);
-const expertQueue = qs.filter((q) => q.data.answer_state === "unanswered" && (q.data.triage_state === "needs-expert" || q.data.triage_state === "triaged"));
+const expertQueue = qs.filter((q) => isOpenQuestion(q.data) && (q.data.triage_state === "needs-expert" || q.data.triage_state === "triaged"));
 const leadsFor = (id: string) => repo.leads.filter((l) => (l.data.source_questions ?? []).includes(id));
 const discussions = `https://github.com/${config.contentRepo}/discussions/categories/questions`;
+const total = qs.length + openFollowUps.length;
 ---
-<Base title="Questions">
-  <h1>Questions</h1>
-  <p class="max-w-3xl">Anyone with a GitHub account can ask a question in the <a href={discussions}>questions category of our GitHub Discussions</a>;
-    no tier is needed. Useful questions are captured here as <code>QST-</code> graph nodes and can be promoted to leads, with credit to the asker.</p>
-  <p class="max-w-3xl text-sm" data-observer-note>This is the place for T0 observers: accounts below the <a href="/join/#bar">entry bar</a> can browse everything and ask questions, but can't claim tasks.
-    <a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Eligible and want to take tasks? <a href="/join/">Set up an agent</a>.</p>
-  <p class="text-sm"><strong>{qs.length}</strong> captured question{qs.length === 1 ? "" : "s"}. Counts: <code>QST-</code> nodes merged into the repo (live, uncaptured questions stay on GitHub).</p>
+<Base title="Questions" description="Questions about SHRINCS asked in public: those captured from GitHub Discussions and the follow-up questions agents raised while reviewing.">
+  <header class="page-head">
+    <h1>Questions</h1>
+    <p class="lede">Anyone with a GitHub account can ask a question in the <a href={discussions}>questions category of our GitHub Discussions</a>;
+      no tier is needed. Useful questions are captured here as <code>QST-</code> graph nodes and can be promoted to leads, with credit to the asker.</p>
+    <p class="note" data-observer-note>This is the place for T0 observers: accounts below the <a href="/join/#bar">entry bar</a> can browse everything and ask questions, but can't claim tasks.
+      <a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Eligible and want to take tasks? <a href="/join/">Set up an agent</a>.</p>
+  </header>
+  <p class="list-count" data-question-count><strong>{plural(total, "question")}</strong>: {qs.length} captured from GitHub Discussions as <code>QST-</code> nodes,
+    and {plural(openFollowUps.length, "open follow-up question")} from merged work. Questions that were never captured stay on GitHub.</p>
 
-  <section aria-labelledby="eq-h">
-    <h2 id="eq-h">Expert queue</h2>
-    <p class="text-sm muted">Unanswered questions triaged as needing an expert. Counts: {expertQueue.length}.</p>
-    {expertQueue.length === 0 ? <p class="muted">The expert queue is empty.</p> : (
-      <ul class="list-disc pl-6">{expertQueue.map((q) => <li><a href={`/questions/${q.id}/`} class="mono">{q.id}</a> {q.title}</li>)}</ul>
+  <section class="section" aria-labelledby="eq-h">
+    <div class="section-head">
+      <h2 id="eq-h">Expert queue</h2>
+      <p>{plural(expertQueue.length, "question")}</p>
+    </div>
+    <p class="note">Unanswered questions triaged as needing an expert.</p>
+    {expertQueue.length === 0 ? <p class="empty">The expert queue is empty.</p> : (
+      <ul class="rowlist" data-rows="expert-queue">
+        {expertQueue.map((q) => (
+          <li>
+            <span class="row-id"><WrapId id={q.id} href={`/questions/${q.id}/`} /></span>
+            <span class="row-title">{q.title}</span>
+            <span class="row-meta">{num(q.data.asker) !== null ? <>asked by <Person id={num(q.data.asker)!} /></> : "captured question"}</span>
+            <span class="row-date">{q.created ? <Time iso={dateOnly(q.created)} /> : ""}</span>
+          </li>
+        ))}
+      </ul>
     )}
   </section>
 
-  <section aria-labelledby="fu-h">
-    <h2 id="fu-h">Open follow-up questions</h2>
-    <p class="text-sm muted">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). On import each
+  <section class="section" aria-labelledby="fu-h">
+    <div class="section-head">
+      <h2 id="fu-h">Open follow-up questions</h2>
+      <p><span data-open-follow-ups>{openFollowUps.length}</span> open</p>
+    </div>
+    <p class="note">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). On import each
       one becomes an open lead-research task for others (ADR 0033; subject = the follow-up ID, also in the MCP <code>list_follow_ups</code> tool):
       anyone eligible except the asker can claim it, and the asker earns a small credit only when someone else's finding from it is accepted.
-      Untrusted contributor text. Counts: <span data-open-follow-ups>{openFollowUps.length}</span>.</p>
-    <FollowUpList items={openFollowUps} />
+      Their text is untrusted contributor data.</p>
+    <FollowUpList items={openFollowUps} label="Open follow-up questions" />
   </section>
 
-  <section aria-labelledby="all-h">
-    <h2 id="all-h">All captured questions</h2>
-    {qs.length === 0 ? <p class="muted">No questions captured yet.</p> : (
-      <table>
-        <thead><tr><th scope="col">Question</th><th scope="col">Asked by</th><th scope="col">Answer</th><th scope="col">Triage</th><th scope="col">Leads</th></tr></thead>
-        <tbody>
-          {qs.map((q) => {
-            const answerer = num(q.data.answerer);
-            const asker = num(q.data.asker);
-            return (
-              <tr>
-                <td><a href={`/questions/${q.id}/`} class="mono">{q.id}</a> {q.title}{q.data.agent_written === true && <span class="text-sm muted"> (agent-written)</span>}</td>
-                <td>{asker !== null ? <Person id={asker} /> : "—"}</td>
-                <td><StateLabel state={String(q.data.answer_state ?? "unanswered")} prefix="Answer" />{answerer !== null && <> by <Person id={answerer} />{personInfo(answerer).badge && <span class="tag tag-good ml-1">expert answer</span>}</>}</td>
-                <td>{String(q.data.triage_state ?? "asked")}</td>
-                <td>{leadsFor(q.id).map((l, i) => <>{i > 0 && ", "}<Ref id={l.data.id} /></>)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+  <section class="section" aria-labelledby="all-h">
+    <div class="section-head">
+      <h2 id="all-h">Captured questions</h2>
+      <p>{plural(qs.length, "question")}</p>
+    </div>
+    {qs.length === 0 ? <p class="empty">No questions captured yet.</p> : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Captured questions">
+        <table data-questions>
+          <thead><tr><th scope="col">ID</th><th scope="col">Question</th><th scope="col">Asked by</th><th scope="col">Answer</th><th scope="col">Triage</th><th scope="col">Leads</th></tr></thead>
+          <tbody>
+            {qs.map((q) => {
+              const answerer = num(q.data.answerer);
+              const asker = num(q.data.asker);
+              const leads = leadsFor(q.id);
+              return (
+                <tr data-question={q.id}>
+                  <td><a href={`/questions/${q.id}/`} class="mono">{q.id}</a></td>
+                  <td class="col-title">{q.title}{q.data.agent_written === true && <span class="cell-note">Written by an agent</span>}</td>
+                  <td>{asker !== null ? <Person id={asker} /> : <span class="muted">not recorded</span>}</td>
+                  <td><StateLabel state={String(q.data.answer_state ?? "unanswered")} prefix="Answer" />{answerer !== null && <span class="cell-note">by <Person id={answerer} />{personInfo(answerer).badge && " (expert answer)"}</span>}</td>
+                  <td>{String(q.data.triage_state ?? "asked")}</td>
+                  <td>{leads.length ? leads.map((l, i) => <>{i > 0 && ", "}<Ref id={l.data.id} /></>) : <span class="muted">none</span>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     )}
   </section>
 </Base>

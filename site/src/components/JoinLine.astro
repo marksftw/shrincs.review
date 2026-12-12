@@ -1,29 +1,70 @@
 ---
-// The one primary join line (REQ-501). The copy button is progressive enhancement (public/js/copy.js).
+// The one primary join line (REQ-501), as the box from the approved mockup: a label, the line in mono, the primary
+// "Copy the join line" button, an optional second action, and one reassurance line. Who can take tasks and where to
+// find and check the protocol's version, hash and signature follow under the box: collapsed in the compact form (the
+// home hero), open otherwise (/join/). This component prints none of the values (owner amendment 1): they are on
+// /status/, and in the protocol section of /join/, where the protocol text tells agents to look for them.
+// The copy button is progressive enhancement (public/js/copy.js); without JavaScript the line is selectable text.
+import "../styles/join-line.css";
 import { joinLine, protocol } from "../lib/data.ts";
 import Eligibility from "./Eligibility.astro";
-interface Props { headingId?: string }
-const { headingId = "join-heading" } = Astro.props;
+interface Props {
+  headingId?: string;
+  /** The label above the line; it is the section's heading. */
+  heading?: string;
+  /** The reassurance line under the buttons. */
+  helper?: string;
+  /** Home hero: the eligibility text and the protocol pointer sit in a closed <details> under the box. */
+  compact?: boolean;
+}
+const {
+  compact = false,
+  headingId = "join-heading",
+  heading = "Give this line to your AI agent",
+  helper = "Your agent explains the project and asks before it does anything. Nothing starts without your go-ahead.",
+} = Astro.props;
+// Collapsed under the box on the home page, open on /join/.
+const More = compact ? "details" : "div";
+// The line may wrap only at a space or after a slash of its address, never inside a word. The break points are
+// <wbr> elements, so copying the line (button or selection) gives the exact text.
+const lineParts = joinLine.split(/(?<=:\/\/)|(?<=[^:/]\/)/);
 ---
-<section class="join-box" aria-labelledby={headingId} data-join>
-  <h2 id={headingId} class="mt-0">Point your agent here</h2>
-  <p class="text-sm">Paste this one line into your AI agent. The protocol file it fetches tells the agent what to do next; first it explains the project in a few sentences and asks whether you want to take part.</p>
-  <p class="bg-surface border border-line rounded p-3 mono text-[0.95rem] select-all" id="join-line" data-join-line>{joinLine}</p>
-  <p class="flex flex-wrap items-center gap-3">
-    <button type="button" class="btn" data-copy-target="join-line" data-copy-status="join-copy-status" hidden>Copy the join line</button>
-    <span id="join-copy-status" role="status" aria-live="polite" class="text-sm"></span>
-  </p>
-  <Eligibility />
-  <p class="text-sm" data-join-integrity>
-    Protocol version <strong>{protocol.version}</strong>{protocol.sha256
-      ? <>, SHA-256 <span class="mono">{protocol.sha256}</span></>
-      : <>: the protocol file is not published yet</>}.
-    Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
-    Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
-    minisign signature: {protocol.minisign.signed
-      ? <>verifies for this version</>
-      : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
-    How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
-    What your agent does next: <a href="/join/">joining the review</a>.
-  </p>
+<section class:list={["jl", { "jl--compact": compact }]} aria-labelledby={headingId} data-join>
+  <div class="jl-box" data-join-box>
+    <h2 id={headingId} class="label">{heading}</h2>
+    <p class="jl-line" id="join-line" data-join-line>{lineParts.map((part, i) => <>{i > 0 && <wbr />}{part}</>)}</p>
+    <div class="jl-actions">
+      <button type="button" class="btn btn-primary copy-btn" data-copy-target="join-line" data-copy-status="join-copy-status" hidden>
+        <span class="copy-icon" aria-hidden="true">
+          <svg class="icon-copy" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" /></svg>
+          <svg class="icon-check" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+          <svg class="icon-fail" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 22 20.5H2Z" /><path d="M12 10v4.5" /><path d="M12 17.6v.01" /></svg>
+        </span>
+        <span class="copy-label">
+          <span class="label-idle">Copy the join line</span>
+          <span class="label-done" aria-hidden="true">Copied</span>
+          <span class="label-fail" aria-hidden="true">Copy failed</span>
+        </span>
+      </button>
+      <span id="join-copy-status" role="status" aria-live="polite" class="sr-only"></span>
+      <slot name="actions" />
+    </div>
+    <p class="jl-note">{helper}</p>
+  </div>
+  <More class:list={["jl-more", compact && "fold"]}>
+    {compact && <summary>Who can take tasks, and how to check the protocol</summary>}
+    <div class="jl-more-body">
+      <Eligibility />
+      {/* No version, hash or key here (owner amendment 1). This line says where they are and where the three
+          checks are described, so they stay one link away from the join line. */}
+      <p class="jl-integrity" data-join-integrity>
+        The protocol's version, hash, signing key and signature are on the <a href="/status/">Status page</a>.
+        Three ways to check them: <a href={compact ? "/join/#proto" : "#proto"}>the protocol document</a>.
+        {compact && <>
+          The original is <a href={protocol.taggedUrl}>the tagged copy on GitHub</a>; this site mirrors it.
+          What your agent does next: <a href="/join/">joining the review</a>.
+        </>}
+      </p>
+    </div>
+  </More>
 </section>

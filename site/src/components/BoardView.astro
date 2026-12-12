@@ -1,44 +1,93 @@
 ---
-import { SKILL_TRACKS, TASK_KINDS, TASK_STATES } from "@shrincs/checker";
+// The task board. On /board/ (no facet) it is one column of cards per task state: lib/board.ts caps each column
+// and a state with no tasks collapses to a one-line stub. On a facet page (kind, track or state) it is one compact
+// table instead of cards.
+import "../styles/pages-board.css";
 import Person from "./Person.astro";
-import SnapshotNote from "./SnapshotNote.astro";
 import Ref from "./Ref.astro";
+import StateLabel from "./StateLabel.astro";
+import Time from "./Time.astro";
 import type { TaskRow } from "../lib/data.ts";
+import { boardColumns, columnCap, slotText, type BoardFacet } from "../lib/board.ts";
 
-interface Props { rows: TaskRow[]; active?: { facet: "kind" | "track"; value: string } }
-const { rows, active } = Astro.props;
-const byState = TASK_STATES.map((s) => ({ state: s, list: rows.filter((r) => r.state === s) }));
-const totalSlots = rows.reduce((s, r) => s + r.slots, 0);
-const leased = rows.reduce((s, r) => s + r.active, 0);
-const cur = (f: string, v: string) => (active?.facet === f && active.value === v ? "page" : undefined);
+interface Props {
+  rows: TaskRow[];
+  /** Set on a facet page: the table leaves out the column that every row shares. */
+  facet?: BoardFacet;
+  /** Accessible name of the table's scroll box. */
+  label?: string;
+}
+const { rows, facet, label = "Tasks" } = Astro.props;
+const cap = columnCap();
+const cols = facet ? [] : boardColumns(rows, cap);
+const filled = cols.filter((c) => c.total > 0);
+const empty = cols.filter((c) => c.total === 0);
+/** "awaiting-outcome" -> "Awaiting outcome": the heading of a column. The state itself stays in data-column. */
+const heading = (state: string) => (state.charAt(0).toUpperCase() + state.slice(1)).replaceAll("-", " ");
 ---
-<nav aria-labelledby="board-filters" class="facet card text-sm my-4">
-  <h2 id="board-filters" class="mt-0 text-base">Filter the board</h2>
-  <p class="m-0"><a href="/board/" aria-current={!active ? "page" : undefined}>All tasks</a></p>
-  <p class="m-0"><span class="font-semibold">Kind:</span> {TASK_KINDS.map((k, i) => <>{i > 0 && " · "}<a href={`/board/kind/${k}/`} aria-current={cur("kind", k)}>{k}</a></>)}</p>
-  <p class="m-0"><span class="font-semibold">Track:</span> {SKILL_TRACKS.map((k, i) => <>{i > 0 && " · "}<a href={`/board/track/${k}/`} aria-current={cur("track", k)}>{k}</a></>)}</p>
-</nav>
-<SnapshotNote />
-<p class="text-sm" data-board-count><strong>{rows.length}</strong> tasks, <strong>{leased}</strong> of <strong>{totalSlots}</strong> slots leased.
-  Counts: task definitions in <code>tasks/</code> plus tasks known only to the task API; a slot is one concurrent lease the task allows; “leased” counts active leases.</p>
-<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-  {byState.map(({ state, list }) => (
-    <section aria-labelledby={`col-${state}`} class="border border-line rounded bg-surface" data-column={state}>
-      <h2 id={`col-${state}`} class="m-0 px-3 py-2 border-b border-line text-base bg-surface-subtle">{state} <span class="muted font-normal">({list.length})</span></h2>
-      {list.length === 0 ? <p class="px-3 muted text-sm">No tasks.</p> : (
-        <ul class="list-none p-0 m-0 divide-y divide-line">
-          {list.slice(0, 300).map((t) => (
-            <li class="px-3 py-2 text-sm" data-task={t.id}>
-              <p class="m-0"><Ref id={t.id} /> <span class="font-semibold">{t.title}</span></p>
-              <p class="m-0 muted">{t.kind} · {t.track} · min {t.min_tier}</p>
-              <p class="m-0">Slots: {t.active} leased, {t.fulfilled} fulfilled, of {t.slots}
-                <meter min="0" max={t.slots} value={Math.min(t.slots, t.active + t.fulfilled)} aria-label={`Slot occupancy of ${t.id}`}></meter></p>
-              {t.holders.length > 0 && <p class="m-0">Held by {t.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /></>)}</p>}
-            </li>
-          ))}
-          {list.length > 300 && <li class="px-3 py-2 text-sm muted">{list.length - 300} more; use a filter.</li>}
+{facet ? (
+  <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
+    <table class="bd-table" data-board-table>
+      <thead>
+        <tr>
+          <th scope="col">Task</th>
+          <th scope="col">Title</th>
+          {facet !== "state" && <th scope="col">State</th>}
+          {facet !== "kind" && <th scope="col">Kind</th>}
+          {facet !== "track" && <th scope="col">Track</th>}
+          <th scope="col">Min tier</th>
+          <th scope="col">Slots</th>
+          <th scope="col">Held by</th>
+          <th scope="col">Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((t) => (
+          <tr data-task={t.id}>
+            <td><Ref id={t.id} /></td>
+            <td class="bd-wide">{t.title}</td>
+            {facet !== "state" && <td><StateLabel state={t.state} /></td>}
+            {facet !== "kind" && <td class="nowrap">{t.kind}</td>}
+            {facet !== "track" && <td class="nowrap">{t.track}</td>}
+            <td>{t.min_tier}</td>
+            <td class="nowrap">{slotText(t)}</td>
+            <td>{t.holders.length > 0 ? t.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /></>) : <span class="muted">Nobody</span>}</td>
+            <td>{t.data?.created ? <Time iso={String(t.data.created)} /> : <span class="muted">Not recorded</span>}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+) : (
+  <>
+    <div class="bd-board" data-board data-cap={cap}>
+      {filled.map((c) => (
+        <section class="bd-col" aria-labelledby={`col-${c.state}`} data-column={c.state}>
+          <div class="bd-col-head">
+            <h3 id={`col-${c.state}`}>{heading(c.state)}</h3>
+            <span class="bd-col-n" data-column-total>{c.total}</span>
+          </div>
+          <ul class="bd-cards">
+            {c.shown.map((t) => (
+              <li class="bd-card" data-task={t.id}>
+                <p class="bd-card-top"><Ref id={t.id} /> <span class="bd-card-slots">{slotText(t)}</span></p>
+                <p class="bd-card-title">{t.title}</p>
+                <p class="bd-card-meta">{t.kind} · {t.track} · min {t.min_tier}{t.holders.length > 0 && <> · held by {t.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /></>)}</>}</p>
+              </li>
+            ))}
+          </ul>
+          {c.moreHref && <p class="bd-col-more"><a href={c.moreHref} data-show-all={c.state}>Show all {c.total} →</a></p>}
+        </section>
+      ))}
+    </div>
+    {rows.length === 0 && <p class="empty" data-board-empty>No tasks yet.</p>}
+    {empty.length > 0 && (
+      <div class="bd-stubs" data-empty-columns>
+        <span class="bd-stubs-label" id="bd-stubs-h">No tasks in</span>
+        <ul aria-labelledby="bd-stubs-h">
+          {empty.map((c) => <li class="bd-stub" data-column={c.state} data-empty>{heading(c.state)} <span class="bd-col-n" data-column-total>0</span></li>)}
         </ul>
-      )}
-    </section>
-  ))}
-</div>
+      </div>
+    )}
+  </>
+)}

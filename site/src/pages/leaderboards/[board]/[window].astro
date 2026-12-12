@@ -1,15 +1,35 @@
 ---
+// One board for one time window, in full. A drill-down of the Leaderboard page: the layout prints the back link,
+// and the other windows of this board are one sentence of plain links under the table.
+import "../../../styles/pages-board.css";
 import type { GetStaticPaths } from "astro";
 import Base from "../../../layouts/Base.astro";
 import Leaderboard from "../../../components/Leaderboard.astro";
-import { TRACKS, WINDOWS, type TrackKey, type WindowKey } from "../../../lib/data.ts";
+import SnapshotNote from "../../../components/SnapshotNote.astro";
+import { REVIEWER_MIN, TRACKS, WINDOWS, type TrackKey, type WindowKey } from "../../../lib/data.ts";
 
 export const getStaticPaths = (() =>
   ["overall", ...Object.keys(TRACKS), "reviewers"].flatMap((board) => Object.keys(WINDOWS).map((window) => ({ params: { board, window } })))) satisfies GetStaticPaths;
 const board = Astro.params.board as TrackKey | "overall" | "reviewers";
 const window = Astro.params.window as WindowKey;
+const label = board === "overall" ? "Overall ranking" : board === "reviewers" ? "Reviewer match rate" : TRACKS[board].label;
+const span = WINDOWS[window].label.toLowerCase();
+const href = (w: string) => (board === "overall" && w === "all" ? "/leaderboards/" : `/leaderboards/${board}/${w}/`);
+const others = (Object.keys(WINDOWS) as WindowKey[]).filter((w) => w !== window);
 ---
-<Base title={`Leaderboard: ${board}, ${WINDOWS[window].label}`}>
-  <h1>Leaderboards</h1>
-  <Leaderboard board={board} window={window} />
+<Base title={`Leaderboard: ${label}, ${span}`}>
+  <div class="page-head">
+    <h1>{label}, {span}</h1>
+    {board === "reviewers" ? (
+      <p class="lede">Ranks reviewers by how often their counted reviews matched the final outcome of a decided finding. Only people with at least
+        {REVIEWER_MIN} decided reviews in the window are listed, so accuracy is visible apart from volume. Tier T0 accounts are never ranked.</p>
+    ) : (
+      <p class="lede">Points are the sum of ledger entries (1 point = 100 centipoints) posted after acceptance or decision{board !== "overall" && ` for the ${label.toLowerCase()} track`},
+        with negative entries and reversals included. Only tier T1 and above are ranked; others still get named credit on each item.</p>
+    )}
+  </div>
+  <Leaderboard board={board} window={window} label={`${label}, ${span}`} />
+  <SnapshotNote />
+  <p class="note" data-lb-windows>Other time windows of this board: {others.map((w, i) => <>{i > 0 && " · "}<a href={href(w)}>{WINDOWS[w].label}</a></>)}.
+    Every board is on the <a href="/leaderboards/">Leaderboard</a> page.</p>
 </Base>

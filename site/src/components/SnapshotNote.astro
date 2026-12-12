@@ -1,9 +1,11 @@
 ---
-// Live data provenance (REQ-1202, ADR 0003): when the API snapshot was taken.
+// Live data provenance (REQ-1202, ADR 0003): when the API snapshot was taken. Shared classes only: the note is
+// shown on pages of every family.
+import Time from "./Time.astro";
 import { snapshotMissing, snapshotTime } from "../lib/data.ts";
 ---
-<p class="text-sm muted" data-snapshot-time={snapshotTime}>
+<p class="note snapshot-note" data-snapshot-time={snapshotTime}>
   {snapshotMissing
-    ? "Live task-API data was not available for this build; live counts below show zero until the next rebuild with an API snapshot."
-    : <>Live data from the task API snapshot taken <time datetime={snapshotTime}>{snapshotTime}</time> (UTC). The site rebuilds at least every 15 minutes.</>}
+    ? "Live task-API data was not available for this build; live counts show zero until the next rebuild with an API snapshot."
+    : <>Live data from the task API snapshot taken <Time iso={snapshotTime} />. The site rebuilds at least every 15 minutes.</>}
 </p>

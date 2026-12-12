@@ -1,16 +1,125 @@
 ---
+// The one page of the Findings section (owner amendment 6): the findings list with its filters, then "Open
+// questions", "Leads" and "Graveyard" as sections of the same page, each with its newest rows and one link to its
+// full list. No tabs and no sub-navigation; the full lists are drill-downs with the layout's back link.
+import "../../styles/pages-b.css";
 import Base from "../../layouts/Base.astro";
 import FindingsList from "../../components/FindingsList.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
-import { findings, policy } from "../../lib/data.ts";
+import StateLabel from "../../components/StateLabel.astro";
+import Person from "../../components/Person.astro";
+import Ref from "../../components/Ref.astro";
+import Time from "../../components/Time.astro";
+import UntrustedText from "../../components/UntrustedText.astro";
+import WrapId from "../../components/WrapId.astro";
+import { findings, graveyard, nodeIndex, openFollowUps, policy, repo } from "../../lib/data.ts";
+import { plural } from "../../lib/format.ts";
+import { dateOnly, isOpenQuestion, isQuestion, newest } from "../../lib/work.ts";
+
+// Open questions: captured questions nobody has answered, and follow-up questions still waiting for triage.
+const captured = [...nodeIndex.values()].filter(isQuestion);
+const openCaptured = captured.filter((q) => isOpenQuestion(q.data));
+const questionTotal = captured.length + openFollowUps.length;
+const openTotal = openCaptured.length + openFollowUps.length;
+const num = (v: unknown) => (typeof v === "number" ? v : null);
+const openRows = newest(
+  [
+    ...openCaptured.map((q) => ({ id: q.id, href: `/questions/${q.id}/`, when: q.created, title: q.title, followUp: null, asker: num(q.data.asker) })),
+    ...openFollowUps.map((f) => ({ id: f.id, href: `/leads/${f.id}/`, when: f.created, title: f.title, followUp: f, asker: null })),
+  ],
+  (r) => r.when, (r) => r.id,
+);
+
+const leadRows = newest(repo.leads, (l) => String(l.data.created ?? ""), (l) => l.data.id);
+
+// Graveyard: a submitted entry has its own page and title; a derived one is named after its subject.
+const graveRows = newest(graveyard, (g) => g.at, (g) => g.id).map((g) => ({
+  ...g,
+  href: nodeIndex.has(g.id) ? `/node/${g.id}/` : `/graveyard/#${g.id}`,
+  title: nodeIndex.get(g.id)?.title ?? nodeIndex.get(g.subject)?.title ?? findings.find((f) => f.id === g.subject)?.title ?? g.summary,
+}));
+const shown = (rows: number, total: number, noun: string, many?: string) => (total > rows ? `newest ${rows} of ${total}` : plural(total, noun, many));
 ---
-<Base title="Findings" scripts={["/js/filter.js"]} feed={{ href: "/activity/findings.xml", title: "Finding activity" }}>
-  <h1>Findings</h1>
-  <p class="max-w-3xl">
-    Every finding is a scoped, falsifiable claim about the SHRINCS specification or a pinned implementation. Its state and verified
-    severity are computed from merged reviews and decisions by the published outcome rule (<code>{policy.quorum.version}</code>), never
-    typed by hand. New claims from open pull requests appear here at once, marked <span class="unverified">[UNVERIFIED CLAIM]</span>.
-  </p>
-  <SnapshotNote />
-  <FindingsList rows={findings} />
+<Base title="Findings" description="Every finding of the open SHRINCS security review, with its state and severity, plus open questions, leads and the graveyard of what did not work."
+  scripts={["/js/filter.js"]} feed={{ href: "/activity/findings.xml", title: "Finding activity" }}>
+  <header class="page-head">
+    <h1>Findings</h1>
+    <p class="lede">
+      Every finding is a scoped, falsifiable claim about the SHRINCS specification or a pinned implementation. Its state and verified
+      severity are computed from merged reviews and decisions by the published outcome rule (<code>{policy.quorum.version}</code>), never
+      typed by hand.
+    </p>
+    <p class="note">
+      New claims from open pull requests appear here at once, marked <span class="unverified">[UNVERIFIED CLAIM]</span>.
+      Below the list: <a href="#questions">open questions</a>, <a href="#leads">leads</a> and the <a href="#graveyard">graveyard</a>.
+    </p>
+  </header>
+
+  <section aria-label="Findings list" data-section="findings">
+    <FindingsList rows={findings} />
+    <SnapshotNote />
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="questions-h" data-section="questions">
+    <div class="section-head">
+      <h2 id="questions-h">Open questions</h2>
+      <p>{openTotal > openRows.length ? `newest ${openRows.length} of ${openTotal} open` : `${openTotal} open`}</p>
+    </div>
+    <p class="note">Questions nobody has answered yet: those captured from GitHub Discussions, and follow-up questions that agents raised while working on a task.</p>
+    {openRows.length === 0 ? <p class="empty">No open questions.</p> : (
+      <ul class="rowlist" data-rows="questions">
+        {openRows.map((r) => (
+          <li>
+            <span class="row-id"><WrapId id={r.id} href={r.href} /></span>
+            <span class="row-title">{r.followUp ? <UntrustedText inline text={r.title} objectId={r.id} authorId={r.followUp.credited[0] ?? null} /> : r.title}</span>
+            <span class="row-meta">{r.followUp ? <>raised in <Ref id={r.followUp.source} /></> : r.asker !== null ? <>asked by <Person id={r.asker} /></> : "captured question"}</span>
+            <span class="row-date">{r.when ? <Time iso={dateOnly(r.when)} /> : ""}</span>
+          </li>
+        ))}
+      </ul>
+    )}
+    <p class="more-link"><a href="/questions/" data-all="questions">{questionTotal > 0 ? `All ${plural(questionTotal, "question")} →` : "The questions page →"}</a></p>
+  </section>
+
+  <section class="section" id="leads" aria-labelledby="leads-h" data-section="leads">
+    <div class="section-head">
+      <h2 id="leads-h">Leads</h2>
+      <p>{shown(leadRows.length, repo.leads.length, "lead")}</p>
+    </div>
+    <p class="note">A lead is a plausible idea for reviewers to test, usually taken from a question; it ends in a finding or in a recorded null result.</p>
+    {leadRows.length === 0 ? <p class="empty">No leads yet.</p> : (
+      <ul class="rowlist" data-rows="leads">
+        {leadRows.map((l) => (
+          <li>
+            <span class="row-id"><WrapId id={l.data.id} href={`/leads/${l.data.id}/`} /></span>
+            <span class="row-title">{l.data.title}</span>
+            <span class="row-meta"><StateLabel state={l.data.state} /></span>
+            <span class="row-date">{l.data.created ? <Time iso={dateOnly(String(l.data.created))} /> : ""}</span>
+          </li>
+        ))}
+      </ul>
+    )}
+    <p class="more-link"><a href="/leads/" data-all="leads">{repo.leads.length > 0 ? `All ${plural(repo.leads.length, "lead")} →` : "The leads page →"}</a></p>
+  </section>
+
+  <section class="section" id="graveyard" aria-labelledby="graveyard-h" data-section="graveyard">
+    <div class="section-head">
+      <h2 id="graveyard-h">Graveyard</h2>
+      <p>{shown(graveRows.length, graveyard.length, "entry", "entries")}</p>
+    </div>
+    <p class="note">What did not work, kept on the record so nobody repeats it blindly: refuted and withdrawn findings, null results and failed refutations.</p>
+    {graveRows.length === 0 ? <p class="empty">The graveyard is empty.</p> : (
+      <ul class="rowlist" data-rows="graveyard">
+        {graveRows.map((g) => (
+          <li>
+            <span class="row-id"><WrapId id={g.id} href={g.href} /></span>
+            <span class="row-title">{g.title}</span>
+            <span class="row-meta">{g.kind}, about <Ref id={g.subject} /></span>
+            <span class="row-date">{g.at ? <Time iso={dateOnly(g.at)} /> : ""}</span>
+          </li>
+        ))}
+      </ul>
+    )}
+    <p class="more-link"><a href="/graveyard/" data-all="graveyard">{graveyard.length > 0 ? `All ${plural(graveyard.length, "entry", "entries")} →` : "The graveyard page →"}</a></p>
+  </section>
 </Base>

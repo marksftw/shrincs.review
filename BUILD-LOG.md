@@ -1431,3 +1431,354 @@ Checkpoint tag: `ckpt-35` = `4c3ad27`. Sits on `ckpt-34`. Merged `origin/main` =
 ### Next session, in order
 1. Operator: deploy, `retry --dry-run`, switch back on, `retry` (PR-BODY steps 1-7).
 2. Carried over: proof CI containers (#305, #306); item 4 from session 21.
+
+## Session 15 (2026-12-11, war-room home on Stephen DeLorme's #244; branch `build/warroom` from main `88fc0f6`)
+
+Done:
+- `3b496d1` was cherry-picked as `a5518537` with Stephen as author and a rebase paragraph added. All 12 conflicts are
+  resolved (main wins on content, Stephen on presentation; details in the commit and `/work/PR-BODY-warroom.md`).
+- `bun.lock` was regenerated with Bun 1.4.5, and THIRD_PARTY.md reconciled.
+- `3c2494b9`: main's eligibility block and integrity line are back in the home join box, folded in a `<details>`.
+
+Results: lint, typecheck and `astro check`, and validate are clean.
+- vitest: 1243 passed, 1 failed (`api/test/mcp.test.ts` coverage gap; nothing in the diff touches `api/`, and it was not
+  checked on main).
+- e2e: 192 passed, 4 skipped, 2 failed.
+
+Not done:
+- the 390x844 fold (`.wr-reassure` is 1.7 px over);
+- the light-theme assertion in the theme e2e test;
+- the WebGL, static-fallback and reduced-motion check under the CSP. The CSP itself is unchanged.
+
+Owner decision: main's light/dark switcher (#16) against the dark-only war-room palette. Drop the switcher, or design a
+light palette.
+
+Cost: about $6 of the $10 budget (estimate). Part B was delegated to a parallel agent on `build/preview-stack`; see
+that branch's BUILD-LOG.
+
+## Session 17 (2026-12-11, war-room design pass on `build/warroom`; owner direction "An actual war room. Blunt. Tactical. No frills.")
+
+Commits: `f4312e3` (merge main `508031b`), `84b1e4f` (design system, Merkle hero, `/shrincs/`), `3b4f9a4` (pages-b.css cleanup).
+
+- **Main merge.** The fetch from github.com was refused by the proxy (403). `/work/inputs/main-latest.bundle` (sha256
+  `b4ea1492…`, matches) ends at `508031b` (protocol 0.3.1, session 16). The kickoff's `77c8dd9` / protocol 0.3.2 is
+  **not** in any local input: merge it in a later session. Conflicts: `index.astro` (main whole, then rebuilt),
+  `baseline/index.astro` (R1 notices kept), BUILD-LOG (both). Stephen's `a551853` untouched; no rebase or force.
+- **Visual system.** Owner tokens (dark default, light), IBM Plex (`@fontsource/ibm-plex-sans` 5.3.1,
+  `@fontsource/ibm-plex-mono` 5.3.2, 400/500/600), 17px/1.6; `three`, Chakra Petch, JetBrains Mono, `hero3d/`,
+  `HeroStill`, `spirit.css` removed. `theme.js`: nothing stored = dark; "system" follows the OS.
+  `site/test/contrast.test.ts` enforces 7:1 / 4.5:1 / 3:1 from the shipped CSS, and no violet, rgba or gradient.
+- **Home.** Status strip (from `data.ts`), main's h1, the What-is line and link, main's paragraph, join box, Merkle hero.
+  Session 15's 390x844 fold failure is gone: the fold test checks strip, h1, What-is link, join line and copy button.
+- **Merkle hero.** SSR SVG plus `/js/merkle-hero.js`, Pause/Play, reduced motion = static frame. Root labelled
+  `sf_root` (16 B) and `PK = pk_seed ‖ sl_root ‖ sf_root (48 B)` per `PIN-R1-bip` Overview / "SHRINCS Keys".
+- **`/shrincs/`.** Built by a subagent (claude-opus-5-5) on separate files; reviewed and committed here. In nav, footer,
+  `/learn/` and `/llms.txt` key pages. No sitemap exists in the repo to add it to.
+
+Results (`3b4f9a4`): lint clean; typecheck and `astro check` 0 errors (1 hint); validate ok; vitest 1324/1324;
+build 775 pages; e2e 203 passed, 7 skipped, 0 failed (including a11y and the new `merkle-hero.spec.ts`).
+
+Left: merge main at `77c8dd9`+ (protocol 0.3.2) and bump the PR declaration; sitemap (none exists); AGENTS.md links on
+`/shrincs/` point at `main`, not a pinned commit; owner's visual review of both themes on the preview.
+
+## Session 19 (2026-12-11, war-room redesign on `m/warroom`: owner amendments, review fixes, final pass, the 22-figure primer, main merged)
+
+Branch `m/warroom`, from session 17's `cfdb4c5`. Parallel agents built on `w/*` branches, an integrator merged them
+(`6ee9c4a`), four reviewers filed findings, four fixers answered them, and this pass merged the fixes and checked the
+result. Not pushed.
+
+Commits since `cfdb4c5`: the redesign (`2e80e4c` figure frame, `a4b3da4` shell, `c8c8eda` home, `39d5b05` findings,
+`271ea3f` About and operations pages, `d14c83e` board and leaderboard, `848f7f2` primer, `6ee9c4a` unification), the
+review fixes (`85820b6` home, `6f3d74e` primer, `2d2d987` shell and information pages, `d993ea1` findings and
+leaderboard, `398589e` activity table), `07832cf` (shared requests), `a5389d9` (phone targets), then the second
+primer (`48b7bf2`, `8e0e569`, merged in `e9360be`), `8e94c90` (the accuracy corrections and phone targets carried
+onto it), `15ce870` (the merge with main) and the commit that carries this text. The merge commits before `e9360be`
+carry no trailers.
+
+### What the redesign did
+- **Navigation (owner amendment 6).** Six entries, one page each: Findings, Board, Leaderboard, What is SHRINCS?, Join,
+  About. No menu, no tabs. Every other page is a drill-down with one back link, read from `site/src/lib/nav.ts`. Every
+  old URL still answers; the three old About pages carry a canonical link to their section of `/about/`.
+- **Home (amendments 1, 2, 3, 5).** No status strip, no eyebrow. The h1, a sourced two-sentence summary, the join box
+  and the whole of Fig. 1 are in the first screen. The tree follows the specification's left-leaning shape, so it is
+  the mirror image of the mockup. One step is 500 ms, transitions 250 ms.
+- **Width (amendment 4).** One container, 1440px at most, 40px side padding (20px on phones). Prose stays at 72
+  characters; blocks narrower than the container share one 920px width (`--measure-wide`).
+- **What is SHRINCS? (amendment 7, first part).** A primer on the full width with six figures, every statement linked
+  to the pinned specification or to AGENTS.md.
+
+### This pass, by area
+- **Home.** The fold under the join box no longer prints the protocol version, hash or key; it links to `/status/`
+  and `/join/#proto`. On phones the join box comes before the intro. The copy button and the Pause button hold their
+  place from the first paint. The animation stops when the tab is hidden or the figure is off screen.
+- **What is SHRINCS?** Eight accuracy corrections against the pinned specification: what a second one-time signature
+  reveals (lower values on some chains, not all), RFC 8391 as an informational RFC and not a standard, SHRINCSNET as
+  the integration under review and not "the one place", findings keeping the baseline they were filed against, the
+  last-signature exception in the growth rule, and the source sections named in the captions of Fig. 1 and Fig. 5.
+- **Shell and information pages.** Join has the "On this page" list at the side and fills a 920px block. Status sets
+  its parts in two columns. Navigation links are 44px targets on phones. Fonts are preloaded. New site-wide tests for
+  the banned word (`tests/e2e/banned-word.spec.ts`, `site/test/banned-word.test.ts`), a light-theme axe scan of every
+  route, and an overflow pass at 320px.
+- **Findings, board, leaderboard.** The invitation to join sits under the leaderboard's lede; "What scores" uses two
+  columns. On phones the activity table is one short entry per event, with every column readable, and links outside
+  prose are 44px targets.
+- **Shared requests applied here.** `global.css`: links in row-header cells and in definition rows are 44px targets on
+  phones. `pages-b.css`, `pages-board.css`, `join-line.css`: widths moved to the shared 920px token or removed where
+  the grid already sets them. `pages-info.css`: anchored records no longer get the header offset twice. The
+  implementer entry's link reads "source link". Unused props and one dead rule removed from the home figure.
+  `tests/e2e/shared-fixes.spec.ts` covers these.
+- **Phone targets, last sweep.** A scan of every route at 390px found 18 places where a link or a fold that is not
+  part of a sentence was under 44px tall: every fold's summary (42 to 43px), the finding ids, the notice title and
+  the finder names in the home lists, the pull-request list on the orchestrator page, and on the primer the source
+  links under the steps of "Signing a Bitcoin transaction", the pinned file names, "where next" and "All pinned
+  versions". All are 44px now, without moving the lines around them except in the home lists (7px more a row).
+  `shared-fixes.spec.ts` runs the scan on every route.
+
+### After that pass: the 22-figure primer
+- **The page (amendment 7, second part).** The second team's primer replaced the six-figure page: `48b7bf2` composed
+  it, `8e0e569` answered its review (3 blockers, 19 majors, 26 minors) and `e9360be` merged it. Fifteen sections on
+  the full width of the container and twenty-two figures, ten of them stepped with one shared control
+  (`Stepper.astro`, `steps.css`, `/js/shrincs-steps.js`). Every drawing is small on purpose and says so ("Drawn small"),
+  gives the real parameters beside it, and folds away a table "at full size" in which every row links to its section
+  of the pinned specification. Without JavaScript every step is in a list and every drawing is its final picture.
+  `FigOneTime` and `FigSignTx` are gone; the old anchors `#fig-one-time`, `#fig-merkle` and `#fig-sign-tx` land on
+  the figures that replaced them.
+- **The accuracy corrections, carried over (`8e94c90`).** The eight corrections above were made on the page that was
+  replaced. Each change in the first team's diff was looked at again, 22 in all: 15 were carried into the new text,
+  figures, styles and test after a check against the pinned specification, 3 were already right on the new page,
+  and 4 no longer apply because the card, table or text they changed is gone. What the page now says:
+  - Reuse: a second signature has at least one digit lower, because the total is fixed; Fig. 5 names the chains
+    (1 and 4) from its own digits. Signing the same message and context again under one counter is not reuse.
+  - Growth of the unbalanced tree: 16 or 17 bytes per signature except the last, which is as long as the one before
+    it. Said with the exception in the section text and in Figs. 8, 11, 13 and 14; the one line without it is the
+    range "Counters 3 to 253".
+  - RFC 8391 is "an informational RFC of the Internet Research Task Force" that specifies XMSS; the stateless path
+    uses the SLH-DSA algorithms "with a parameter set that is not one of the standardised ones", in both places
+    that name FIPS 205.
+  - SHRINCSNET is "the integration this review looks at" (AGENTS.md, sections 2 and 1.2). Findings filed against an
+    earlier baseline keep it (AGENTS.md, section 1.2).
+  - The captions of the one-time signature figure (Fig. 4) and of the two paths (Fig. 8) name every section their
+    numbers come from.
+  - Also: FIPS 180-2 as the edition that added SHA-256; the specification's reason for SHA-256 is Bitcoin's
+    consensus rules and it never mentions proof of work, so the row of Fig. 21 that names proof of work now cites
+    the Bitcoin sources for it; a signature is "mostly" hash values in Fig. 3.
+- **The accuracy test.** `tests/e2e/shrincs.spec.ts` asserted the old page's sentences. It is rewritten for the new
+  sections and figure ids and holds each of the eight facts twice: the right statement is on the page with its
+  source link, and the wrong one is not, in its old words or near variants. Every statement of the growth rule
+  found on the page, wherever it is, must carry the exception. A second test holds the three smaller corrections.
+  Checked by mutation: 32 wrong versions of the built page (the old sentences, a missing exception in each of five
+  places, a caption without one of its sources, a source link to the wrong section) each fail the test.
+- **Phone targets on the primer.** 64 standalone links were under 44px at 390px, with scripts on or off: most of
+  them the source links of the folded tables and of the transaction cards, the rest source links at the end of a
+  panel or a row, the sources line of "Sizes and limits", "where next" and one link in a heading. All are 44px
+  now and no two of them share tap area. Each link takes back in margin what it gains in padding, so the lines
+  around it keep their place; the exceptions are two source lines that follow each other on a transaction card,
+  now 13px further apart, and the sources of a folded-table row, which stand side by side with a gap in place of
+  the comma. `shared-fixes.spec.ts` is unchanged.
+
+### Merge with main (`223743a`)
+`main` was six commits ahead of this branch's base `508031b`: platform sessions 18 to 23 and protocol 0.3.2, 117
+files. Merged with `--no-ff`; four files conflicted.
+- **`site/src/components/NodeView.astro`, `site/src/pages/findings/[id].astro`.** Main added the automatic review
+  (ADR 0035) to two pages this branch had laid out anew. This branch's layout stays, and the section sits where
+  main put it: after a node's content, and before the Implementer section of a finding.
+- **`site/src/components/AutoReviewSection.astro`** (new on main, no conflict) is restyled: a note, then the state,
+  what it means, verdict, severity, confidence, model and date as the definition rows every record page uses, then
+  the reasoning in its untrusted box. The four states, their sentences, every `data-auto-*` attribute, the
+  duplicate link and the escaping are main's. Main's two tests pass as written; a third holds the layout on a
+  desktop and a phone. The two fixture pages that show the section joined the route list of `site.spec.ts`, so
+  the accessibility, overflow, tap-target and wording suites cover them.
+- **`site/src/lib/agent-context.ts`.** Both sides added a block at one place: the key pages of `/llms.txt` (this
+  branch) and "Ending your session" (main). Both are kept and both are printed.
+- **`BUILD-LOG.md`.** Both sides appended. Main's sessions 18 to 23 follow session 16 exactly as on main; this
+  branch's sessions 15, 17 and 19 come after them.
+- `site/src/lib/data.ts`, `tests/e2e/site.spec.ts`, the fixture snapshot and `bun.lock` merged without conflict.
+  Outside `site/` and `tests/` every file is main's, except this log and the two files that carry the font
+  packages (`bun.lock`, `baseline/THIRD_PARTY.md`). The site now reads protocol 0.3.2.
+
+### Results (last commit)
+- lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
+- validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 199 nodes).
+- vitest: 110 files, 1469 tests, all passed (before the merge with main: 104 files, 1418 tests; at the end of the
+  pass above: 101 files, 1394 tests).
+- e2e: 1152 passed, 33 skipped, 0 failed. At `e9360be` it was 1116 passed and 4 failed (the accuracy test and the
+  phone-target scan of `/shrincs/`, in both browser projects); at `8e94c90` 1122 passed, 0 failed; the merge added
+  main's two tests, the layout test of the automatic review and the site-wide suites on its two pages. The 33
+  skipped are tests that need scripts, skipped in the no-script project, and ones that need scripts off, skipped
+  in the other.
+- Screenshots (`/home/ubuntu/shrincs-warroom/shots/finish/`): `/`, `/shrincs/`, `/findings/`, `/board/`,
+  `/leaderboards/`, `/join/`, `/about/` and `/status/` at 1440x900 and 390x844, dark and light. All 32 returned
+  200 with no console or CSP errors, no sideways overflow and no text under 13px. `/shrincs/` is 30,704px tall on a
+  desktop and 68,213px on a phone, so it is also captured in window-sized sections (`-s01` on: 39 and 95 a theme).
+- Home fold, bottom of the join box / bottom of Fig. 1 with its caption, in px from the top: 716 / 848 at 1440x900,
+  716 / 832 at 1536x864, 716 / 848 at 1920x1080. At 1366x768 the join buttons end at 673 and the readout at 602 (the
+  whole figure ends at 737). The same in both themes, and the same as before the primer and the merge.
+- Banned word: `grep -ril` for it over `site/src` and over the fixture build names no file. Both site-wide tests
+  pass and cover `/shrincs/` (`tests/e2e/banned-word.spec.ts` by the route list, `site/test/banned-word.test.ts` by
+  every file under `site/src`). In a build from this repository's own content the word is still shown where a
+  record's own text has it (titles and fields of tasks, findings and graph nodes), verbatim.
+- Scope: since `cfdb4c5` this branch has changed `site/`, `tests/`, this log, and the font entries of `bun.lock`
+  and `baseline/THIRD_PARTY.md`. Everything else is as on main `223743a`.
+
+### Left
+- **Owner ruling, amendment 1.** `/join/#proto` still shows the protocol version, SHA-256 and signing key, although
+  the amendment puts them on `/status/` only. They were kept because the protocol text itself ("Check this file",
+  steps 1 and 3) tells agents that the hash and the minisign key are published on `https://shrincs.review/join`, and
+  `tests/e2e/site.spec.ts` checks the hash is in that page. Taking the rows away needs a new protocol version first.
+  Home, the header and the footer show none of these values.
+- **History.** Squash `cfdb4c5..HEAD` into commits with the trailer block before any push; the merge commits before
+  `e9360be` have none.
+- **Share image and icons.** `og.png` and the three icons still show the earlier teal, rounded identity. They are
+  generated by `scripts/brand/generate.ts` and pinned by `scripts/test/brand.test.ts`, `site/brand/SHA256SUMS` and
+  ADR 0022, all outside this session's scope.
+- **An abbreviation in a pin key.** One baseline pin key in the licence table of `/about/` contains the
+  abbreviation the site otherwise avoids; it is one of the two named exceptions in the wording tests. It
+  stays for now; the owner has not ruled on it (see the end of this log).
+- **Phones.** The follow-up and captured-question tables on `/board/` and `/questions/` still scroll sideways inside
+  their box. Links inside sentences are not 44px targets: of the 572 on the 47 fixture routes (333 of them on
+  `/shrincs/`), 55 are 19 to 23px tall, 313 are 24 to 27px, and the rest 44px or more. In the captions of
+  `/shrincs/`, links on two consecutive lines share 2 to 5px of tap area. Where several links share one definition
+  row on a node page, their 44px tap areas overlap. None of the 1,641 controls outside a sentence is under 44px.
+- **Primer wording, owner's call.** The security target reads "chosen to match BIP 340's level of about 128 bits
+  against classical attacks"; the alternative is the category alone. That RFC 8391 is an informational RFC of the
+  Internet Research Task Force, and the date of FIPS 180-2, were taken from the fact sheet, not fetched again.
+- **Automatic review, look.** The section from main was restyled without the owner seeing it. The fixture shows the
+  provisional and the advisory state; the overturned and the confirmed state use the same rows and have no fixture
+  page.
+- From session 17, still open: no sitemap; AGENTS.md links on `/shrincs/` point at the default branch, not a pinned
+  commit; the owner's visual review of both themes.
+
+## Session 19, continued (2026-12-12, last fixes on `m/warroom`: 24 verifier findings answered, main merged again)
+
+Three verifiers read the branch at `6eb20f2` (primer accuracy, site design, merge and code) and filed 24 findings:
+1 blocker, 4 majors and 19 minors. This pass answers them. Not pushed. 22 are fixed, 1 was mistaken and 1 is left
+as it is until the owner rules on it. An earlier run of this pass was cut off; its uncommitted edits to eight files were checked
+against the findings and the pinned specification and kept.
+
+### Accuracy, against the pinned specification
+- **Fig. 3, the blocker.** "To make a key" and "To sign" turned the specification's example rows into a floor and a
+  ceiling it does not state. The cells now read "309,054 to 547,649,022 compressions", "In the specification's
+  examples; set by the tree chosen." and "Stateful averages in the specification's examples; stateless 1,707,229.";
+  both rows say in full that these are examples and not limits (a shallower tree costs less, a deeper balanced tree
+  more) and cite Key Generation ("several examples"), What about hardware wallets? and `FXMSS_SHAPE_BALANCED`.
+- **Fig. 3, "Combining and deriving keys".** The elliptic curve cell now covers derivation too: "Signatures for
+  summed keys; Taproot tweaks; BIP 32 derivation works.", from BIP 340 and BIP 341.
+- **Fig. 2, last step.** Both lanes are stated as assumptions: "no efficient way is known to get from a hash output
+  back to an input, and SHRINCS's security assumes there is none."
+- **Fig. 20.** The caption no longer claims to list everything asked of the signer: "four of the conditions", with a
+  pointer to the section on state, and the block is headed "Four conditions on the signer, among others".
+- **Tree shapes.** Fig. 7: "For the unbalanced shape the specification recommends a tree 255 levels deep, with 256
+  leaves." Fig. 8: a balanced tree of depth 8 has the budget of "an unbalanced tree of depth 255", not of the
+  six-key tree drawn there.
+- **Compression counts.** "Sizes and limits" says once that the counts are "for a 32-byte message and an empty
+  context" and links Performance.
+- **Mistaken finding, left as written.** Section 08 says the reference implementation enforces none of the state
+  rules and links Reference Implementation. The finding held that only `shrincs_sign` supports this. The linked
+  section says it itself: the code "performs no state management at all: `shrincs_sign` takes the state counter as
+  a caller-supplied argument and does nothing to prevent the same counter being used twice".
+
+### The stepped figures
+- **Which figures play by themselves.** Before, a figure had to fit the window whole, with its caption, legend and
+  folded table. Now the script measures the stage: the drawing from its top edge to the lowest part that changes.
+  A figure whose stage fits between the pinned step strip and the bottom of the window rests on step 1 and plays
+  once when the whole stage is on screen; any other rests on the finished picture. Figures that play by themselves,
+  of ten: 9 at 1920x1080 (was 7), 6 at 1536x864 (was 2), 9 at 1440x900 (was 5), 5 at 1366x768 (was 0), 4 at
+  1280x720, none on a phone. No part was off screen when a playback started. Fig. 17 lost 30px of height for this.
+  At 1440x900 the stages of Fig. 9, 15 and 17 leave 29, 41 and 28px to spare, so a reader who scrolls in jumps of
+  100px can pass one of them; it then waits on step 1 with its filled Play button.
+- **Play.** Until a figure has played or been touched, Play is the one filled button of the strip and reads
+  "Play the 7 steps" ("Play" on phones, with the count in its accessible name). It keeps one width for all three
+  labels, so its neighbours do not move.
+- **Phones.** "Pause" and "Replay" no longer break across two lines at 320 to 414px, and the strip keeps its height
+  while a figure plays. The "k / n" counter left the button row and stands beside the step's title.
+- **What a step brings into view.** The script took the first part that lights up; it now takes all of them
+  together. Where they fit under the strip they are all shown; where they do not, the topmost starts right under
+  the strip. On a 390x844 phone that leaves two steps short: at steps 5 and 6 of Fig. 7 the lit parts span 682 and
+  701px against 683px of room, so the lowest line is cut by 1px and by 20px.
+- **Fig. 17.** The three "built" outlines clear the leaf numbers and the tree labels, and the "built" tag sits
+  inside the outline's top right corner.
+- **Home figure.** It follows a change of the reduced-motion setting while the page is open: the timer stops and
+  the button becomes "Step"; with motion allowed again Pause or Play is back as the reader left it.
+
+### Layout
+- **Phone targets.** The 11 source links of Fig. 20 and those in the opened fold of Fig. 3 (25 then, 28 now) were
+  28px tall; they are 44px. The phone scan in `shared-fixes.spec.ts` now opens every fold and counts a link in a source line as
+  standalone whatever else its row holds.
+- **Primer head.** The title starts at 105px and the lede at 157px, as on the five other entry pages (121 and
+  177px before). Section heads are 22px, 20px on phones, the site's h2 size.
+- **320px.** Under Fig. 18's bar the labels "tree 0" and "tree 9" overlapped; there they read "0" and "9". Fig. 8's
+  smallest label is 11.6px (10.8px before).
+
+### Code
+- `.tag-pending` names the dashed outline of an automatic review that is not final; it no longer borrows the
+  claimed-severity class. The step strip's live region, and the caption and one header cell of Fig. 1's table,
+  use the shared `sr-only` utility.
+- The rules of thirteen classes that nothing emits left `shrincs-figs.css` and `figure.css`. Four comments that
+  pointed at deleted components describe the drawing instead.
+- Four test files wrote the word the site avoids, or its abbreviation, as literals in negative assertions; they
+  build the pattern from pieces now, so a search of the repository finds only real occurrences.
+- This log: the step script is `/js/shrincs-steps.js`; the pin key of "Left" above is described, not printed.
+
+### Tests
+- `tests/e2e/steps.spec.ts`, 9 tests more (17): the stage rule at 1440x900 and 1366x768 (measured in the test, with a
+  floor of 9 and 5 figures), the Play label at five phone widths, pausing while the tab is hidden or the figure is
+  less than half in view, and playback on a phone. The phone stepping test checks every part that lights up, on all
+  ten figures. Two assertions changed on purpose: a waiting figure's button reads "Play the N steps".
+- `tests/e2e/merkle-hero.spec.ts`: the reduced-motion setting changed after load.
+- Checked by mutation: the old "first part only" scroll, the old whole-figure rule, no pause for a hidden tab, a
+  Play button that is never filled, and labels that may wrap each fail the new tests.
+
+### Results (the commit of these fixes, before main was merged again)
+- lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
+- validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 199 nodes).
+- vitest: 110 files, 1469 tests, all passed.
+- e2e: 1162 passed, 43 skipped, 0 failed (1152 and 33 before this pass). The ten more skipped are the new tests
+  that need scripts, in the no-script project.
+- Screenshots of the changed places on a desktop and a phone, dark and light:
+  `/home/ubuntu/shrincs-warroom/shots/last-fix/`.
+
+### Merge with main (`274a106`), the second
+`main` was 51 commits ahead of the first merge (`223743a`): 38 review records, cross-test vectors, graph nodes, a
+stricter pull-request gate (`checker/src/pr.ts`, the hygiene and merge-queue lambdas) and one change to the API's
+task import; 112 files, none under `site/` or `tests/`. Merged with `--no-ff`; no file conflicted. Outside `site/`
+and `tests/` every file is main's, except this log, whose beginning is main's text byte for byte, and the font
+entries of `bun.lock` and `baseline/THIRD_PARTY.md`. The protocol version is still 0.3.2.
+
+### Results (the merge commit, the last commit of the branch)
+- lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
+- validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 216 nodes; main brought 17 nodes).
+- vitest: 111 files, 1477 tests, all passed (main brought 1 file and 8 tests).
+- e2e: 1162 passed, 43 skipped, 0 failed, as before the merge.
+- Banned word: a search of `site/src` and of the fixture build for it names no file. Its abbreviation is in
+  `site/src` once, in the pin key of the licence table; the build also has it where a pin's, a record's or the
+  protocol's own text does, verbatim.
+- Scope: since `cfdb4c5` this branch has changed `site/`, `tests/`, this log, and the font entries of `bun.lock`
+  and `baseline/THIRD_PARTY.md`. Everything else is as on main `274a106`.
+
+### Left
+The list under "Left" in the section above still stands, with these changes.
+- **Amendment 1 on `/join/#proto`: the block stays for now; the owner has not ruled on it.** The signed protocol
+  text says its hash and key are published there. It is the one place where the letter of an amendment is not met,
+  and the pull-request text lists it as an open item.
+- **The pin key in the licence table of `/about/` stays too**, also until the owner rules on it.
+- **New, for the owner: the tall figures.** Fig. 19 never plays by itself: its drawing is 929px tall and a
+  1920x1080 window leaves 925px. Fig. 9, 15 and 17 play at 1440x900 and not at 1536x864, where they are 11 to
+  24px too tall; at 1366x768 Fig. 16 joins them. No figure plays by itself on a phone. Whether to shorten these
+  drawings is the owner's call; until then each shows its finished picture and a filled "Play the N steps".
+- **New, phones.** Steps 5 and 6 of Fig. 7 at 390x844 light up more than fits under the strip (see "What a step
+  brings into view" above).
+
+### Share image and icons (2026-12-12, owner request)
+The owner asked for a share image that shows the Merkle tree of the home page instead of the earlier teal card.
+- `scripts/brand/generate.ts` draws it from geometry as before (no fonts, no network, no dependencies): the dark
+  theme's background, the title and tagline on the left, and on the right the unbalanced tree of Fig. 1 with eight
+  one-time keys: three spent, the fourth signing, its path hashed up to a verified root with one sibling hash per
+  level. 1200x630, 49,077 bytes (cap 98,304); `site/brand/og.svg` is 28,106 bytes (cap 32,768).
+- The three icons follow: the stroke-font "s" in the background colour on the accent, a square tile like the
+  site's filled buttons. The favicon is now opaque, so the test that asked for transparent corners asks for an
+  opaque tile instead.
+- `scripts/test/brand.test.ts` gained three tests: pixels at the centres of the root, the spent keys, the signing
+  key and the path; the icons' corners and mark; and every colour being a token of the dark theme in
+  `site/src/styles/global.css`, so the image cannot drift from the site.
+- Not changed: the paths, the size caps in `policy/paths.yaml`, the meta tags and their alt text.
+- This closes the "Share image and icons" item under "Left" above.

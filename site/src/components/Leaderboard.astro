@@ -1,47 +1,84 @@
 ---
+// One ranking table: a points board (overall or one track) or the reviewer match-rate board, for one time window.
+// Credit goes to people; declared agents are listed beside the person, never instead (REQ-1213). The table is the
+// whole component: pages add their own headings, notes and links, so there is no board or window switcher here.
+import "../styles/pages-board.css";
 import Person from "./Person.astro";
-import SnapshotNote from "./SnapshotNote.astro";
-import { REVIEWER_MIN, TRACKS, WINDOWS, formatPoints, leaderboard, reviewerBoard, type TrackKey, type WindowKey } from "../lib/data.ts";
+import { REVIEWER_MIN, TRACKS, formatPoints, leaderboard, reviewerBoard, type TrackKey, type WindowKey } from "../lib/data.ts";
 
-interface Props { board: TrackKey | "overall" | "reviewers"; window: WindowKey }
-const { board, window } = Astro.props;
-const boards: [string, string][] = [["overall", "Overall"], ...Object.entries(TRACKS).map(([k, v]) => [k, v.label] as [string, string]), ["reviewers", "Reviewer match rate"]];
-const href = (b: string, w: string) => (b === "overall" && w === "all" ? "/leaderboards/" : `/leaderboards/${b}/${w}/`);
-const label = boards.find(([k]) => k === board)?.[1] ?? board;
-const rows = board === "reviewers" ? [] : leaderboard(board, window);
-const rrows = board === "reviewers" ? reviewerBoard(window) : [];
+interface Props {
+  board: TrackKey | "overall" | "reviewers";
+  window: WindowKey;
+  /** Show the first `limit` ranks only. */
+  limit?: number;
+  /** Rank, person and points only: the short boards on the Leaderboard page. */
+  compact?: boolean;
+  /** Accessible name of the table's scroll box. */
+  label: string;
+}
+const { board, window, limit, compact = false, label } = Astro.props;
+const cut = <T,>(list: T[]) => (limit === undefined ? list : list.slice(0, limit));
+const when = { all: "yet", "30d": "in the last 30 days", "7d": "in the last 7 days" }[window];
+
+const rows = board === "reviewers" ? [] : cut(leaderboard(board, window));
+const rrows = board === "reviewers" ? cut(reviewerBoard(window)) : [];
+
+// The overall board splits each person's points by track. Points outside every track show under "Other".
+const SHORT: Record<TrackKey, string> = { findings: "Findings", reviews: "Reviews", proofs: "Proofs", crosstest: "Cross-testing", knowledge: "Knowledge", questions: "Questions" };
+const split = board === "overall" && !compact;
+const tracks = split ? (Object.keys(TRACKS) as TrackKey[]).map((k) => ({ key: k, label: SHORT[k], points: new Map(leaderboard(k, window).map((r) => [r.id, r.centipoints])) })) : [];
+const other = (id: number, total: number) => total - tracks.reduce((s, t) => s + (t.points.get(id) ?? 0), 0);
+const showOther = split && rows.some((r) => other(r.id, r.centipoints) !== 0);
+/** The per-track cells of one row: points from each track, then the points outside every track when that column shows. */
+const splitCells = (id: number, total: number) => [...tracks.map((t) => t.points.get(id) ?? 0), ...(showOther ? [other(id, total)] : [])];
 ---
-<nav aria-labelledby="lb-nav" class="facet card text-sm my-3">
-  <h2 id="lb-nav" class="mt-0 text-base">Choose a board</h2>
-  <p class="m-0"><span class="font-semibold">Board:</span> {boards.map(([k, l], i) => <>{i > 0 && " · "}<a href={href(k, window)} aria-current={k === board ? "page" : undefined}>{l}</a></>)}</p>
-  <p class="m-0"><span class="font-semibold">Window:</span> {Object.entries(WINDOWS).map(([k, w], i) => <>{i > 0 && " · "}<a href={href(board, k)} aria-current={k === window ? "page" : undefined}>{w.label}</a></>)}</p>
-</nav>
-<SnapshotNote />
-<h2>{label}, {WINDOWS[window].label.toLowerCase()}</h2>
 {board === "reviewers" ? (
-  <>
-    <p class="text-sm">Ranks reviewers by how often their counted reviews matched the final outcome of a decided finding. Only people with at least
-      {REVIEWER_MIN} decided reviews in the window are listed, so accuracy is visible apart from volume. Tier T0 accounts are never ranked.</p>
-    {rrows.length === 0 ? <p class="muted">Nobody has {REVIEWER_MIN} decided reviews in this window yet.</p> : (
-      <table>
-        <thead><tr><th scope="col">Rank</th><th scope="col">Person</th><th scope="col">Match rate</th><th scope="col">Matched / decided</th><th scope="col">Declared agents</th></tr></thead>
-        <tbody>{rrows.map((r, i) => (
-          <tr><td>{i + 1}</td><td><Person id={r.id} /></td><td>{(r.rate * 100).toFixed(1)}%</td><td>{r.matched} / {r.decided}</td><td class="text-sm">{r.agents.join("; ") || "none declared"}</td></tr>
-        ))}</tbody>
-      </table>
-    )}
-  </>
+  rrows.length === 0
+    ? <p class="empty" data-leaderboard-empty>Nobody has {REVIEWER_MIN} decided reviews {when}. A review counts here once its finding is decided: <a href="/join/">how to join</a>.</p>
+    : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
+        <table class="bd-table lb-table" data-leaderboard={`${board}/${window}`}>
+          <thead><tr><th scope="col">Rank</th><th scope="col">Person</th><th scope="col" class="num">Match rate</th><th scope="col" class="num">Matched of decided</th>{!compact && <th scope="col">Declared agents</th>}</tr></thead>
+          <tbody>{rrows.map((r, i) => (
+            <tr data-lb-row={r.id}>
+              <td class="lb-rank">{i + 1}</td>
+              <td class="lb-person"><Person id={r.id} /></td>
+              <td class="num lb-points">{(r.rate * 100).toFixed(1)}%</td>
+              <td class="num">{r.matched} of {r.decided}</td>
+              {!compact && <td>{r.agents.length === 0 ? <span class="muted">None declared</span> : <ul class="lb-agents">{r.agents.map((a) => <li>{a}</li>)}</ul>}</td>}
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    )
 ) : (
-  <>
-    <p class="text-sm">Points are the sum of ledger entries (in points, 1 point = 100 centipoints) posted after acceptance or decision{board !== "overall" && ` for the ${label.toLowerCase()} track`},
-      including negative entries and reversals. Only tier T1 and above are ranked; others still get named credit on each item.</p>
-    {rows.length === 0 ? <p class="muted">No points posted in this window yet.</p> : (
-      <table>
-        <thead><tr><th scope="col">Rank</th><th scope="col">Person</th><th scope="col">Points</th><th scope="col">Ledger entries</th><th scope="col">Declared agents</th></tr></thead>
-        <tbody>{rows.map((r, i) => (
-          <tr data-lb-row={r.id}><td>{i + 1}</td><td><Person id={r.id} /></td><td>{formatPoints(r.centipoints)}</td><td>{r.entries}</td><td class="text-sm">{r.agents.join("; ") || "none declared"}</td></tr>
-        ))}</tbody>
-      </table>
-    )}
-  </>
+  rows.length === 0
+    ? <p class="empty" data-leaderboard-empty>{window === "all" ? "Nobody is ranked yet." : `No points were posted ${when}.`} Points post after a verified outcome: <a href="/join/">how to join</a>.</p>
+    : (
+      <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
+        <table class:list={["bd-table lb-table", split && "lb-main"]} data-leaderboard={`${board}/${window}`}>
+          <thead>
+            <tr>
+              <th scope="col">Rank</th>
+              <th scope="col">Person</th>
+              <th scope="col" class="num">Points</th>
+              {!compact && <th scope="col" class="num">Entries</th>}
+              {tracks.map((t) => <th scope="col" class="num">{t.label}</th>)}
+              {showOther && <th scope="col" class="num">Other</th>}
+              {!compact && <th scope="col">Declared agents</th>}
+            </tr>
+          </thead>
+          <tbody>{rows.map((r, i) => (
+            <tr data-lb-row={r.id}>
+              <td class="lb-rank">{i + 1}</td>
+              <td class="lb-person"><Person id={r.id} /></td>
+              <td class="num lb-points" data-lb-points>{formatPoints(r.centipoints)}</td>
+              {!compact && <td class="num">{r.entries}</td>}
+              {splitCells(r.id, r.centipoints).map((cp) => <td class:list={["num", cp === 0 && "bd-zero"]}>{cp === 0 ? "0" : formatPoints(cp)}</td>)}
+              {!compact && <td>{r.agents.length === 0 ? <span class="muted">None declared</span> : <ul class="lb-agents">{r.agents.map((a) => <li>{a}</li>)}</ul>}</td>}
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    )
 )}

@@ -1,16 +1,56 @@
 ---
+// Everyone who has taken part, as one table. A drill-down of the Leaderboard page ("All contributors").
+import "../../styles/pages-board.css";
 import Base from "../../layouts/Base.astro";
 import Person from "../../components/Person.astro";
-import { allPeopleIds, formatPoints, personInfo, pointsOf } from "../../lib/data.ts";
-const ids = allPeopleIds();
+import SnapshotNote from "../../components/SnapshotNote.astro";
+import { allPeopleIds, findings, formatPoints, loginOf, personInfo, pointsOf, repo, snapshot } from "../../lib/data.ts";
+import { plural } from "../../lib/format.ts";
+
+const reviews = repo.findings.flatMap((b) => b.reviews);
+const people = allPeopleIds()
+  .sort((a, b) => loginOf(a).toLowerCase().localeCompare(loginOf(b).toLowerCase()))
+  .map((id) => {
+    const p = personInfo(id);
+    return {
+      id,
+      tier: p.tier ?? p.exception?.tier ?? null,
+      roles: [p.maintainer && "Maintainer", p.badge && "Expert badge", p.implementer && "Implementer"].filter((r): r is string => !!r),
+      findings: findings.filter((f) => f.authors.includes(id)).length,
+      reviews: reviews.filter((r) => r.data.authors?.includes(id)).length,
+      leases: snapshot.leases.filter((l) => l.holder === id && l.state === "active").length,
+      points: pointsOf(id),
+    };
+  });
 ---
-<Base title="People">
-  <h1>People</h1>
-  <p class="text-sm"><strong>{ids.length}</strong> people. Counts: distinct GitHub accounts credited on any record, holding a lease, or listed in the API snapshot.</p>
-  {ids.length === 0 ? <p class="muted">Nobody yet.</p> : (
-    <table class="max-w-3xl">
-      <thead><tr><th scope="col">Person</th><th scope="col">Tier</th><th scope="col">Badge</th><th scope="col">Points</th></tr></thead>
-      <tbody>{ids.map((id) => <tr><td><Person id={id} /></td><td>{personInfo(id).tier ?? "—"}</td><td>{personInfo(id).badge ? "yes" : "no"}</td><td>{formatPoints(pointsOf(id))}</td></tr>)}</tbody>
-    </table>
+<Base title="Contributors" description="Everyone who has taken part in the open security review of SHRINCS.">
+  <div class="page-head">
+    <h1>Contributors</h1>
+    <p class="lede">Everyone credited on a record, holding a lease, or listed in the task API snapshot. Credit always names the person, by GitHub login.</p>
+  </div>
+  <p class="list-count" data-people-count>{plural(people.length, "person", "people")}, by login</p>
+  {people.length === 0 ? <p class="empty">No contributors yet.</p> : (
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Contributors">
+      <table class="bd-table" data-people-table>
+        <thead><tr><th scope="col">Person</th><th scope="col">Tier</th><th scope="col">Roles</th><th scope="col" class="num">Findings</th><th scope="col" class="num">Reviews</th><th scope="col" class="num">Active leases</th><th scope="col" class="num">Points</th></tr></thead>
+        <tbody>
+          {people.map((p) => (
+            <tr>
+              <td class="lb-person"><Person id={p.id} /></td>
+              <td>{p.tier ?? <span class="muted">Not reported</span>}</td>
+              <td>{p.roles.length > 0 ? p.roles.join(", ") : <span class="muted">None</span>}</td>
+              {[p.findings, p.reviews, p.leases].map((n) => <td class:list={["num", n === 0 && "bd-zero"]}>{n}</td>)}
+              <td class:list={["num", p.points === 0 && "bd-zero"]}>{formatPoints(p.points)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )}
+  <details class="fold bd-how">
+    <summary>How these are counted</summary>
+    <p>A person is a distinct GitHub account. Findings and reviews count records that name the person as an author. Points are the sum of the person’s ledger entries.
+      The ranking on the <a href="/leaderboards/">Leaderboard</a> page lists tier T1 and above only.</p>
+  </details>
+  <SnapshotNote />
 </Base>

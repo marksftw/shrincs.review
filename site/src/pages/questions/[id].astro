@@ -1,14 +1,22 @@
 ---
+// One captured question (a QST- graph node). A drill-down of /findings/; the layout adds the back link.
 import type { GetStaticPaths } from "astro";
 import Base from "../../layouts/Base.astro";
 import NodeView from "../../components/NodeView.astro";
+import Person from "../../components/Person.astro";
+import StateLabel from "../../components/StateLabel.astro";
 import { nodeIndex, type NodeEntry } from "../../lib/data.ts";
 
 export const getStaticPaths = (() =>
   [...nodeIndex.values()].filter((n) => n.id.startsWith("QST-")).map((node) => ({ params: { id: node.id }, props: { node } }))) satisfies GetStaticPaths;
 const { node } = Astro.props as { node: NodeEntry };
+const asker = typeof node.data.asker === "number" ? node.data.asker : null;
 ---
 <Base title={`${node.id}: ${node.title}`}>
-  <p class="text-sm"><a href="/questions/">Questions</a> · graph node page: <a href={`/node/${node.id}/`}>/node/{node.id}/</a></p>
-  <NodeView node={node} />
+  <NodeView node={node} skip={["asker", "answer_state"]}>
+    <Fragment slot="fields">
+      <div><dt>Answer</dt><dd><StateLabel state={String(node.data.answer_state ?? "unanswered")} prefix="Answer" /></dd></div>
+      {asker !== null && <div><dt>Asked by</dt><dd><Person id={asker} /></dd></div>}
+    </Fragment>
+  </NodeView>
 </Base>
