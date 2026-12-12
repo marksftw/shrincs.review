@@ -22,7 +22,7 @@ pins:
 links:
   - type: "part-of"
     target: "SPC-shrincs-md"
-    note: "same pin (PIN-R0-bip); companion document, see ADR 3003"
+    note: "companion document of SHRINCS.md, see ADR 3003; the link crosses baselines: this node is pinned at R1 (PIN-R1-bip), the target is the historic R0 root (PIN-R0-bip)"
   - type: "depends-on"
     target: "SPC-on-managing-state"
     note: "elaborates the normative state rules; On Managing State points here"

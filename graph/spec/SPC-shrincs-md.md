@@ -30,4 +30,4 @@ license: "MIT"
 
 Root of the specification part of the knowledge graph. Section nodes link here with `part-of`. Line numbers on section nodes refer to this blob. For the authoritative wording, read the pinned file; this node only describes its structure, in our own words.
 
-Companion document of the same pin: `SPC-docs-state-md`.
+Companion document: `SPC-docs-state-md` (`docs/state.md`). It was seeded from the same pin (`PIN-R0-bip`) and has since moved to R1 (`PIN-R1-bip`), so its `part-of` link to this node crosses baselines; this node stays the historic R0 root.
