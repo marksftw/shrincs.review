@@ -21,3 +21,35 @@ exceptions:
     granted_by: "Rob1Ham"
     granted_at: "2026-12-12"
     expires: "2027-03-12"
+  - id: 364943162
+    login: "spynaz-png"
+    tier: T1
+    reason: "Below the account age and public contribution requirements; granted by the owner on the request in the issue."
+    issue: 392
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-12"
+    expires: "2027-03-12"
+  - id: 10333358
+    login: "QwQiao"
+    tier: T1
+    reason: "Below the public contribution requirement; granted by the owner on the request in the issue. Starts with graph curation, documentation and reproduction."
+    issue: 548
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-12"
+    expires: "2027-03-12"
+  - id: 285299286
+    login: "edward75757"
+    tier: T1
+    reason: "Below the public contribution requirement; granted by the owner on the request in the issue."
+    issue: 580
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-12"
+    expires: "2027-03-12"
+  - id: 4940335
+    login: "mlitanin"
+    tier: T1
+    reason: "Below the public contribution requirement; granted by the owner on the request in the issue."
+    issue: 581
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-12"
+    expires: "2027-03-12"
