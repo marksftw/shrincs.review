@@ -8,4 +8,11 @@
 # affiliation (as the person states it publicly), granted_by, granted_at (YYYY-MM-DD), expires (YYYY-MM-DD).
 # Private reservations are NOT recorded here or anywhere in the repository (ADR 0025): they live only in the API
 # database until the person accepts.
-implementers: []
+implementers:
+  - id: 2582071
+    login: "jonasnick"
+    scope: ["bip", "bip-pr", "bip-impl", "bip-vectors"]
+    affiliation: "Blockstream Research"
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-12"
+    expires: "2027-12-12"
