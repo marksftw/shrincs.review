@@ -1,7 +1,7 @@
 // ADR 0035: automatic AI review and designation.
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { deriveFinding, deriveNodeStatus, isProofRelated, loadRepo, parseAutoReviewOutput, type AutoReviewJob, type RecordFile, type ReviewFrontMatter } from "@shrincs/checker";
+import { autoReviewDeliveryKey, deriveFinding, deriveNodeStatus, isProofRelated, loadRepo, parseAutoReviewOutput, type AutoReviewJob, type RecordFile, type ReviewFrontMatter } from "@shrincs/checker";
 import { applyResult, autoReviewStatus, backfill, confirmDesignation, dispatch, failedWithoutUsage, proverVerified, resettleForTest, retryFailed, spend, type AutoReviewRuntime } from "../src/autoreview.ts";
 import { allAudit } from "../src/audit.ts";
 import { all, get, openDb } from "../src/db.ts";
@@ -285,6 +285,42 @@ describe("auto-review provider rejection and retry (session 23)", () => {
     expect(again.dispatched).toContain(b!.job_id);
     applyResult(s.env.ctx, { job_id: b!.job_id, ok: false, error: "model output failed validation twice", cost_micros: 5_000 }, "t");
     expect(jobRow(s.env, b!.job_id).actual_micros).toBe(17_000);
+  });
+
+  it("a retried job reports under a new delivery key, so the API does not drop its result as a duplicate (issue 310)", async () => {
+    const s = setup();
+    const [first] = await queueAndDispatch(s, "finding");
+    const firstKey = autoReviewDeliveryKey(first!);
+    expect(firstKey).toMatch(/^auto-review-ARJ-[0-9a-f-]+-[0-9A-Za-z]+$/);
+    expect(autoReviewDeliveryKey({ ...first! })).toBe(firstKey); // Lambda re-running one invocation re-sends the same key
+    applyResult(s.env.ctx, { job_id: first!.job_id, ok: false, error: "model output failed validation twice", cost_micros: 1_000 }, "t");
+    retryFailed(s.env.ctx, { object: first!.object }, "operator:test", "r1");
+    s.env.clock.advance(1000);
+    const again = await dispatch(s.env.ctx);
+    expect(again.dispatched).toContain(first!.job_id);
+    const second = s.jobs.filter((j) => j.job_id === first!.job_id).at(-1)!;
+    expect(second).not.toBe(first);
+    expect(autoReviewDeliveryKey(second)).not.toBe(firstKey);
+    // A job from an API that does not send the dispatch time keeps the old key.
+    expect(autoReviewDeliveryKey({ job_id: "ARJ-1" })).toBe("auto-review-ARJ-1");
+  });
+
+  it("a job left dispatched past the timeout is failed, books its reservation as spent, and can be retried (issue 310)", async () => {
+    const s = setup();
+    const [job] = await queueAndDispatch(s, "finding");
+    expect(spend(s.env.ctx).day_micros).toBeGreaterThanOrEqual(2_000_000);
+    const before = spend(s.env.ctx).day_micros;
+    s.env.clock.advance(19 * 60_000);
+    expect((await dispatch(s.env.ctx)).timed_out).not.toContain(job!.job_id);
+    s.env.clock.advance(2 * 60_000);
+    expect((await dispatch(s.env.ctx)).timed_out).toContain(job!.job_id);
+    // The cost of an attempt that never reported is unknown, so its whole reservation is booked: spend does not move.
+    expect(jobRow(s.env, job!.job_id)).toMatchObject({ state: "auto-review-failed", actual_micros: 2_000_000, error: "no result before the dispatch timeout" });
+    expect(spend(s.env.ctx).day_micros).toBe(before);
+    // A late result for the timed-out attempt is ignored, not applied.
+    expect(applyResult(s.env.ctx, { job_id: job!.job_id, ok: false, error: "late", cost_micros: 1 }, "t")).toMatchObject({ ignored: true });
+    expect(retryFailed(s.env.ctx, { object: job!.object }, "operator:test", "r1").retried.map((r) => r.job)).toEqual([job!.job_id]);
+    expect((await dispatch(s.env.ctx)).dispatched).toContain(job!.job_id);
   });
 
   it("status reports the configuration from the environment when the CLI has no runtime", () => {

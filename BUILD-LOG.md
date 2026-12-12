@@ -1792,3 +1792,14 @@ The owner asked for a share image that shows the Merkle tree of the home page in
 - Link previews were checked on production the same day: the page's tags and `/og.png` answer 200 to the preview
   fetchers' user agents, and an outside preview service reads title, description and image. No site change was needed.
 
+## Auto-review retry: one delivery key per attempt (2026-12-12, issue 310)
+
+- Cause: the reviewer Lambda reported under `auto-review-<job id>`. A job requeued by `shrincs-admin auto-review retry`
+  keeps its ID, so the API dropped the retry's result as a duplicate delivery and the job stayed `dispatched`.
+- Fix: the API stamps each dispatch with `dispatched_at`; the Lambda's key is `autoReviewDeliveryKey(job)` (job ID plus
+  that stamp). Lambda re-running one invocation still re-sends the same key. Either side may deploy first: without
+  the stamp the key is the old one.
+- The timeout the issue asks for already exists (20 minutes, the Lambda's limit is 10). It books the whole reservation
+  as spent, because the cost of an attempt that never reported is unknown; that is unchanged and now has a test.
+- Takes effect in production with the next API release and Lambda deploy.
+

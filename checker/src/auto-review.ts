@@ -55,6 +55,17 @@ export interface AutoReviewJob {
   /** µUSD this item may still spend (per-item cap minus nothing yet); the Lambda checks it before each call. */
   budget_micros: number;
   model: string;
+  /** When the API dispatched this attempt (ISO 8601). A retried job keeps its ID and gets a new value. Absent from an API older than the Lambda. */
+  dispatched_at?: string;
+}
+
+/**
+ * Delivery key for the result of one attempt. The API drops a delivery it has already seen, so the key must change
+ * when a failed job is requeued under the same ID, and must stay the same when Lambda re-runs one invocation.
+ */
+export function autoReviewDeliveryKey(job: Pick<AutoReviewJob, "job_id" | "dispatched_at">): string {
+  const attempt = (job.dispatched_at ?? "").replace(/[^0-9A-Za-z]/g, "");
+  return `auto-review-${job.job_id}${attempt ? `-${attempt}` : ""}`;
 }
 
 export interface AutoReviewCitation {

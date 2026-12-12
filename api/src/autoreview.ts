@@ -273,6 +273,7 @@ export function buildJob(ctx: Ctx, j: JobRow, budgetMicros: number): AutoReviewJ
     record: envelope(text, j.object, author), citations: citationsFor(repo, rec.data),
     neighbours: j.kind === "finding" ? neighbours(repo, j.object, `${String(rec.data.title)}\n${String(rec.data.claim ?? "")}`) : [],
     severity_policy: severityPolicy, budget_micros: budgetMicros, model: ctx.autoReview?.model ?? DEFAULT_AUTO_REVIEW_MODEL,
+    dispatched_at: iso(ctx.now()),
   };
 }
 
