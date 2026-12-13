@@ -1,0 +1,115 @@
+/* The home page (pages/index.astro). Sizes, weights and spacing follow the approved mockup, as amended by the
+   owner: no eyebrow, 1360px of content, and the whole hero (text, join box and the complete Fig. 1 panel) inside the
+   first viewport on desktop. Tokens only. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .home { --home-gap: 56px; --home-top: 32px; }
+
+  /* Hero: text and join box on the left, Fig. 1 on the right; one column below 1080px (figure last). */
+  .home-hero { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 32px var(--home-gap); padding: var(--home-top) 0 40px; border-bottom: 1px solid var(--color-line); }
+  .home-hero-text { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+  .home-hero-fig { min-width: 0; }
+  .home .home-h1 { margin: 0; font-size: clamp(30px, 3.06vw, 44px); line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+  .home .home-what { margin: 0; font-size: 19px; line-height: 1.55; color: var(--color-ink); }
+  .home-src { font-size: 15px; color: var(--color-muted); }
+  .home-src a { color: inherit; text-decoration-color: var(--color-graphic); }
+  .home-src a:hover { color: var(--color-ink); text-decoration-color: currentColor; }
+  .home-what-link { font-weight: 600; white-space: nowrap; }
+  .home .home-lede { margin: 0; color: var(--color-muted); }
+
+  @media (min-width: 1080px) {
+    .home-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    /* The complete figure stays inside the first viewport: header, the hero's top padding and 32px of air below.
+       The frame gives the difference back by shrinking the drawing (never below a readable size), not the text. */
+    .home-hero-fig .fig { max-height: max(640px, calc(100vh - var(--hdr-h, 57px) - var(--home-top) - 32px)); }
+    .home-hero-fig .fig-body { min-height: 330px; }
+  }
+  /* A little more air above the hero when the viewport is tall enough to keep everything in view. */
+  @media (min-width: 1080px) and (min-height: 820px) { .home { --home-top: 40px; } }
+
+  /* Sections under the hero: a caps-mono label (.label.label-strong, alone or in a .section-head), a 1px rule
+     between sections, 48px of air. */
+  .home-sec { padding: 48px 0; border-bottom: 1px solid var(--color-line); }
+  .home-sec--last { padding-bottom: 48px; border-bottom: 0; }
+  .home .section-head { gap: 8px 24px; margin-bottom: 20px; }
+  .home-col h2.label { margin-bottom: 16px; }
+
+  /* Situation report: five counters in one bordered row; the hairlines between cells are the grid's own gaps. */
+  .sitrep { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; margin: 0; padding: 0; list-style: none;
+    border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-line); }
+  .sitrep > li { display: flex; background: var(--color-paper); }
+  .sitrep-cell { display: flex; flex: 1; flex-direction: column; gap: 6px; padding: 18px 20px; color: var(--color-ink); text-decoration: none; }
+  .sitrep-cell:hover { background: var(--color-panel); color: var(--color-ink); }
+  .sitrep-cell:hover .sitrep-l { text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+  .sitrep-cell:focus-visible { outline-offset: -2px; }
+  .sitrep-n { font-family: var(--font-mono); font-size: 34px; line-height: 1.1; font-weight: 600; }
+  .sitrep-l { font-size: 15px; line-height: 1.5; font-weight: 600; }
+  /* What each number counts: the shared fold (.fold), then definition rows. */
+  .home-defs { margin-top: 14px; font-size: 14.5px; color: var(--color-muted); }
+  .home-defs dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin: 8px 0 0; border-top: 1px solid var(--color-line); }
+  .home-defs dl > div { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 4px 24px; padding: 10px 0; border-bottom: 1px solid var(--color-line); }
+  .home-defs dt { font-weight: 600; color: var(--color-ink); }
+  .home-defs dd { margin: 0; }
+  .home .home-defs p { margin: 10px 0 0; }
+
+  /* Two columns of ruled lists: findings on the left, how it works on the right. */
+  .home-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px var(--home-gap); align-items: start; }
+  @media (min-width: 1080px) { .home-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .home-col { display: flex; flex-direction: column; gap: 44px; min-width: 0; }
+  .home-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--color-line); }
+  .home-list > li { display: flex; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--color-line); font-size: 15.5px; line-height: 1.6; }
+  .home .home-list p { margin: 0; }
+  .home-id { flex: none; font-family: var(--font-mono); white-space: nowrap; }
+  .home-date { flex: none; font-family: var(--font-mono); font-size: 14.5px; line-height: 1.72; white-space: nowrap; color: var(--color-muted); }
+  .home-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .home-item-title { overflow-wrap: anywhere; }
+  .home-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
+  .home-item-meta a { color: inherit; }
+  .home-item-meta a:hover { color: var(--color-ink); }
+  .home-steps > li { font-size: 17px; }
+  .home-step-n { flex: none; font-family: var(--font-mono); color: var(--color-muted); }
+  /* Under a list: the shared onward link (.more-link), with a quiet count beside it, or the shared .note. */
+  .home-col :is(.more-link, .note) { margin-top: 14px; }
+  .home-col .more-link > span { font-weight: 400; color: var(--color-muted); }
+  .home .home-empty { margin: 0; padding: 14px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); font-size: 15.5px; line-height: 1.55; color: var(--color-muted); }
+
+  @media (max-width: 900px) {
+    /* Counters wrap to two columns; the fifth spans the row so the grid stays whole. */
+    .sitrep { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sitrep > li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  }
+  @media (max-width: 640px) {
+    .home { --home-top: 16px; }
+    .home-hero { gap: 28px; padding-bottom: 32px; }
+    .home-hero-text { gap: 12px; }
+    .home .home-h1 { font-size: 27px; }
+    .home .home-what { font-size: 17px; line-height: 1.5; }
+    .home-src { font-size: 14.5px; }
+    /* Tap targets: the What-is link is a full 44px; links inside sentences keep the text flow and get a taller tap
+       area. A name in an item's meta line is not in a sentence: padding on its inline box makes it 44px tall and
+       leaves the line where it is (the row's own 14px of padding holds the extra). */
+    .home-what-link { display: inline-block; padding: 10px 0; margin: -4px 0 -8px; }
+    .home-src a { padding-block: 3px; }
+    .home-item-meta a { padding-block: calc(22px - 0.575em); }
+    /* The join box follows the What-is link, so the line and its button are on a phone's first screen even with
+       the browser's toolbars showing; the intro paragraph moves under the box. It holds no links, so the tab
+       order still matches what is seen. */
+    .home .home-lede { order: 1; font-size: 16px; line-height: 1.5; }
+    .home-sec { padding: 36px 0; }
+    .home-sec--last { padding-bottom: 32px; }
+    .home .section-head { margin-bottom: 16px; }
+    .sitrep-cell { padding: 14px 16px; }
+    .sitrep-n { font-size: 30px; }
+    .home-defs dl > div { grid-template-columns: minmax(0, 1fr); }
+    .home-list > li { gap: 12px; }
+    .home-list:not(.home-steps) > li { flex-direction: column; gap: 2px; }
+    .home-steps > li { font-size: 16px; }
+    /* 22px - 0.8em above and below a line 1.6em tall makes 44px. */
+    .home-id, .home-item-title a { display: inline-block; padding: calc(22px - 0.8em) 0; }
+  }
+}
+
+/* The page sets its own vertical rhythm: the hero starts 32px under the header and the last section carries the
+   space above the footer. Unlayered, so it wins over the utility classes on <main> (layouts/Base.astro). */
+main:has(.home) { padding-top: 0; padding-bottom: 0; }

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Build the site from fixture content + fixture API snapshot into site/dist-e2e (used by playwright).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CONTENT_ROOT="$PWD/tests/fixtures/content"
+export API_SNAPSHOT="$PWD/tests/fixtures/api-snapshot.json"
+export SITE_OUT_DIR="dist-e2e"
+cd site && npx astro build --outDir dist-e2e >/dev/null
