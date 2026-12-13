@@ -1,0 +1,34 @@
+# Launch (phase 3 cutover): the apex becomes canonical, www redirects to it, staging keeps working.
+# launch = true creates the apex alias, the www CNAME, apex CAA and _dmarc. The apex CAA uses allow_overwrite: it
+# replaces whatever CAA exists there. The apex MX (SES inbound), the DKIM CNAMEs and the apex SPF TXT are never
+# touched (ADR 5081): mail to the domain keeps working through the launch.
+# The API host is NOT replaced: update SITE_ORIGIN/API_BASE in /etc/shrincs/api.env in place over SSM
+# (docs/runbooks/launch.md step 12a). -replace is only for rebuilds.
+
+site_hostnames     = ["shrincs.review", "staging.shrincs.review"]
+artifacts_hostname = "artifacts.shrincs.review"
+launch             = true
+enable_prelaunch_brokers          = true # false at the phase 5b public flip removes broker-webhost/-deployer and rebuilds the egress proxy (short egress outage)
+# Keep broker-deployer (contents:read) so the site-deployer reads GitHub with a token, not anonymously
+# (60 API calls an hour per IP address, shared with other AWS tenants). Owner decision 2026-12-12.
+enable_deployer_broker = true
+
+enable_runner_fleet = false
+enable_orchestrator = false
+enable_auto_reviewer = false # ADR 0035: true adds the auto-reviewer Lambda, role, alarms and the API host invoke grant (adds only)
+enable_github       = false
+require_ci_merge_group = true # Mandatory in prod. Native check removal requires a separate reviewed cutover change.
+verify_merge_group_ci = false # ADR 0036: enable alongside the required check for the canary
+
+alert_email = "ops+alerts@shrincs.review"
+
+api_release_version = "0.1.0"
+api_release_sha256  = "0000000000000000000000000000000000000000000000000000000000000000"
+
+github_login_client_id   = ""
+bot_app_id               = ""
+bot_installation_id      = ""
+# shrincs-review-queue App for the merge-queue broker; leave empty to keep it on the bot App.
+queue_app_id             = ""
+queue_installation_id    = ""
+vpc_origin_service_sg_id = ""
