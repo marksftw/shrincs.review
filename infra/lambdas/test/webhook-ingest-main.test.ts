@@ -1,0 +1,417 @@
+// End-to-end-ish: a signed GitHub webhook through the webhook-ingest Lambda handler with fakes, reaching a fake
+// Task API that verifies the internal HMAC with the shared `verifyInternal`.
+import { describe, expect, it } from "vitest";
+import { verifyInternal } from "../../../checker/src/internal-hmac.ts";
+import { FakeInvoker, MemoryObjectStore, MemoryQueue, StaticSecrets, fakeFetch, jsonResponse } from "../lib/fakes.ts";
+import { SITE_TRIGGERS, bodyHash, signGithub, sideRoutesFor, toApiEvent } from "../webhook-ingest/core.ts";
+import { ALLOWED_TRIGGERS } from "../site-deployer/attestation.ts";
+import { configFromEnv, isDisabledQueue, makeWebhookHandler, parseBotSenderIds, REQUIRED_ENV } from "../webhook-ingest/main.ts";
+import type { Logger } from "../lib/env.ts";
+
+const WEBHOOK = "whsec-test";
+const HMAC = "internal-hmac-test";
+const NOW = new Date("2026-12-10T12:00:00Z");
+const REPO = "shrincsnet/shrincs.review";
+
+const env = {
+  WEBHOOK_SECRET_ARN: "arn:webhook", AUDIT_BUCKET: "audit-bucket", JOB_QUEUE_URL: "https://sqs/jobs", ORCHESTRATOR_QUEUE_URL: "https://sqs/orch",
+  HYGIENE_FUNCTION_NAME: "shrincs-review-hygiene", MERGE_QUEUE_FUNCTION_NAME: "shrincs-review-merge-queue", SITE_DEPLOYER_FUNCTION_NAME: "shrincs-review-site-deployer",
+  TASK_API_BASE: "https://staging.shrincs.test", INTERNAL_HMAC_SECRET_ARN: "arn:hmac", CONTENT_REPO: REPO, PLATFORM_REPO: REPO, AWS_REGION: "us-east-1",
+};
+
+function world(apiStatus = 200, over: Partial<typeof env> = {}) {
+  const received: { delivery: string; body: Record<string, unknown> }[] = [];
+  const f = fakeFetch((r) => {
+    if (r.url.origin !== env.TASK_API_BASE || r.url.pathname !== "/internal/events") return undefined;
+    const v = verifyInternal(HMAC, { timestamp: r.headers["x-shrincs-timestamp"], delivery: r.headers["x-shrincs-delivery"], signature: r.headers["x-shrincs-signature-256"] }, r.body, NOW);
+    if (!v.ok) return jsonResponse({ error: "unauthenticated", reason: v.reason }, 401);
+    if (apiStatus !== 200) return jsonResponse({ error: "unavailable" }, apiStatus);
+    received.push({ delivery: v.delivery, body: JSON.parse(r.body) });
+    return jsonResponse({ delivery: v.delivery, result: {} });
+  });
+  const store = new MemoryObjectStore();
+  const queue = new StrictQueue();
+  const invoker = new FakeInvoker();
+  const secrets = new StaticSecrets({ "arn:webhook": WEBHOOK, "arn:hmac": HMAC });
+  const logs: { level: string; msg: string; fields?: Record<string, unknown> }[] = [];
+  const logger: Logger = {
+    debug: (msg, fields) => void logs.push({ level: "debug", msg, fields }), info: (msg, fields) => void logs.push({ level: "info", msg, fields }),
+    warn: (msg, fields) => void logs.push({ level: "warn", msg, fields }), error: (msg, fields) => void logs.push({ level: "error", msg, fields }),
+    child() { return this; },
+  };
+  const h = makeWebhookHandler(configFromEnv({ ...env, ...over }), { secrets, store, queue, invoker, fetch: f, sleep: async () => {}, now: () => NOW, logger });
+  return { h, received, store, queue, invoker, secrets, f, logs };
+}
+
+/** Like SQS: a queue URL that is not a URL fails (the production `Invalid URL` / `QueueDoesNotExist`). */
+class StrictQueue extends MemoryQueue {
+  override async send(url: string, body: string) {
+    if (!/^https:\/\//.test(url)) throw new Error(`Invalid URL: ${url}`);
+    return super.send(url, body);
+  }
+}
+
+function event(name: string, payload: unknown, delivery: string, secret = WEBHOOK) {
+  const body = JSON.stringify(payload);
+  return { headers: { "X-GitHub-Event": name, "X-GitHub-Delivery": delivery, "X-Hub-Signature-256": signGithub(secret, body), "Content-Type": "application/json" }, body, isBase64Encoded: false };
+}
+
+const repository = { full_name: REPO, default_branch: "main" };
+const pr = (action: string, extra: Record<string, unknown> = {}) => ({
+  action, repository, sender: { id: 7, login: "alice" },
+  pull_request: { number: 12, title: "FND-000001 sec: x", state: action === "closed" ? "closed" : "open", merged: false, head: { sha: "a".repeat(40), ref: "t/TASK-000001/1/FND-000001", repo: { full_name: "alice/shrincs.review" } }, base: { ref: "main" }, user: { id: 7, login: "alice" }, ...extra },
+});
+
+describe("webhook-ingest main", () => {
+  it("exports REQUIRED_ENV and rejects missing configuration", () => {
+    expect(REQUIRED_ENV).toContain("WEBHOOK_SECRET_ARN");
+    expect(() => configFromEnv({ ...env, AUDIT_BUCKET: undefined })).toThrow(/AUDIT_BUCKET/);
+  });
+
+  it("push to main: audit marker, signed /internal/events verified by the Task API, job queued", async () => {
+    const w = world();
+    const r = await w.h(event("push", { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40), repository, sender: { id: 1, login: "maint" } }, "11111111-2222-3333-4444-555555555555"));
+    expect(r.statusCode).toBe(202);
+    expect(JSON.parse(r.body)).toEqual({ outcome: "accepted" });
+    expect(w.received).toEqual([{ delivery: "11111111-2222-3333-4444-555555555555", body: { type: "push", ref: "refs/heads/main", after: "b".repeat(40), repo: REPO } }]);
+    expect(w.store.objects.has("audit-bucket/audit/11111111-2222-3333-4444-555555555555")).toBe(true);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+  });
+
+  it("PR opened: hygiene invoked async, job + orchestrator queued, no intake event from ingest", async () => {
+    const w = world();
+    const r = await w.h(event("pull_request", pr("opened"), "d-open-1"));
+    expect(r.statusCode).toBe(202);
+    expect(w.invoker.calls).toEqual([{ name: env.HYGIENE_FUNCTION_NAME, payload: expect.objectContaining({ kind: "pull_request.opened", delivery: "d-open-1" }), async: true }]);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+    expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(1);
+    expect(w.received).toEqual([]);
+  });
+
+
+  it("merged PR reaches the API as pr.merged", async () => {
+    const w = world();
+    await w.h(event("pull_request", pr("closed", { merged: true }), "d-close-1"));
+    expect(w.received[0]!.body).toMatchObject({ type: "pr.merged", pr: 12 });
+  });
+
+  it("deduplicates redeliveries and rejects a bad signature before any write", async () => {
+    const w = world();
+    const e = event("pull_request", pr("synchronize"), "d-dup");
+    expect((await w.h(e)).statusCode).toBe(202);
+    expect(JSON.parse((await w.h(e)).body).outcome).toBe("duplicate");
+    expect(w.invoker.calls.length).toBe(1);
+    const bad = await w.h(event("pull_request", pr("opened"), "d-bad", "wrong-secret"));
+    expect(bad.statusCode).toBe(401);
+    expect(w.store.objects.has("audit-bucket/audit/d-bad")).toBe(false);
+  });
+
+  it("413 before reading secrets for oversized bodies", async () => {
+    const w = world();
+    const r = await w.h({ headers: {}, body: "x".repeat(1024 * 1024 + 10) });
+    expect(r.statusCode).toBe(413);
+    expect(w.secrets.calls).toBe(0);
+  });
+
+  it("keeps the write-once audit copy and returns 502 when fan-out fails; no completion marker is written", async () => {
+    const down = world(503);
+    const e = event("push", { ref: "refs/heads/main", before: "a", after: "b", repository }, "d-retry");
+    const r = await down.h(e);
+    expect(r.statusCode).toBe(502);
+    expect(down.store.objects.has("audit-bucket/audit/d-retry")).toBe(true);
+    expect([...down.store.objects.keys()].some((k) => k.endsWith("/done"))).toBe(false);
+    expect([...down.store.objects.keys()].some((k) => k.endsWith("/lock"))).toBe(false);
+    expect(down.f.requests.length).toBe(3); // idempotent call, two retries
+  });
+
+  it("invokes merge-queue on completed checks and site-deployer on a successful site workflow run on main", async () => {
+    const w = world();
+    await w.h(event("check_suite", { action: "completed", repository, check_suite: { head_sha: "c".repeat(40), status: "completed", conclusion: "success", app: { slug: "github-actions" }, pull_requests: [{ number: 12 }] } }, "d-cs"));
+    const run = { id: 99, path: ".github/workflows/site.yml", head_branch: "main", head_sha: "d".repeat(40), event: "push", status: "completed", conclusion: "success" };
+    await w.h(event("workflow_run", { action: "completed", repository, workflow_run: run }, "d-wr"));
+    await w.h(event("workflow_run", { action: "completed", repository, workflow_run: { ...run, head_branch: "feature" } }, "d-wr2"));
+    await w.h(event("workflow_run", { action: "completed", repository, workflow_run: { ...run, conclusion: "failure" } }, "d-wr3"));
+    const names = w.invoker.calls.map((c) => c.name);
+    expect(names.filter((n) => n === env.MERGE_QUEUE_FUNCTION_NAME)).toHaveLength(1);
+    expect(names.filter((n) => n === env.SITE_DEPLOYER_FUNCTION_NAME)).toHaveLength(1);
+    const site = w.invoker.calls.find((c) => c.name === env.SITE_DEPLOYER_FUNCTION_NAME)!.payload as { workflow_run: { id: number; head_sha: string } };
+    expect(site.workflow_run).toMatchObject({ id: 99, head_sha: "d".repeat(40) });
+    const cs = w.invoker.calls.find((c) => c.name === env.MERGE_QUEUE_FUNCTION_NAME)!.payload as { check: { pull_requests: number[] } };
+    expect(cs.check.pull_requests).toEqual([12]);
+  });
+
+  it("carries the gate's external_id to merge-queue: a fork check has no PR numbers", async () => {
+    const w = world();
+    await w.h(event("check_run", { action: "completed", repository, check_run: { name: "shrincs-gate", head_sha: "c".repeat(40), status: "completed", conclusion: "success", external_id: "pr:603", app: { slug: "shrincs-review-bot" }, pull_requests: [] } }, "d-gate"));
+    const sent = w.invoker.calls.find((c) => c.name === env.MERGE_QUEUE_FUNCTION_NAME)!.payload as { kind: string; check: Record<string, unknown> };
+    expect(sent.kind).toBe("check_run.completed");
+    expect(sent.check).toMatchObject({ head_sha: "c".repeat(40), conclusion: "success", app_slug: "shrincs-review-bot", external_id: "pr:603", pull_requests: [] });
+  });
+
+  it("drops failed and synthetic group gates before merge-queue but preserves unrelated consumers", async () => {
+    const w = world();
+    const check = { name: "shrincs-gate", head_sha: "c".repeat(40), status: "completed", external_id: "pr:603", pull_requests: [] };
+    await w.h(event("check_run", { action: "completed", repository, check_run: { ...check, conclusion: "failure", app: { slug: "shrincs-review-bot" } } }, "d-gate-failed"));
+    await w.h(event("check_run", { action: "completed", repository, check_run: { ...check, conclusion: "success", external_id: "merge-group" } }, "d-gate-group"));
+    expect(w.invoker.calls.filter((c) => c.name === env.MERGE_QUEUE_FUNCTION_NAME)).toEqual([]);
+    expect(w.invoker.calls.filter((c) => c.name === env.HYGIENE_FUNCTION_NAME)).toHaveLength(2);
+    // The other existing consumer's route and the audit remain intact.
+    expect(w.store.objects.has("audit-bucket/audit/d-gate-failed")).toBe(true);
+    expect(w.store.objects.has("audit-bucket/audit/d-gate-group")).toBe(true);
+  });
+
+  it("does not invoke merge-queue for destroyed groups and keeps hygiene/jobs fan-out", async () => {
+    const w = world();
+    const r = await w.h(event("merge_group", {
+      action: "destroyed", repository, sender: { id: 1, login: "github" },
+      merge_group: { head_sha: "c".repeat(40), head_ref: "refs/heads/gh-readonly-queue/main/pr-12-a" },
+    }, "d-group-destroyed"));
+    expect(r.statusCode).toBe(202);
+    expect(w.invoker.calls.map((c) => c.name)).toEqual([env.HYGIENE_FUNCTION_NAME]);
+    expect(w.invoker.calls[0]!.payload).toMatchObject({ kind: "merge_group.destroyed" });
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+  });
+
+  it.each(["in_progress", "completed"])("forwards the merge group run identity to hygiene on workflow_run.%s", async (action) => {
+    const w = world();
+    const run = {
+      id: 17, workflow_id: 448495780, run_number: 20, run_attempt: 2, path: ".github/workflows/ci.yml",
+      head_branch: `gh-readonly-queue/main/pr-12-${"a".repeat(40)}`, head_sha: "c".repeat(40),
+      event: "merge_group", status: action, conclusion: action === "completed" ? "success" : null,
+    };
+    const r = await w.h(event("workflow_run", { action, repository, workflow_run: run }, "d-run-17"));
+    expect(r.statusCode).toBe(202);
+    expect(w.invoker.calls).toMatchObject([{ name: env.HYGIENE_FUNCTION_NAME, payload: { kind: `workflow_run.${action}`, workflow_run: run } }]);
+  });
+
+  it("invokes site-deployer for schedule and workflow_dispatch site runs on main, never for other triggers or branches", async () => {
+    const cfg = { siteWorkflowPath: ".github/workflows/site.yml", platformRepo: REPO };
+    const run = { id: 100, path: ".github/workflows/site.yml", head_branch: "main", head_sha: "e".repeat(40), event: "workflow_dispatch", status: "completed", conclusion: "success" };
+    const routes = (w: Record<string, unknown>, repo: Record<string, unknown> = repository) => sideRoutesFor("workflow_run", "completed", { repository: repo, workflow_run: w }, cfg);
+    expect(routes(run)).toContain("site-deployer");
+    expect(routes({ ...run, event: "push" })).toContain("site-deployer");
+    expect(routes({ ...run, event: "schedule" })).toContain("site-deployer");
+    for (const bad of [{ event: "pull_request" }, { event: "workflow_run" }, { head_branch: "feature" }, { conclusion: "failure" }, { path: ".github/workflows/other.yml" }])
+      expect(routes({ ...run, ...bad }), JSON.stringify(bad)).not.toContain("site-deployer");
+    // Only main, even if the repository's default branch were something else (the attestation pins refs/heads/main).
+    expect(routes({ ...run, head_branch: "integration" }, { ...repository, default_branch: "integration" })).not.toContain("site-deployer");
+    expect(SITE_TRIGGERS).toEqual(ALLOWED_TRIGGERS);
+    const w = world();
+    await w.h(event("workflow_run", { action: "completed", repository, workflow_run: run }, "d-wd"));
+    expect(w.invoker.calls.filter((c) => c.name === env.SITE_DEPLOYER_FUNCTION_NAME)).toHaveLength(1);
+    await w.h(event("workflow_run", { action: "completed", repository, workflow_run: { ...run, id: 101, event: "schedule" } }, "d-schedule"));
+    expect(w.invoker.calls.filter((c) => c.name === env.SITE_DEPLOYER_FUNCTION_NAME)).toHaveLength(2);
+  });
+
+  it("ignores events from repositories outside CONTENT_REPO / PLATFORM_REPO", async () => {
+    const w = world();
+    await w.h(event("pull_request", { ...pr("opened"), repository: { full_name: "evil/repo", default_branch: "main" } }, "d-foreign"));
+    expect(w.invoker.calls).toEqual([]);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toEqual([]);
+  });
+
+  it("side routes and API mapping are pure", () => {
+    const cfg = { siteWorkflowPath: ".github/workflows/site.yml", platformRepo: REPO };
+    expect(sideRoutesFor("pull_request_review", "submitted", {}, cfg)).toEqual(["merge-queue"]);
+    expect(sideRoutesFor("check_run", "completed", { check_run: { name: "shrincs-gate", conclusion: "failure", app: { slug: "shrincs-review-bot" } } }, cfg)).toEqual([]);
+    expect(sideRoutesFor("check_run", "completed", { check_run: { name: "shrincs-gate", conclusion: "success", app: { slug: "other" } } }, cfg)).toEqual(["merge-queue"]);
+    expect(sideRoutesFor("check_run", "completed", { check_run: { name: "shrincs-gate", conclusion: "success", app: { slug: "shrincs-review-bot" } } }, cfg)).toEqual(["merge-queue"]);
+    expect(sideRoutesFor("merge_group", "destroyed", {}, cfg)).toEqual([]);
+    expect(sideRoutesFor("check_run", "completed", { check_run: { name: "shrincs-gate", conclusion: "success", external_id: "merge-group", pull_requests: [{ number: 42 }] } }, cfg)).toEqual(["merge-queue"]);
+    // Do not narrow check-suite routing: the consumer can resolve successful Actions suites,
+    // including legacy or otherwise incomplete webhook identities, back to a live gate.
+    expect(sideRoutesFor("check_suite", "completed", { check_suite: {} }, cfg)).toEqual(["merge-queue"]);
+    expect(sideRoutesFor("discussion", "created", {}, cfg)).toEqual(["orchestrator"]);
+    expect(sideRoutesFor("push", null, {}, cfg)).toEqual([]);
+    expect(toApiEvent({ kind: "pull_request.opened", delivery: "d", repo: null, sender: { id: null, login: null } })).toBeNull();
+  });
+});
+
+// ---- security review fixes (ADR 5026)
+describe("webhook-ingest dedup and replay protection", () => {
+  const push = { ref: "refs/heads/main", before: "a".repeat(40), after: "b".repeat(40), repository, sender: { id: 1, login: "maint" } };
+
+  function flakyWorld(opts: { apiAlwaysDuplicate?: boolean; botIds?: string } = {}) {
+    const apiCalls: string[] = [];
+    let applied = new Set<string>();
+    const f = fakeFetch((r) => {
+      if (r.url.pathname !== "/internal/events") return undefined;
+      const v = verifyInternal(HMAC, { timestamp: r.headers["x-shrincs-timestamp"], delivery: r.headers["x-shrincs-delivery"], signature: r.headers["x-shrincs-signature-256"] }, r.body, NOW);
+      if (!v.ok) return jsonResponse({ error: "unauthenticated" }, 401);
+      apiCalls.push(v.delivery);
+      // The real API: a second use of a delivery ID is 409 duplicate-delivery.
+      if (applied.has(v.delivery) || opts.apiAlwaysDuplicate) return jsonResponse({ error: "idempotency-conflict", reason: "duplicate-delivery" }, 409);
+      applied.add(v.delivery);
+      return jsonResponse({ delivery: v.delivery, result: {} });
+    });
+    const store = new MemoryObjectStore();
+    const deletes: string[] = [];
+    const del = store.delete.bind(store);
+    store.delete = async (b: string, k: string) => {
+      deletes.push(k);
+      return del(b, k);
+    };
+    const queue = new MemoryQueue();
+    let failJobs = 0;
+    const send = queue.send.bind(queue);
+    queue.send = async (url: string, body: string) => {
+      if (url === env.JOB_QUEUE_URL && failJobs > 0) {
+        failJobs--;
+        throw new Error("SQS unavailable");
+      }
+      return send(url, body);
+    };
+    let now = NOW.getTime();
+    const invoker = new FakeInvoker();
+    const quietLog = { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } };
+    const h = makeWebhookHandler(configFromEnv({ ...env, BOT_SENDER_IDS: opts.botIds }), {
+      secrets: new StaticSecrets({ "arn:webhook": WEBHOOK, "arn:hmac": HMAC }), store, queue, invoker, fetch: f, sleep: async () => {}, now: () => new Date(now), logger: quietLog,
+    });
+    return { h, store, queue, invoker, apiCalls, deletes, failNextJobs: (n: number) => (failJobs = n), advance: (ms: number) => (now += ms), resetApi: () => (applied = new Set()) };
+  }
+
+  it("(a) partial failure: api succeeded, jobs failed → 502; the byte-identical redelivery re-runs only jobs, then is a duplicate", async () => {
+    const w = flakyWorld();
+    const e = event("push", push, "aaaaaaaa-0000-0000-0000-000000000001");
+    w.failNextJobs(1);
+    expect((await w.h(e)).statusCode).toBe(502);
+    expect(w.apiCalls).toEqual(["aaaaaaaa-0000-0000-0000-000000000001"]);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(0);
+    const again = await w.h(e);
+    expect(again.statusCode).toBe(202);
+    expect(w.apiCalls).toHaveLength(1); // api route already complete: not re-sent
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+    expect(JSON.parse((await w.h(e)).body).outcome).toBe("duplicate");
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+  });
+
+  it("(a) a 409 duplicate-delivery for a caller-supplied delivery ID is success, not a failure loop", async () => {
+    const w = flakyWorld({ apiAlwaysDuplicate: true });
+    const r = await w.h(event("push", push, "aaaaaaaa-0000-0000-0000-000000000002"));
+    expect(r.statusCode).toBe(202);
+    expect(w.apiCalls).toHaveLength(1);
+  });
+
+  it("(a) a Lambda timeout leaves a lock that expires; a live lock answers 409 in-progress", async () => {
+    const w = flakyWorld();
+    const e = event("push", push, "aaaaaaaa-0000-0000-0000-000000000003");
+    const lock = `dedup/${bodyHash(e.body)}/lock`;
+    await w.store.put("audit-bucket", lock, JSON.stringify({ at: NOW.getTime() }));
+    const busy = await w.h(e);
+    expect(busy.statusCode).toBe(409);
+    expect(JSON.parse(busy.body).outcome).toBe("in-progress");
+    expect(w.apiCalls).toEqual([]);
+    w.advance(121_000);
+    expect((await w.h(e)).statusCode).toBe(202);
+    expect(w.apiCalls).toHaveLength(1);
+    expect(w.store.objects.has(`audit-bucket/${lock}`)).toBe(false);
+  });
+
+  it("(b) a captured body replayed with a fresh GUID is a duplicate (dedup on sha256(body))", async () => {
+    const w = flakyWorld();
+    expect((await w.h(event("push", push, "aaaaaaaa-0000-0000-0000-000000000004"))).statusCode).toBe(202);
+    w.resetApi();
+    const replay = await w.h(event("push", push, "bbbbbbbb-0000-0000-0000-000000000005"));
+    expect(JSON.parse(replay.body).outcome).toBe("duplicate");
+    expect(w.apiCalls).toHaveLength(1);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
+  });
+
+  it("(c) dedup markers live under dedup/; audit/ is write-once and never deleted", async () => {
+    const w = flakyWorld();
+    const e = event("push", push, "aaaaaaaa-0000-0000-0000-000000000006");
+    w.failNextJobs(1);
+    await w.h(e);
+    await w.h(e);
+    const h = bodyHash(e.body);
+    const keys = [...w.store.objects.keys()].map((k) => k.replace("audit-bucket/", "")).sort();
+    expect(keys).toEqual([`audit/aaaaaaaa-0000-0000-0000-000000000006`, `dedup/${h}/done`, `dedup/${h}/route/api`, `dedup/${h}/route/jobs`]);
+    expect(w.deletes.length).toBeGreaterThan(0);
+    expect(w.deletes.every((k) => k.startsWith("dedup/"))).toBe(true);
+  });
+
+  it("(d) the label-loop filter matches numeric sender.id from BOT_SENDER_IDS, falling back to logins when unset", async () => {
+    const labeled = (sender: { id: number; login: string }) => ({ ...pr("labeled"), sender });
+    const withIds = flakyWorld({ botIds: "111, 222" });
+    expect(JSON.parse((await withIds.h(event("pull_request", labeled({ id: 222, login: "renamed-bot[bot]" }), "c-1"))).body).outcome).toBe("ignored-bot-label");
+    // An impostor using the bot's login but another id is not dropped when IDs are configured.
+    expect(JSON.parse((await withIds.h(event("pull_request", labeled({ id: 999, login: "shrincs-review-bot[bot]" }), "c-2"))).body).outcome).toBe("accepted");
+    const noIds = flakyWorld();
+    expect(JSON.parse((await noIds.h(event("pull_request", labeled({ id: 999, login: "shrincs-review-bot[bot]" }), "c-3"))).body).outcome).toBe("ignored-bot-label");
+    expect(parseBotSenderIds(undefined)).toBeUndefined();
+    expect(() => parseBotSenderIds("12,abc")).toThrow(/numeric/);
+  });
+});
+
+// Runner fleet and orchestrator off: JOB_QUEUE_URL / ORCHESTRATOR_QUEUE_URL = "disabled" (modules/github-app-broker).
+describe("webhook-ingest with disabled queues (no 502, every route still runs; ADR 5094)", () => {
+  const push = { ref: "refs/heads/main", before: "0".repeat(40), after: "b".repeat(40), repository, sender: { id: 1, login: "maint" } };
+  const mergeGroup = { action: "checks_requested", repository, sender: { id: 1, login: "maint" }, merge_group: { head_sha: "c".repeat(40), head_ref: "refs/heads/gh-readonly-queue/main/pr-12-" + "a".repeat(40), base_sha: "d".repeat(40), base_ref: "refs/heads/main" } };
+  // Each event that routes to `jobs`, and the non-queue routes that must still run around it.
+  const cases: { name: string; ev: string; payload: unknown; invoked: string[]; api: number; orchestrator: boolean }[] = [
+    { name: "pull_request.opened", ev: "pull_request", payload: pr("opened"), invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: true },
+    { name: "pull_request.synchronize", ev: "pull_request", payload: pr("synchronize"), invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: false },
+    { name: "pull_request.reopened", ev: "pull_request", payload: pr("reopened"), invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: true },
+    { name: "merge_group.checks_requested", ev: "merge_group", payload: mergeGroup, invoked: [env.HYGIENE_FUNCTION_NAME], api: 0, orchestrator: false },
+    { name: "push to main", ev: "push", payload: push, invoked: [], api: 1, orchestrator: false },
+  ];
+  const settings = [
+    { name: "both disabled", over: { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" } },
+    { name: "jobs disabled", over: { JOB_QUEUE_URL: "disabled" } },
+    { name: "orchestrator disabled", over: { ORCHESTRATOR_QUEUE_URL: "disabled" } },
+  ];
+
+  for (const st of settings) {
+    for (const c of cases) {
+      it(`${st.name}: ${c.name} is 202, logs route-disabled at info, runs the other routes`, async () => {
+        const w = world(200, st.over);
+        const r = await w.h(event(c.ev, c.payload, `d-case-${cases.indexOf(c)}-${settings.indexOf(st)}`));
+        expect(r.statusCode, r.body).toBe(202);
+        expect(JSON.parse(r.body).outcome).toBe("accepted");
+        expect(w.logs.filter((l) => l.level === "error")).toEqual([]);
+        expect(w.invoker.calls.map((x) => x.name)).toEqual(c.invoked);
+        expect(w.received).toHaveLength(c.api);
+        const jobsOn = !("JOB_QUEUE_URL" in st.over);
+        const orchOn = !("ORCHESTRATOR_QUEUE_URL" in st.over);
+        expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(jobsOn ? 1 : 0);
+        expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(c.orchestrator && orchOn ? 1 : 0);
+        const disabled = w.logs.filter((l) => l.msg === "webhook.route-disabled");
+        const want = [...(jobsOn ? [] : ["jobs"]), ...(c.orchestrator && !orchOn ? ["orchestrator"] : [])];
+        expect(disabled.map((l) => [l.level, l.fields?.route])).toEqual(want.map((x) => ["info", x]));
+        if (want.length) expect(disabled[0]!.fields).toMatchObject({ kind: expect.any(String), delivery: expect.any(String) });
+      });
+    }
+  }
+
+  it("routes after jobs still run: PR labeled/opened side routes (merge-queue, orchestrator) after a disabled jobs queue", async () => {
+    // pull_request.opened routes: hygiene, api, jobs, then orchestrator; a jobs failure used to skip orchestrator.
+    const w = world(200, { JOB_QUEUE_URL: "disabled" });
+    await w.h(event("pull_request", pr("opened"), "d-after-jobs"));
+    expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(1);
+    // merge_group.destroyed still reaches hygiene and jobs, but it is a proven no-op for merge-queue.
+    const g = world(200, { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" });
+    expect((await g.h(event("merge_group", { ...mergeGroup, action: "destroyed" }, "d-mg-destroyed"))).statusCode).toBe(202);
+    expect(g.invoker.calls.map((x) => x.name)).toEqual([env.HYGIENE_FUNCTION_NAME]);
+  });
+
+  it("a disabled route counts as completed, so a redelivery is a duplicate, not a re-run", async () => {
+    const w = world(200, { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" });
+    const e = event("pull_request", pr("opened"), "d-redeliver");
+    expect((await w.h(e)).statusCode).toBe(202);
+    expect(JSON.parse((await w.h(e)).body).outcome).toBe("duplicate");
+    expect(w.invoker.calls).toHaveLength(1);
+  });
+
+  it("only the literal `disabled` (any case) is a no-op; empty or unset stays a config error; a real URL still fails loudly", async () => {
+    expect(isDisabledQueue("disabled")).toBe(true);
+    expect(isDisabledQueue("DISABLED")).toBe(true);
+    expect(isDisabledQueue("https://sqs.us-east-1.amazonaws.com/1/q")).toBe(false);
+    expect(() => configFromEnv({ ...env, JOB_QUEUE_URL: "" })).toThrow(/JOB_QUEUE_URL/);
+    expect(() => configFromEnv({ ...env, ORCHESTRATOR_QUEUE_URL: undefined })).toThrow(/ORCHESTRATOR_QUEUE_URL/);
+    // A misconfigured (non-disabled) value is still a failure: 502 and webhook.fanout-failed, so it gets noticed.
+    const w = world(200, { JOB_QUEUE_URL: "not-a-url" });
+    const r = await w.h(event("pull_request", pr("synchronize"), "d-bad-url"));
+    expect(r.statusCode).toBe(502);
+    expect(w.logs.some((l) => l.level === "error" && l.msg === "webhook.fanout-failed")).toBe(true);
+  });
+});
