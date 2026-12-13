@@ -1,0 +1,53 @@
+{
+  "$comment": "Pins for the runner AMI bake (bake.sh on the deploy box, provision.sh on the bake VM). Same pattern as infra/host/pins.json (ADR 5011): an empty string means 'not pinned yet' (TOFU: the bake records the value it saw in the manifest and prints it for the infra PR); a non-empty value is enforced and the bake refuses to run or fails when it does not match. See README.md 'Promoting TOFU values'.",
+  "schema": "shrincs-runner-pins-1",
+  "base_ami": {
+    "owner": "099720109477",
+    "name_pattern": "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-*",
+    "architecture": "x86_64",
+    "ami_id": "",
+    "ami_name": "",
+    "trust": "tofu",
+    "how": "Owner and name pattern are always enforced by bake.sh (describe-images OwnerId, Name, Architecture). ami_id empty = newest matching image is used and recorded as tofu-recorded in the manifest; ami_id set = only that image is accepted (status verified). Canonical publishes no AMI checksum: the owner account id is the trust anchor."
+  },
+  "apt": {
+    "trust": "apt-signed",
+    "how": "Packages come from the base AMI's Ubuntu archive sources; apt verifies the signed InRelease against the archive keyring shipped in the base AMI and every .deb against the signed Packages index. provision.sh fails on any apt warning, on [trusted=yes] or Allow-Insecure/Allow-Unauthenticated anywhere in the apt config. The sha256 of every downloaded .deb is recorded.",
+    "keyring": "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+    "keyring_sha256": "",
+    "keyring_how": "TOFU: empty = the bake records the keyring sha256 (tofu-recorded); set = enforced (verified).",
+    "packages": {
+      "podman": "",
+      "crun": "",
+      "uidmap": "",
+      "dbus-user-session": "",
+      "nftables": "",
+      "zstd": "",
+      "e2fsprogs": "",
+      "python3": ""
+    },
+    "build_only_packages": {
+      "mmdebstrap": ""
+    },
+    "packages_how": "Value empty = the archive's candidate version (apt-signed, recorded); value set = installed as name=version and the bake fails if apt cannot supply it. build_only_packages are purged before the image is sealed. Not installed on purpose: slirp4netns/passt (containers run --network none), fuse-overlayfs (native rootless overlayfs, kernel >= 5.13; the manifest records podman's graph driver)."
+  },
+  "harness_rootfs": {
+    "trust": "apt-signed",
+    "builder": "mmdebstrap",
+    "variant": "minbase",
+    "include": ["bash", "coreutils", "tar", "gzip", "python3-minimal"],
+    "components": ["main"],
+    "rootfs_tar_sha256": "",
+    "how": "Built on the bake VM from the same signed archive and keyring as the host packages. The rootfs tar sha256 and the package list are recorded (tofu-recorded) and the image tag is localhost/shrincs-harness:<first 12 hex of that sha256>. The tar is NOT reproducible across days (the archive moves; -updates and -security change versions), so rootfs_tar_sha256 is informational and never enforced; review the recorded package list instead. minbase also brings apt and the Essential set."
+  },
+  "bundle": {
+    "trust": "verified",
+    "how": "bake.sh builds the bundle from the git checkout, computes its sha256 locally and passes it in user data; the bake VM refuses a bundle that does not match. Every bundled file's sha256 is listed in FILES.sha256 inside the bundle and checked again in the manifest."
+  },
+  "out_of_scope": {
+    "lean": "out-of-scope (phase 7)",
+    "rocq": "out-of-scope (phase 7)",
+    "crosstest": "out-of-scope (phase 7)",
+    "toolchain_squashfs": "out-of-scope (phase 7)"
+  }
+}

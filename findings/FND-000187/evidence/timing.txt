@@ -1,0 +1,98 @@
+Hash timing on 6000-byte and 520-byte stack elements
+Node pin d8b78453361927175ce9c3c4465bd9294659f26a (shrincsnet/bitcoin-dev), files under src/crypto, unchanged.
+
+What was timed
+  The node's own CSHA256, CRIPEMD160 and CSHA1 classes. Each step copies the element and hashes the copy:
+  the work of one OP_DUP OP_<hash> OP_DROP step in the interpreter (interpreter.cpp L908-916, L1136-1160).
+  Interpreter overhead is not included, so the figures are a lower bound for script execution.
+  Source: bench.cpp in this folder, written by the reviewer. It makes no transaction and uses no network.
+
+Steps per transaction
+  6000 bytes: 131,192 steps. One standard 400,000-weight spend of a P2MR 0xc2 leaf: 6,421 weight of fixed
+              parts, 3 script bytes per step, 2-byte script tail.
+  520 bytes:  133,019 steps. One standard 400,000-weight spend of a P2TR 0xc0 leaf whose script pushes the
+              520-byte element itself: 418 weight of fixed parts, a 523-byte push, 2-byte script tail.
+  The first run used an earlier estimate of the fixed parts (131,266 and 133,093 steps, 0.06% more).
+
+Build and machine
+  g++ -std=c++20 -O2 -Isrc -DUSE_ASM -DENABLE_SSE41 -DENABLE_AVX2 -DENABLE_X86_SHANI, with -msse4.1,
+  -mavx -mavx2 and -msse4 -msha on the matching sha256_*.cpp files only.
+  g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, inside a rootless container with no network (gVisor).
+  One x86_64 laptop. The CPU has no SHA-NI, so SHA256AutoDetect chose sse4(1way);sse41(4way);avx2(8way).
+  The laptop was running other jobs during both runs, which is why repetitions differ.
+
+Summary: seconds per transaction, seven repetitions (2 in run 1, 5 in run 2)
+  hash        element   fastest   median   slowest
+  SHA256      6000       6.711     9.665   12.070
+  SHA256       520       0.729     1.047    1.816
+  RIPEMD160   6000       5.264     7.635   10.416
+  RIPEMD160    520       0.482     0.769    1.072
+  SHA1        6000       4.241     6.027    8.638
+  SHA1         520       0.376     0.579    0.945
+
+Ratio of the 6000-byte transaction to the 520-byte one
+  hash        fastest/fastest   median/median
+  SHA256       9.21              9.23
+  RIPEMD160   10.92              9.93
+  SHA1        11.28             10.41
+  Predicted from compression counts: 12,332,048 / 1,197,171 = 10.30.
+
+Raw output, run 1 (2026-12-12, two repetitions)
+  x86_64
+  no sha_ni flag
+  sha256 implementation: sse4(1way);sse41(4way);avx2(8way)
+  hash,element_bytes,steps_per_400kWU_tx,seconds_per_tx,ns_per_step
+  SHA256,6000,131266,6.711,51122
+  SHA256,520,133093,0.729,5476
+  RIPEMD160,6000,131266,5.264,40104
+  RIPEMD160,520,133093,0.482,3619
+  SHA1,6000,131266,4.241,32310
+  SHA1,520,133093,0.376,2823
+  SHA256,6000,131266,8.282,63097
+  SHA256,520,133093,1.121,8426
+  RIPEMD160,6000,131266,6.628,50490
+  RIPEMD160,520,133093,0.582,4375
+  SHA1,6000,131266,5.289,40292
+  SHA1,520,133093,0.485,3646
+
+Raw output, run 2 (2026-12-12, five repetitions)
+  x86_64
+  g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  no sha_ni flag
+  sha256 implementation: sse4(1way);sse41(4way);avx2(8way)
+  hash,element_bytes,steps_per_400kWU_tx,seconds_per_tx,ns_per_step
+  SHA256,6000,131192,8.957,68271
+  SHA256,520,133019,1.207,9075
+  RIPEMD160,6000,131192,9.446,72004
+  RIPEMD160,520,133019,1.072,8055
+  SHA1,6000,131192,8.306,63313
+  SHA1,520,133019,0.945,7107
+  SHA256,6000,131192,12.070,91999
+  SHA256,520,133019,1.816,13650
+  RIPEMD160,6000,131192,10.416,79397
+  RIPEMD160,520,133019,1.071,8051
+  SHA1,6000,131192,8.638,65839
+  SHA1,520,133019,0.657,4936
+  SHA256,6000,131192,10.152,77385
+  SHA256,520,133019,1.047,7869
+  RIPEMD160,6000,131192,9.376,71470
+  RIPEMD160,520,133019,0.717,5388
+  SHA1,6000,131192,5.325,40586
+  SHA1,520,133019,0.487,3664
+  SHA256,6000,131192,9.665,73668
+  SHA256,520,133019,0.925,6956
+  RIPEMD160,6000,131192,7.635,58197
+  RIPEMD160,520,133019,0.924,6945
+  SHA1,6000,131192,7.589,57846
+  SHA1,520,133019,0.640,4808
+  SHA256,6000,131192,10.913,83184
+  SHA256,520,133019,1.018,7657
+  RIPEMD160,6000,131192,7.053,53763
+  RIPEMD160,520,133019,0.769,5781
+  SHA1,6000,131192,6.027,45937
+  SHA1,520,133019,0.579,4354
+
+Limits of this evidence
+  One machine, under load, without SHA-NI. A CPU with SHA-NI runs SHA-256 several times faster. The node's
+  RIPEMD-160 and SHA-1 code has one portable transform each, so SHA-NI does not change those rows.
+  The node itself was not built or run.
