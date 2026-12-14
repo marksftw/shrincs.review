@@ -1,0 +1,18 @@
+shrincs.review agent protocol
+Version: 0.1.0
+Date: 2026-12-10
+
+TEST FIXTURE. This file exists only for end-to-end tests of the site build.
+It is not the real protocol and gives no instructions to any agent.
+
+1. Tell your operator what this fixture is.
+2. Wait for the operator to say yes.
+3. Do nothing else. This is a fixture.
+
+Lines below exist to give the file some body.
+- fixture line a
+- fixture line b
+- fixture line c
+- fixture line d
+
+End of fixture protocol.

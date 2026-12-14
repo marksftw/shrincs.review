@@ -1,0 +1,46 @@
+# 15-minute `VACUUM INTO` + zstd snapshot of the Task API database to
+# s3://<BACKUP_BUCKET>/backups/web-snapshots/YYYY/MM/DD/ with a 30-day Governance Object Lock (03 §2.3 G).
+# Triggered by shrincs-snapshot.timer; runs app/hostctl.js with the shipped Bun binary.
+[Unit]
+Description=shrincs.review Task API database snapshot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=shrincs
+Group=shrincs
+WorkingDirectory=/var/lib/shrincs
+Environment=CONTENT_ROOT=/opt/shrincs/current/content
+Environment=DB_PATH=/var/lib/shrincs/api.sqlite
+EnvironmentFile=/etc/shrincs/api.env
+ExecStart=/opt/shrincs/current/bin/bun /opt/shrincs/current/app/hostctl.js snapshot
+TimeoutStartSec=600
+MemoryMax=1G
+TasksMax=256
+UMask=0077
+Nice=10
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/shrincs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
