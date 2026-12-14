@@ -1,0 +1,171 @@
+---
+// The findings table with its filters. The filters are plain links to the pre-built facet pages, so they work
+// without JavaScript; /js/filter.js adds a form that combines them on the page. No tabs, no chips.
+import "../styles/pages-b.css";
+import Severity from "./Severity.astro";
+import StateLabel from "./StateLabel.astro";
+import Time from "./Time.astro";
+import { FACETS, facetValueLabel, type FacetKey } from "../lib/facets.ts";
+import { SUBJECTS } from "../lib/subject.ts";
+import { readingNotes } from "../lib/reading-notes.ts";
+import { plural } from "../lib/format.ts";
+import { dateOnly, facetCounts } from "../lib/work.ts";
+import { findings, personKey, subjectsOfFinding, type FindingRow } from "../lib/data.ts";
+
+interface Props { rows: FindingRow[]; active?: { facet: FacetKey; value: string } }
+const { rows, active } = Astro.props;
+const facetKeys = Object.keys(FACETS) as FacetKey[];
+// The facets most readers want are always on screen; the rest fold away under "More filters". "About" comes
+// first: it separates findings about SHRINCS itself from findings about the things built around it.
+const FIRST: FacetKey[] = ["about", "state", "claimed"];
+const MORE = facetKeys.filter((k) => !FIRST.includes(k));
+const PILL_FACETS: FacetKey[] = ["about", "state", "claimed", "verified", "type"];
+const MONO: FacetKey[] = ["target"];
+const counts = (k: FacetKey) => facetCounts(FACETS[k].values(), findings, FACETS[k].match, active?.facet === k ? active.value : undefined);
+const localCounts = (k: FacetKey) => facetCounts(FACETS[k].values(), rows, FACETS[k].match);
+const isActive = (k: FacetKey, v: string) => active?.facet === k && active.value === v;
+---
+<div class="filters" role="group" aria-label="Filter findings" data-filters>
+  <dl class="filter-rows">
+    {FIRST.map((k) => (
+      <div data-facet={k}>
+        <dt>{FACETS[k].label}</dt>
+        <dd>
+          {counts(k).length === 0 ? <span class="muted">none yet</span> : (
+            <ul class="filter-row">
+              {counts(k).map((c) => (
+                <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{facetValueLabel(k, c.value)}</span><span class="filter-n"> {c.n}</span></a></li>
+              ))}
+            </ul>
+          )}
+        </dd>
+      </div>
+    ))}
+  </dl>
+  <details class="fold filter-more" open={!!active && MORE.includes(active.facet)} data-more-filters>
+    <summary>More filters</summary>
+    <dl class="filter-rows">
+      {MORE.map((k) => (
+        <div data-facet={k}>
+          <dt>{FACETS[k].label}</dt>
+          <dd>
+            {counts(k).length === 0 ? <span class="muted">none yet</span> : (
+              <ul class="filter-row">
+                {counts(k).map((c) => (
+                  <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} class:list={[MONO.includes(k) && "mono"]} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{facetValueLabel(k, c.value)}</span><span class="filter-n"> {c.n}</span></a></li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+    <form id="findings-filter" class="filter-form" data-filter-for="findings-table" hidden>
+      <p class="filter-form-note">
+        Combine multiple filters on this page (select several values in the same facet for OR, combine across facets and search for AND):
+      </p>
+
+      <div class="mf-findings-pills">
+        {PILL_FACETS.map((k) => {
+          const items = localCounts(k);
+          return items.length > 0 && (
+            <div class="mf-row">
+              <span class="mf-group-label">{FACETS[k].label}</span>
+              <div class="mf-pills" role="group" aria-label={`Multi-select ${FACETS[k].label}`}>
+                {items.map((c) => (
+                  <button
+                    type="button"
+                    class="mf-pill"
+                    aria-pressed="false"
+                    data-multi-facet={k}
+                    data-multi-val={c.value}
+                  >
+                    <span>{facetValueLabel(k, c.value)}</span>
+                    <span class="mf-pill-count">{c.n}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div class="mf-select-grid">
+        {facetKeys.map((k) => (
+          <div class="mf-select-cell">
+            <label>
+              <span>{FACETS[k].label}</span>
+              <select name={k}>
+                <option value="">any</option>
+                {FACETS[k].values().map((v) => <option value={v}>{facetValueLabel(k, v)}</option>)}
+              </select>
+            </label>
+            <button
+              type="button"
+              class="mf-stack-btn"
+              data-add-select={k}
+              title={`Add selected ${FACETS[k].label.toLowerCase()} value to multi-filter`}
+            >
+              + Stack
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <div class="mf-toolbar">
+        <label class="mf-search-wrap">
+          <span class="sr-only">Search findings</span>
+          <input
+            type="search"
+            class="mf-search"
+            data-filter-search
+            placeholder="Search ID, title, target, or plain-words summary…"
+          />
+        </label>
+        <output name="count" aria-live="polite"></output>
+        <button type="button" class="btn mf-clear" data-filter-clear hidden>
+          Clear filters
+        </button>
+      </div>
+
+      <div class="mf-active" data-filter-active hidden>
+        <span class="mf-group-label">Active filters</span>
+        <div class="mf-active-list" data-filter-active-list></div>
+      </div>
+    </form>
+  </details>
+  <div class="mf-open-row">
+    <button type="button" class="mf-open-btn" data-open-multi-filter hidden>
+      Combine multiple filters +
+    </button>
+  </div>
+</div>
+
+<p class="list-count" data-findings-count>
+  {active
+    ? <><strong>{rows.length}</strong> of {plural(findings.length, "finding")} listed here, newest first. <a href="/findings/" data-show-all>Show all {plural(findings.length, "finding")}</a></>
+    : <><strong>{plural(rows.length, "finding")}</strong>, newest first: every merged finding, and every open finding pull request that passed the submission gate.</>}
+</p>
+{rows.length === 0 ? <p class="empty">No findings match this filter.</p> : (
+  <div class="table-scroll findings-scroll" tabindex="0" role="region" aria-label="Findings">
+    {/* Explicit roles: on a phone the rows are laid out as stacked blocks (pages-b.css), and the roles keep the table a table. */}
+    <table id="findings-table" class="findings-table" role="table">
+      <caption class="sr-only">Findings</caption>
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">ID</th><th scope="col" role="columnheader">Title</th><th scope="col" role="columnheader">State</th><th scope="col" role="columnheader" class="col-sev">Severity</th><th scope="col" role="columnheader">Reported</th></tr></thead>
+      <tbody role="rowgroup">
+        {rows.map((f) => (
+          <tr role="row" data-row data-type={f.finding_type} data-state={f.state} data-claimed={f.claimed} data-verified={f.verified ?? "unverified"}
+              data-about={subjectsOfFinding(f).join(" ")} data-target={f.targets.join(" ")} data-finder={f.authors[0] !== undefined ? personKey(f.authors[0]) : ""} data-source={f.source}>
+            <td role="cell"><a href={`/findings/${f.id}/`} class="mono">{f.id}</a></td>
+            <td role="cell" class="col-title">{f.title}{f.source === "intake" && <span class="muted"> (open pull request)</span>}
+              {readingNotes.has(f.id) && <span class="row-plain" data-row-plain>In plain words: {readingNotes.get(f.id)!.plainTitle}</span>}
+              {subjectsOfFinding(f).length > 0 && <span class="row-about" data-row-about>About: {subjectsOfFinding(f).map((k) => SUBJECTS[k].label).join(", ")}</span>}</td>
+            <td role="cell"><StateLabel state={f.state} /></td>
+            <td role="cell"><Severity claimed={f.claimed} verified={f.verified} compact /></td>
+            <td role="cell" class="col-date">{f.created ? <Time iso={dateOnly(f.created)} /> : "not recorded"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+)}
