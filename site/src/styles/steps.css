@@ -1,0 +1,79 @@
+/* Step-through figures (components/shrincs/Stepper.astro, public/js/shrincs-steps.js): the step strip (the current
+   step's text and the controls), and the state classes the script puts on every part with data-on. Frame and buttons
+   come from figure.css. Tokens only. With JavaScript off none of the state rules bite (no state classes, no
+   data-steps-ready), so every part is drawn in full and the step texts read as a numbered list. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* ---- Frame: header, then the step strip, then the drawing ---- */
+  .stp > .fig-readout { order: -1; border-top: 0; border-bottom: 1px solid var(--color-line); font-family: var(--font-sans); font-size: 15.5px; line-height: 1.5; }
+  .stp > .fig-head { order: -2; }
+  /* A stepped figure without a legend: the frame still renders the strip, empty. */
+  .stp > .fig-legend:empty { display: none; }
+
+  /* ---- The step strip. Script running: text on the left, controls on the right, pinned under the site header for
+     as long as the figure is on screen, so the sentence and the buttons stay beside the part that changed. ---- */
+  .stp[data-steps-ready] > .fig-readout { position: sticky; top: var(--hdr-h, 0px); z-index: 5; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px 24px; padding-top: 10px; padding-bottom: 10px; background: var(--color-panel); }
+  .steps-ctl { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-family: var(--font-mono); font-size: 13px; }
+  .steps-ctl[hidden] { display: none; }
+  .steps-ctl .fig-btn { white-space: nowrap; }
+  /* Play keeps one width whatever it reads ("Play the 7 steps", "Pause", "Replay"), so no button moves under the pointer. */
+  .steps-ctl .fig-btn[data-steps-play] { min-width: calc(17ch + 22px); }
+  .steps-ctl .fig-btn[aria-disabled="true"], .steps-ctl .fig-btn[aria-disabled="true"]:hover { color: var(--color-muted); border-color: var(--color-line); cursor: default; }
+  .stp > .fig-readout .steps-count { min-width: 5ch; margin-left: 6px; text-align: right; white-space: nowrap; letter-spacing: 0; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--color-ink); }
+  /* The counter beside the title is for phones (below); the live region is hidden by the sr-only utility. */
+  .steps-k { display: none; }
+
+  /* ---- The step texts: a numbered list. Title in the accent, sentence in ink, both in the reading face. ---- */
+  .stp > .fig-readout > .steps-list { display: grid; flex: 1 1 26rem; gap: 10px; min-width: 0; margin: 0; padding: 0; list-style: none; counter-reset: steps; font-weight: 400; }
+  .steps-list > li { display: grid; grid-template-columns: 2ch minmax(0, 1fr); align-content: start; column-gap: 10px; max-width: 76ch; counter-increment: steps; }
+  .steps-list > li::before { content: counter(steps); grid-row: 1 / span 2; font-family: var(--font-mono); font-size: 14px; line-height: 1.65; font-weight: 600; color: var(--color-accent-text); }
+  .stp > .fig-readout .steps-title { grid-column: 2; font-size: 15px; font-weight: 600; color: var(--color-accent-text); }
+  .stp > .fig-readout .steps-text { grid-column: 2; max-width: 72ch; color: var(--color-ink); }
+  /* Script running: one step at a time. All texts share one cell, so the strip keeps the height of the longest. */
+  .stp[data-steps-ready] > .fig-readout > .steps-list { gap: 0; }
+  [data-steps-ready] .steps-list > li { grid-area: 1 / 1; }
+  [data-steps-ready] .steps-list > li:not(.is-current) { visibility: hidden; }
+
+  /* Phones and narrow figures: the five buttons take a row of their own above the text and share its whole width,
+     Play with the widest share. Every label stays on one line ("Replay" is the longest), so the strip keeps its
+     height while a figure plays. The counter moves out of the row, to the start of the title's line, and the
+     sentence runs the full width under it. */
+  @media (max-width: 760px) {
+    .stp[data-steps-ready] > .fig-readout { gap: 8px; padding-top: 8px; }
+    .stp[data-steps-ready] > .fig-readout > .steps-ctl { order: -1; flex: 1 1 100%; gap: 5px; }
+    .stp[data-steps-ready] > .fig-readout > .steps-list { flex-basis: 100%; }
+    .steps-ctl .fig-btn { flex: 1 1 0; min-width: 44px; padding-inline: 2px; }
+    .steps-ctl .fig-btn[data-steps-play] { flex: 1.6 1 0; min-width: 58px; }
+    .steps-w, .stp > .fig-readout .steps-count { display: none; }
+    [data-steps-ready] .steps-list > li { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 8px; }
+    [data-steps-ready] .steps-list > li::before { content: none; }
+    .stp[data-steps-ready] > .fig-readout .steps-k { display: block; grid-area: 1 / 1; font-family: var(--font-mono); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-ink); }
+    .stp[data-steps-ready] > .fig-readout .steps-text { grid-column: 1 / -1; }
+    .stp > .fig-readout { font-size: 15px; }
+    .stp > .fig-cap a { padding-block: 3px; }
+  }
+  /* The narrowest phones: four 46px buttons and Play need every pixel of the row. */
+  @media (max-width: 359.98px) {
+    .stp[data-steps-ready] > .fig-readout > .steps-ctl { gap: 2px; }
+    .steps-ctl .fig-btn { min-width: 46px; }
+    .steps-ctl .fig-btn[data-steps-play] { flex-grow: 1; min-width: 58px; }
+  }
+
+  /* ---- Parts: is-wait (not yet), is-on (now), is-past (done). Only is-wait changes how a part looks. ---- */
+  [data-on].is-wait { opacity: 0.45; }
+  [data-on][data-on-hide].is-wait { opacity: 0; visibility: hidden; }
+  [data-on][data-on-keep].is-wait { opacity: 1; }
+  /* Helpers: a connector and a box that turn accent while on. An open range ("3-") counts as on with JavaScript off. */
+  .steps-draw.is-on, [data-steps]:not([data-steps-ready]) .steps-draw[data-on$="-"] { stroke: var(--color-accent); stroke-width: 2; border-color: var(--color-accent); }
+  .steps-box.is-on, [data-steps]:not([data-steps-ready]) .steps-box[data-on$="-"] { border-color: var(--color-accent); background-color: var(--fig-accent-soft); }
+
+  /* A quarter of a second, as on the home page figure. Off until the first frame is painted and for reduced motion. */
+  @media (prefers-reduced-motion: no-preference) {
+    [data-steps-anim] [data-on] { transition: opacity 0.25s ease, fill 0.25s ease, stroke 0.25s ease, stroke-width 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, visibility 0s; }
+    [data-steps-anim] [data-on][data-on-hide].is-wait { transition: opacity 0.25s ease, visibility 0s linear 0.25s; }
+  }
+  /* Printed: the strip is not pinned. */
+  @media print { .stp[data-steps-ready] > .fig-readout { position: static; } }
+}
