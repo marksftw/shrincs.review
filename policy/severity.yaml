@@ -1,0 +1,24 @@
+version: severity-1
+levels: [informational, low, medium, high, critical]
+definitions:
+  critical: "A core security property (unforgeability or key secrecy) fails under the stated model with conditions an adversary can meet in a realistic Bitcoin deployment."
+  high: "A core property fails, but only under significant conditions that the spec nevertheless permits; or a claimed security level is wrong by a large margin; or a referenced implementation fails a core property in its normal use."
+  medium: "A measurable loss of security margin that keeps the property intact; a spec ambiguity or discrepancy that can plausibly make independent implementations disagree on validity; a misuse hazard the spec does not guard against."
+  low: "A deviation with no plausible path to a broken property; defence-in-depth suggestions; edge-case non-interoperability with no security effect."
+  informational: "Clarity, documentation, test coverage or style. No known effect on any property."
+in_launch_scope:
+  - id: bitcoin-state-reuse
+    range: [medium, critical]
+    summary: "Bitcoin operational state-reuse and backup hazards (RBF bumps, PSBT multi-round retries, hardware-wallet/watchtower split-brain, missing HD derivation or pk_seed reuse)."
+  - id: checksigmux
+    range: [medium, critical]
+    summary: "CHECKSIGMUX (0xc2) integration: worst-case SHA-256 compressions on invalid witnesses, ctx sighash binding, P2TR quantum key-path exposure."
+  - id: pq-reduction-buff
+    range: [medium, high]
+    summary: "Classical-ROM-only reductions for post-quantum claims and 128-bit root / 64-bit birthday BUFF failures."
+out_of_scope:
+  - id: timing-on-non-ct-pins
+    summary: "Timing side-channel claims against pins with constant_time_claim: false."
+  - id: third-party-zero-days
+    summary: "0-day vulnerabilities in non-SHRINCS third-party dependencies."
+finding_types: [sec, math, ambiguity, discrepancy, impl-bug, vector-gap, docs]
