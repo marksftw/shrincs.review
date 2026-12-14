@@ -1,0 +1,147 @@
+---
+// "Signature size as a key is used": one chart. An unbalanced key of depth 255 starts smallest and grows with every
+// signature; a balanced key stays flat; both stay under the stateless size. Static: no script, no hover layer (the
+// site must read the same with JavaScript off), so every value is also in the table under the chart.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   548 smallest, 4,619 largest, 5,777 stateless (the three printed sizes) ........... "Overview", 87-88
+//   unbalanced: 16 or 17 bytes more per signature; the last equals the one before ... `FXMSS_SHAPE_UNBALANCED`, 2239; footnote, 3443
+//   the layout every other point is computed from: 1 + 16 + leaf index (one byte per 8 levels of depth, at most 8)
+//   + 2 + 512 + 16 per level ........................................................... `shrincs_sign`, 3233-3237;
+//                                                                                        "Stateful Constants", 432-437
+//   which leaf, and so which depth, a counter uses ..................................... `shrincs_sf_leaf_select`, 3123-3131
+//   balanced signatures have one size, set by the depth ................................ `FXMSS_SHAPE_BALANCED`, 2266, 2269
+//   256 signatures at balanced depth 8; about 1 million at depth 20 .................... 2273
+//   the largest stateful signature must stay below the stateless size ................. "Stateful Constants", 437
+// Every plotted point except 548, 4,619 and 5,777 is computed here from that layout (figs-e-data.ts); the figure says so.
+// The lines are SVG in data units (x: counter 0..256, one tread per counter; y: bytes 0..6,000, from 0). Labels are
+// HTML, placed by the .fgr-at--* and .fgr-x--* classes in shrincs-figs.css; site/test/figs-e.test.ts checks those
+// percentages against the data.
+// Not shown, on purpose: any prototype's wallet depth, elliptic curve sizes, fees or weight, a smoothed line.
+import Figure from "../Figure.astro";
+import { spec } from "./links.ts";
+import { FXMSS_HEIGHT, SF_MAX, SF_MIN, SL_SIZE, fmt, sfSize, unbalancedLeaf, unbalancedSize } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-growth" } = Astro.props;
+
+const DEPTH = FXMSS_HEIGHT; // the unbalanced tree plotted
+const COUNTERS = DEPTH + 1; // 256 counters: 0..255
+const Y_MAX = 6000;
+const Y_TICKS = [6000, 5000, 4000, 3000, 2000, 1000, 0];
+const X_TICKS = [0, 64, 128, 192, 255];
+const B8 = { depth: 8, size: sfSize(8), budget: 2 ** 8 };
+const B20 = { depth: 20, size: sfSize(20) };
+const CROSS = 7; // the counter at which the unbalanced size equals the balanced depth-8 size
+const CROSS20 = 19; // and the balanced depth-20 size
+
+const series = Array.from({ length: COUNTERS }, (_, c) => unbalancedSize(c, DEPTH));
+const y = (bytes: number) => Y_MAX - bytes;
+// One tread per counter: flat from c to c + 1, then straight up to the next size.
+const stair = series.map((v, c) => `${c === 0 ? `M0 ${y(v)}` : `V${y(v)}`}H${c + 1}`).join("");
+
+// ---- Self-checks.
+const steps = series.slice(1).map((v, i) => v - series[i]!);
+const jumps17 = steps.flatMap((s, i) => (s === 17 ? [i + 1] : []));
+if (series[0] !== SF_MIN || series[DEPTH] !== SF_MAX || series[DEPTH - 1] !== SF_MAX) throw new Error("FigGrowth: the ends are not the printed 548 and 4,619");
+if (!steps.every((s) => s === 0 || s === 16 || s === 17) || steps.filter((s) => s === 0).length !== 1 || steps[steps.length - 1] !== 0) throw new Error("FigGrowth: a step is not 16 or 17 bytes, or the last two differ");
+if (jumps17.join(",") !== "8,16,24,32,40,48,56") throw new Error("FigGrowth: the 17-byte steps are not where the leaf index field grows");
+if (B8.size !== 660 || B20.size !== 854 || series[CROSS] !== B8.size || series[CROSS20] !== B20.size || series[CROSS + 1]! <= B8.size || series[CROSS20 + 1]! <= B20.size || B8.budget !== COUNTERS) throw new Error("FigGrowth: balanced sizes or the crossing point are wrong");
+if (!series.every((v) => v < SL_SIZE) || SL_SIZE >= Y_MAX) throw new Error("FigGrowth: a stateful size is not below the stateless size");
+
+// The table behind the chart: the counters the plan names, all four series.
+const TABLE = [0, 1, 2, 3, 7, 8, 15, 31, 63, 127, 254, 255];
+const expected = [548, 564, 580, 596, 660, 677, 789, 1047, 1563, 2587, 4619, 4619];
+if (TABLE.some((c, i) => series[c] !== expected[i])) throw new Error("FigGrowth: the table does not match the fact sheet's sizes");
+
+const alt = `Line chart. Horizontal axis: state counter, 0 to ${DEPTH}. Vertical axis: signature size in bytes, 0 to ${fmt(Y_MAX)}. `
+  + `Unbalanced tree of depth ${DEPTH}: a staircase that rises from ${fmt(series[0]!)} bytes at counter 0 through ${fmt(series[1]!)}, ${fmt(series[2]!)} and ${fmt(series[3]!)}, `
+  + `${fmt(series[CROSS]!)} at counter ${CROSS}, ${fmt(series[15]!)} at 15, ${fmt(series[31]!)} at 31, ${fmt(series[63]!)} at 63 and ${fmt(series[127]!)} at 127, to ${fmt(SF_MAX)} at counters ${DEPTH - 1} and ${DEPTH}. `
+  + `Balanced tree of depth ${B8.depth}: flat at ${fmt(B8.size)} bytes for all ${B8.budget} of its signatures. Balanced tree of depth ${B20.depth}: flat at ${fmt(B20.size)} bytes, and it runs on past this chart to about 1 million signatures. `
+  + `Stateless: a level line at ${fmt(SL_SIZE)} bytes, above every stateful size.`;
+---
+<Figure id={id} n={n} title="Signature size as a key is used" class="fgr">
+  <div class="fe">
+    <div class="fgr-lay">
+    <div class="fgr-main">
+    <div class="fgr-chart">
+      <p class="fgr-yt">Signature size, bytes</p>
+      <div class="fgr-yaxis" aria-hidden="true">{Y_TICKS.map((t) => <span>{fmt(t)}</span>)}</div>
+      <div class="fgr-plot" role="img" aria-label={alt}>
+        <svg class="fgr-svg" viewBox={`0 0 ${COUNTERS} ${Y_MAX}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          {Y_TICKS.filter((t) => t > 0).map((t) => <line class="fgr-grid" x1="0" x2={COUNTERS} y1={y(t)} y2={y(t)} />)}
+          <line class="fgr-base" x1="0" x2={COUNTERS} y1={y(0)} y2={y(0)} />
+          <line class="fgr-line fgr-line--sl" x1="0" x2={COUNTERS} y1={y(SL_SIZE)} y2={y(SL_SIZE)} />
+          <line class="fgr-line fgr-line--b20" x1="0" x2={COUNTERS} y1={y(B20.size)} y2={y(B20.size)} />
+          <line class="fgr-line fgr-line--b8" x1="0" x2={COUNTERS} y1={y(B8.size)} y2={y(B8.size)} />
+          <path class="fgr-line fgr-line--u" d={stair} />
+        </svg>
+        <span class="fgr-mark fgr-at--u0 fgr-x--first"></span>
+        <span class="fgr-mark fgr-at--umax fgr-x--last"></span>
+        <span class="fgr-mark fgr-mark--cross fgr-at--b8 fgr-x--cross"></span>
+        <span class="fgr-mark fgr-mark--cross fgr-wide-b fgr-at--b20 fgr-x--cross20"></span>
+        <svg class="fgr-arrow fgr-at--b20" viewBox="0 0 8 10" width="8" height="10" aria-hidden="true" focusable="false"><path d="M1 1 7 5 1 9" /></svg>
+        <span class="fgr-lead fgr-x--cross"></span>
+
+        <span class="fgr-l fgr-l--sl fgr-at--sl"><b>Stateless</b>: {fmt(SL_SIZE)}<span class="fgr-wide"> bytes every time, no counter</span></span>
+        <span class="fgr-l fgr-l--umax fgr-at--umax"><span class="fgr-wide"><b>Unbalanced, depth {DEPTH}</b>: ends at </span>{fmt(SF_MAX)}<span class="fgr-wide"> bytes</span></span>
+        <span class="fgr-l fgr-l--u0"><span class="fgr-wide">starts at </span>{fmt(SF_MIN)}</span>
+        <span class="fgr-l fgr-l--b20 fgr-at--b20 fgr-wide"><b>Balanced, depth {B20.depth}</b>: {fmt(B20.size)} bytes, about 1 million signatures</span>
+        <span class="fgr-l fgr-l--b8 fgr-at--b8 fgr-wide"><b>Balanced, depth {B8.depth}</b>: {fmt(B8.size)} bytes, {B8.budget} signatures</span>
+        <span class="fgr-l fgr-l--cross fgr-x--cross fgr-wide">{fmt(B8.size)} bytes at counter {CROSS}: the same as balanced, depth {B8.depth}</span>
+      </div>
+      <div class="fgr-xaxis" aria-hidden="true">{X_TICKS.map((t) => <span class={`fgr-xt fgr-xt--${t}`}>{t}</span>)}</div>
+      <p class="fgr-xtitle">State counter <span class="fgr-xn">(0 is the key's first stateful signature)</span></p>
+    </div>
+
+    <ul class="fgr-key" role="list">
+      <li><svg class="fgr-sample" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true" focusable="false"><line class="fgr-line fgr-line--u" x1="0" x2="28" y1="5" y2="5" /></svg>
+        <span><b>Unbalanced, depth {DEPTH}</b>: {fmt(SF_MIN)} bytes at counter 0, {fmt(SF_MAX)} at counters {DEPTH - 1} and {DEPTH}</span></li>
+      <li><svg class="fgr-sample" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true" focusable="false"><line class="fgr-line fgr-line--b8" x1="0" x2="28" y1="5" y2="5" /></svg>
+        <span><b>Balanced, depth {B8.depth}</b>: {fmt(B8.size)} bytes, {B8.budget} signatures</span></li>
+      <li><svg class="fgr-sample" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true" focusable="false"><line class="fgr-line fgr-line--b20" x1="0" x2="28" y1="5" y2="5" /></svg>
+        <span><b>Balanced, depth {B20.depth}</b>: {fmt(B20.size)} bytes, about 1 million signatures; the line runs on past this chart</span></li>
+      <li><svg class="fgr-sample" viewBox="0 0 28 10" width="28" height="10" aria-hidden="true" focusable="false"><line class="fgr-line fgr-line--sl" x1="0" x2="28" y1="5" y2="5" /></svg>
+        <span><b>Stateless</b>: {fmt(SL_SIZE)} bytes every time, no counter</span></li>
+      <li><span class="fgr-sample fgr-sample--mark" aria-hidden="true"><span class="fgr-mark fgr-mark--cross"></span></span>
+        <span>{fmt(B8.size)} bytes at counter {CROSS}: the same as balanced, depth {B8.depth}</span></li>
+    </ul>
+
+    </div>
+    <ul class="fgr-read" role="list">
+      <li><b class="fe-mono">{fmt(SF_MIN)}</b><span>bytes: the first signature from an unbalanced tree. Each later one is 16 or 17 bytes larger, except the last: the last two are the same size.</span></li>
+      <li><b class="fe-mono">{CROSS} and {CROSS20}</b><span>the counters at which the rising line meets the two balanced sizes, {fmt(B8.size)} and {fmt(B20.size)} bytes. From the next counter on, the unbalanced signature is the larger one.</span></li>
+      <li><b class="fe-mono">{fmt(SF_MAX)} &lt; {fmt(SL_SIZE)}</b><span>the largest stateful signature is still {fmt(SL_SIZE - SF_MAX)} bytes smaller than a stateless one.</span></li>
+    </ul>
+    </div>
+
+    <p class="fe-note fgr-note">Only {fmt(SF_MIN)}, {fmt(SF_MAX)} and {fmt(SL_SIZE)} are printed in the specification. Every other point is computed from the signature layout in <code>shrincs_sign</code>.</p>
+
+    <details class="fgr-data">
+      <summary>The numbers behind the chart</summary>
+      <table class="fe-tbl fgr-tbl">
+        <caption>Unbalanced tree of depth {DEPTH}: signature size at twelve state counters</caption>
+        <thead>
+          <tr><th scope="col" class="fe-num">State counter</th><th scope="col" class="fe-num">Leaf depth</th><th scope="col" class="fe-num">Signature, bytes</th></tr>
+        </thead>
+        <tbody>
+          {TABLE.map((c) => (
+            <tr><th scope="row" class="fe-mono fe-num">{c}</th><td class="fe-mono fe-num">{unbalancedLeaf(c, DEPTH)!.depth}</td><td class="fe-mono fe-num">{fmt(series[c]!)}</td></tr>
+          ))}
+        </tbody>
+      </table>
+      <p class="fe-note fgr-flat">The other three lines are level: balanced, depth {B8.depth}: <b>{fmt(B8.size)}</b> bytes at each of its {B8.budget} counters; balanced,
+        depth {B20.depth}: <b>{fmt(B20.size)}</b> bytes at every counter; stateless: <b>{fmt(SL_SIZE)}</b> bytes every time.</p>
+    </details>
+  </div>
+  <Fragment slot="caption">
+    An unbalanced tree starts smallest and grows with every signature but the last; a balanced tree stays at one size; every stateful size
+    stays under the stateless one. Source: computed from the signature layout in
+    <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>; the specification prints
+    <a href={spec("overview")}>the smallest and the largest</a> and <a href={spec("fxmss_shape_unbalanced")}>the growth rule</a>.
+  </Fragment>
+</Figure>

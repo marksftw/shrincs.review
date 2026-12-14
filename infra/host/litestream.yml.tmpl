@@ -1,0 +1,13 @@
+# Litestream configuration template. install.sh replaces @DB_PATH@, @BACKUP_BUCKET@ and @AWS_REGION@ with validated
+# values from /etc/shrincs/api.env and writes /etc/shrincs/litestream.yml. 60-second sync (03 §2.3 G); the bucket
+# lifecycle also expires backups/web-wal/ after 7 days.
+# UNVERIFIED: key names follow the Litestream 0.3 config format; confirm against the pinned version's docs.
+dbs:
+  - path: @DB_PATH@
+    replicas:
+      - type: s3
+        bucket: @BACKUP_BUCKET@
+        path: backups/web-wal
+        region: @AWS_REGION@
+        sync-interval: 60s
+        retention: 168h
