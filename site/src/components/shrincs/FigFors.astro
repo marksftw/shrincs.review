@@ -1,0 +1,247 @@
+---
+// "A few-time key: one secret from each tree": the specification's toy forest (bip-img/fors.svg: trees of height 2,
+// picks 2, 0 and 1), redrawn with three trees and stepped through: the forest, the public key, the digest picking
+// one leaf per tree, the signature, the verifier's rebuild, and a second signature that shows why the key is
+// few-time. The second pick set (1, 0, 3) and the counts 4, 64 and 2 are this page's example, counted below.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   few-time scheme: resists forgery when a key pair signs several messages; the loss is set by parameters . "FORS", 2514-2518
+//   a key pair is a forest of Merkle trees; each leaf is a hash of a preimage derived by a PRF; the public key is a
+//   hash of all the roots ................................................. "Informal Description" (FORS), 2525-2527
+//   message and randomizer are hashed to one index per tree; the signer reveals that preimage in each tree with its
+//   authentication path ................................................... 2529-2530; `fors_sign`, 2682-2694
+//   signature order per tree: the preimage, then the path, leaf level first . `fors_sign`, 2687-2693
+//   sibling at level j is (index >> j) ^ 1 ................................. `fors_sign`, 2689
+//   the verifier recomputes each root, then the public key (16 bytes) ...... 2531; `fors_pubkey_from_sig`, 2729-2753
+//   the toy: trees of height 2; picks 2, 0, 1 .............................. 2533-2535 and bip-img/fors.svg
+//   each signature reveals one preimage per tree; over many signatures some are reused . 2537-2538
+//   a forger cannot choose which index sets the signer signs, but may search for a message and randomizer whose
+//   index set is covered by earlier signatures ............................. 2540-2543
+//   more and taller trees, or a lower signature limit, make that as unlikely as wanted . 2544
+//   leaves are F of the preimage, inner nodes H, the roots are compressed by T_k . `F`, 953-954; `H`, 975-976; `T_k`, 944-945
+//   real parameters: 10 trees of height 13 ................................. "Stateless Parameters", 419-420
+//   17-byte digest, 13 bits per tree; signature 2,240 = 16 * 10 * (13 + 1) . "Stateless Constants", 452-453; 2529
+//   preimages are derived by PRF, keyed by sk_seed, from the position ...... `fors_sk_gen`, 2578-2586; "Pseudorandom Functions", 1026-1027
+//   the secret key is sk_seed, sk_prf, pk_seed, sl_root, sf_structure, sf_root (no preimages) . `shrincs_keygen`, 3065
+//   one few-time key per leaf of a bottom-layer tree; the digest selects it . "SLH-DSA", 2764, 2767; `slh_dsa_digest_message`, 2796-2799
+//   the few-time public key is recomputed by the verifier and passed to hypertree_verify . `slh_dsa_verify`, 2917-2922
+//   budget: 2^40 signatures under one public key ........................... "Overview", 65-66
+// Not drawn, because the sources give none: any count of signatures per few-time key, any probability.
+// Drawn in HTML and CSS (the only SVG is the edges). Complete without JavaScript: the final step.
+import Stepper from "./Stepper.astro";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the hypertree figure (FigHypertreeWalk), which the drawing names. */
+  treeFig?: number | string;
+}
+const { n, id = "fig-fors", treeFig = 14 } = Astro.props;
+
+// ----- The toy: this drawing only -----
+const TREES = 3;
+const HEIGHT = 2;
+const LEAVES = 2 ** HEIGHT;
+const FIRST = [2, 0, 1]; // the picks in the specification's figure
+const SECOND = [1, 0, 3]; // this page's example
+// ----- The real parameters ("Stateless Parameters", "Stateless Constants") -----
+const REAL = { trees: 10, height: 13, digestBytes: 17, hashBytes: 16, sigBytes: 2240 };
+
+const bits = (v: number) => v.toString(2).padStart(HEIGHT, "0");
+const trees = FIRST.map((pick, t) => {
+  const second = SECOND[t]!;
+  return {
+    t, pick, second,
+    sibLeaf: pick ^ 1, // `fors_sign`: sibling_index = (tree_index >> j) ^ 1, level 0
+    pathInner: pick >> 1, // the node above the picked leaf
+    sibInner: (pick >> 1) ^ 1, // level 1: the node above the other pair
+    shared: pick === second,
+  };
+});
+// Pick sets whose every secret is out after both signatures: one revealed leaf per tree, in any combination.
+const revealed = trees.map((tr) => [...new Set([tr.pick, tr.second])]);
+const covered = revealed.reduce<number[][]>((acc, leaves) => acc.flatMap((set) => leaves.map((l) => [...set, l])), [[]]);
+const same = (a: number[], b: number[]) => a.every((v, i) => v === b[i]);
+const unsigned = covered.filter((set) => !same(set, FIRST) && !same(set, SECOND));
+const possible = LEAVES ** TREES;
+const secretsOut = TREES; // one per tree
+const siblingsOut = TREES * HEIGHT;
+
+// Self-checks: the drawing, the steps and the text alternative are written for exactly this example.
+if (FIRST.length !== TREES || SECOND.length !== TREES) throw new Error("FigFors: one pick per tree");
+if ([...FIRST, ...SECOND].some((p) => !Number.isInteger(p) || p < 0 || p >= LEAVES)) throw new Error("FigFors: a pick is out of range");
+for (const tr of trees) {
+  if (tr.sibLeaf !== (tr.pick % 2 === 0 ? tr.pick + 1 : tr.pick - 1)) throw new Error("FigFors: the sibling of leaf i is leaf i ^ 1");
+  if (tr.sibInner === tr.pathInner || tr.sibInner >> 1 !== 0 || tr.sibLeaf >> 1 !== tr.pathInner) throw new Error("FigFors: the second sibling is the node above the other pair");
+}
+if (trees.filter((tr) => tr.shared).length !== 1) throw new Error("FigFors: the second signature must share exactly one secret with the first");
+if (covered.length !== 4 || unsigned.length !== 2 || possible !== 64) throw new Error("FigFors: the counts of covered pick sets changed");
+if (FIRST.join(" ") !== "2 0 1" || SECOND.join(" ") !== "1 0 3" || unsigned.map((s) => s.join(" ")).join(", ") !== "2 0 3, 1 0 1") throw new Error("FigFors: steps and text alternative are written for picks 2 0 1 and 1 0 3");
+if (REAL.hashBytes * REAL.trees * (REAL.height + 1) !== REAL.sigBytes || Math.ceil((REAL.trees * REAL.height) / 8) !== REAL.digestBytes || 2 ** REAL.height !== 8192) {
+  throw new Error("FigFors: the real parameters do not agree with each other");
+}
+
+const fmt = (v: number) => v.toLocaleString("en-US");
+const steps = [
+  { title: "A forest of secret values",
+    text: `A few-time key is a row of small hash trees, ${TREES} trees of ${LEAVES} leaves here, with a separate secret value under every leaf.` },
+  { title: "All roots, one public key",
+    text: "Each leaf is the hash of its secret, each tree is hashed up to a root, and the roots into one public key." },
+  { title: "The digest picks the leaves",
+    text: `The message digest is cut into one number per tree, here ${FIRST[0]}, ${FIRST[1]} and ${FIRST[2]}, and each number names one leaf.` },
+  { title: "Reveal one secret per tree",
+    text: "The signature is the secret under each named leaf, together with the sibling hashes that lead from that leaf to its root." },
+  { title: "The verifier rebuilds the key",
+    text: "The verifier hashes each revealed secret, climbs to the three roots and hashes them together: the result is this few-time key's public key." },
+  { title: "Why a few times only",
+    text: "A second signature reveals more secrets; a forgery needs a message whose every pick is already revealed, which more and taller trees make improbable." },
+];
+if (steps.length !== 6) throw new Error("FigFors: six steps");
+
+// Edges of one tree, in half-column units across and half-row units down: root row, inner row, leaf row, secret row.
+const X = (level: number, i: number) => (8 / 2 ** level) * (i + 0.5);
+const edge = (l1: number, i1: number, l2: number, i2: number) => ({ x1: X(l1, i1), y1: 2 * l1 + 1, x2: X(l2, i2), y2: 2 * l2 + 1 });
+const treeEdges = [...Array(2).keys()].map((i) => edge(0, 0, 1, i)).concat([...Array(LEAVES).keys()].map((i) => edge(1, i >> 1, 2, i)));
+const secretEdges = [...Array(LEAVES).keys()].map((i) => ({ x1: X(2, i), y1: 5, x2: X(2, i), y2: 7 }));
+const pathEdges = (tr: (typeof trees)[number]) => [edge(0, 0, 1, tr.pathInner), edge(1, tr.pathInner, 2, tr.pick), { x1: X(2, tr.pick), y1: 5, x2: X(2, tr.pick), y2: 7 }];
+
+const alt = `A toy few-time key, drawn small: ${TREES} hash trees side by side, each with a root, two inner nodes, ${LEAVES} leaves numbered 0 to ${LEAVES - 1} and a secret value under every leaf. `
+  + `One hash over the ${TREES} roots gives the few-time public key, ${REAL.hashBytes} bytes. `
+  + `Signature 1: the digest ${FIRST.map(bits).join(" ")} picks leaf ${FIRST[0]} of tree 0, leaf ${FIRST[1]} of tree 1 and leaf ${FIRST[2]} of tree 2. It reveals the secret under each picked leaf and two sibling hashes per tree: `
+  + `${secretsOut} secrets and ${siblingsOut} sibling hashes. From them the verifier recomputes the picked leaves, the nodes above them, the ${TREES} roots and the public key. `
+  + `Signature 2: the digest ${SECOND.map(bits).join(" ")} picks leaves ${SECOND.join(", ")}. It reveals two more secrets and uses the secret under leaf 0 of tree 1 again. `
+  + `After both, ${covered.length} of the ${possible} possible sets of picks have every secret revealed; ${unsigned.length} of them, ${unsigned.map((s) => s.join(" ")).join(" and ")}, were never signed. `
+  + `In SHRINCS the forest is ${REAL.trees} trees of ${(2 ** REAL.height).toLocaleString("en-US")} leaves.`;
+
+const S = { params: spec("stateless-parameters"), consts: spec("stateless-constants"), fors: spec("informal-description-1"), skgen: spec("fors_sk_gen"), slh: spec("slh-dsa"), verify: spec("slh_dsa_verify"), overview: spec("overview"),
+  why: spec("why-not-use-a-standardized-slh-dsa-parameter-set") };
+---
+<Stepper id={id} n={n} title="A few-time key: one secret from each tree" steps={steps} class="ffo">
+  <div class="ff">
+   <div class="ffo-in">
+    <div class="ffo-draw" role="img" aria-label={alt}>
+      <p class="fx-small ffo-small"><b>Drawn small:</b> {TREES} trees of {LEAVES} leaves. In SHRINCS: {REAL.trees} trees of {fmt(2 ** REAL.height)} leaves.</p>
+
+      <div class="ffo-top">
+        <span class="ffo-pkl" data-on="2-"><b>Few-time public key</b><span>{REAL.hashBytes} bytes</span></span>
+        <span class="ffo-pkn" data-on="2-"><span class="ff-node ff-node--path ffo-pkbox" data-on="5-" data-on-keep></span></span>
+        <span class="ffo-pkv" data-on="5-">Recomputed by the verifier. Fig. {treeFig} ties it to the SHRINCS public key.</span>
+        <span class="ffo-stem ffo-stem--top" data-on="2-"></span>
+        <span class="ffo-hash" data-on="2-">one hash over all the roots</span>
+      </div>
+
+      <div class="ffo-forest">
+        <div class="ffo-rl">
+          <span class="ffo-rl-root" data-on="2-">roots</span>
+          <span class="ffo-rl-leaf">leaves: each the hash of its secret</span>
+          <span class="ffo-rl-sec">secret values</span>
+          <span class="ffo-rl-num">leaf number</span>
+        </div>
+        {trees.map((tr) => (
+          <div class="ffo-tree">
+            <span class="ffo-stem" data-on="2-"></span>
+            <svg class="ffo-edges" viewBox="0 0 8 8" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              {secretEdges.map((e) => <line class="fg-edge" {...e} />)}
+              <g data-on="2-">{treeEdges.map((e) => <line class="fg-edge" {...e} />)}</g>
+              {pathEdges(tr).map((e) => <line class="fg-edge steps-draw" data-on="5-" data-on-hide {...e} />)}
+            </svg>
+            <span class="ffo-c ffo-c--root" data-on="2-"><span class="ff-node ff-node--path" data-on="5-" data-on-keep></span></span>
+            {[0, 1].map((i) => (
+              <span class="ffo-c ffo-c--inner" data-on="2-">
+                {i === tr.pathInner && <span class="ff-node ff-node--path" data-on="5-" data-on-keep></span>}
+                {i === tr.sibInner && <span class="ff-node ff-node--auth" data-on="4-" data-on-keep></span>}
+              </span>
+            ))}
+            {[...Array(LEAVES).keys()].map((i) => (
+              <span class="ffo-c">
+                {i === tr.pick ? <span class="ff-node ff-node--path" data-on="5-" data-on-keep></span>
+                  : i === tr.sibLeaf ? <span class="ff-node ff-node--auth" data-on="4-" data-on-keep></span>
+                  : <span class="ff-node"></span>}
+              </span>
+            ))}
+            {[...Array(LEAVES).keys()].map((i) => (
+              <span class="ffo-c">
+                {i === tr.pick ? (
+                  <span class:list={["ff-node", "ff-node--key", "ffo-sec", tr.shared && "ffo-sec--both"]} data-on="4-" data-on-keep><span class="ffo-by">1</span>{tr.shared && <span class="ffo-by" data-on="6-" data-on-hide>2</span>}</span>
+                ) : i === tr.second ? (
+                  <span class="ff-node ff-node--key ffo-sec" data-on="6-" data-on-keep><span class="ffo-by">2</span></span>
+                ) : <span class="ff-node ff-node--secret ffo-sec"></span>}
+              </span>
+            ))}
+            {[...Array(LEAVES).keys()].map((i) => (
+              i === tr.pick ? <span class="ffo-num ffo-num--pick" data-on="3-" data-on-keep>{i}</span> : <span class="ffo-num">{i}</span>
+            ))}
+            <span class:list={["ffo-band", `ffo-band--c${tr.pick}`]} data-on="3-" data-on-hide></span>
+            <span class="ffo-tl">tree {tr.t}</span>
+          </div>
+        ))}
+      </div>
+
+      <div class="ffo-strip" data-on="3-">
+        <p class="ffo-sl"><b>Signature 1.</b> The digest, 2 bits per tree, names one leaf in each tree.</p>
+        <div class="ffo-cells">
+          {trees.map((tr) => <span class="ffo-cell"><span class="ffo-bits">{bits(tr.pick)}</span><span class="ffo-leaf">leaf {tr.pick}</span></span>)}
+        </div>
+      </div>
+      <div class="ffo-strip" data-on="4-">
+        <p class="ffo-sl">It carries {secretsOut} secrets and {siblingsOut} sibling hashes.</p>
+        <div class="ffo-cells">
+          {trees.map(() => (
+            <span class="ffo-cell ffo-cell--sig">
+              <span class="ff-node ff-node--key ffo-mini"></span>
+              {[...Array(HEIGHT).keys()].map(() => <span class="ff-node ff-node--auth ffo-mini"></span>)}
+            </span>
+          ))}
+        </div>
+      </div>
+      <div class="ffo-strip" data-on="6-">
+        <p class="ffo-sl"><b>Signature 2.</b> Another digest names leaves {SECOND[0]}, {SECOND[1]} and {SECOND[2]}.</p>
+        <div class="ffo-cells">
+          {trees.map((tr) => <span class="ffo-cell"><span class="ffo-bits">{bits(tr.second)}</span><span class="ffo-leaf">leaf {tr.second}</span></span>)}
+        </div>
+      </div>
+      <div class="ffo-note" data-on="6-">
+        <p class="ffo-sets"><span>Now also covered:</span>{unsigned.map((set) => <span class="ffo-set is-ring">{set.join(" ")}</span>)}</p>
+        <p>Never signed, yet every secret they need is out. That makes {covered.length} of the {possible} possible sets of picks, counted on this drawing. A forger still has to find a message whose digest names one of them.</p>
+      </div>
+    </div>
+
+    <div class="ff-real ffo-side">
+      <p class="fx-h">What 2<sup>40</sup> means</p>
+      <p>No count is kept for a single few-time key. The whole stateless path is sized so that its security target holds for <b>2<sup>40</sup> signatures</b> under one public key, about 1.1 trillion: a bound, not a counter. <a class="ff-src" href={S.overview}>Overview</a></p>
+      <ul class="ffo-means">
+        <li><b>0.66%</b><span>of that limit would be used by 200 years of full blocks holding nothing but these signatures under one key.</span></li>
+        <li><b>35 years</b><span>is about what reaching it would take at 1,000 signatures a second.</span></li>
+      </ul>
+      <p><a class="ff-src" href={S.why}>Why not use a standardized SLH-DSA parameter set?</a></p>
+    </div>
+   </div>
+   <details class="fx-more">
+      <summary>At full size: the few-time key in SHRINCS (FORS)</summary>
+      <dl class="ff-real-rows">
+        <div class="ff-real-head" aria-hidden="true"><span>Drawn</span><span>In SHRINCS</span></div>
+        <div><dt>{TREES} trees</dt><dd><b>{REAL.trees} trees</b> <a class="ff-src" href={S.params}>Stateless Parameters</a></dd></div>
+        <div><dt>{LEAVES} leaves a tree (height {HEIGHT})</dt><dd><b>{fmt(2 ** REAL.height)} leaves a tree</b> (height {REAL.height}) <a class="ff-src" href={S.params}>Stateless Parameters</a></dd></div>
+        <div><dt>{HEIGHT} digest bits per tree</dt><dd><b>{REAL.height} bits per tree</b>, from a {REAL.digestBytes}-byte digest <a class="ff-src" href={S.consts}>Stateless Constants</a></dd></div>
+        <div><dt>Signature: {secretsOut} secrets, {siblingsOut} sibling hashes</dt><dd><b>{REAL.trees} secrets and {REAL.trees * REAL.height} sibling hashes</b>, {REAL.hashBytes} bytes each: {fmt(REAL.sigBytes)} bytes <a class="ff-src" href={S.consts}>Stateless Constants</a></dd></div>
+        <div><dt>Secrets drawn as stored squares</dt><dd>Each is derived from <code>sk_seed</code> and its position by a keyed hash; the secret key does not hold them <a class="ff-src" href={S.skgen}><code>fors_sk_gen</code></a></dd></div>
+        <div><dt>One few-time key</dt><dd>One under every leaf of every bottom tree of Fig. {treeFig}; the digest picks which one signs <a class="ff-src" href={S.slh}>SLH-DSA</a></dd></div>
+        <div><dt>The public key square</dt><dd>Not in the signature and not in the SHRINCS public key: the verifier recomputes it, and the hypertree signature covers it <a class="ff-src" href={S.verify}><code>slh_dsa_verify</code></a></dd></div>
+      </dl>
+   </details>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw ff-sw--secret" aria-hidden="true"></span>Secret value, known only to the signer</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Secret revealed by signature 1 or 2; marked 1 2 where revealed by both</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hash carried in the signature</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Hash the verifier computes</span>
+    <span><span class="fig-sw ff-sw--ring" aria-hidden="true"></span>Picks covered without being signed</span>
+  </Fragment>
+  <Fragment slot="caption">
+    A few-time key reveals one secret from each tree, and resists forgery even when it signs more than one message.
+    Source: redrawn from <a href={S.fors}>the specification's toy forest</a>, three trees of four leaves; the second signature and the count of covered picks are
+    this page's example; sizes from <a href={S.params}>Stateless Parameters</a>; the limit from <a href={S.overview}>Overview</a>.
+  </Fragment>
+</Stepper>
