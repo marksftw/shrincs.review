@@ -1,0 +1,184 @@
+---
+// "Two tree shapes, chosen at key generation": the unbalanced and the balanced stateful tree side by side, each
+// drawn small with its leaves numbered by the state counter that uses them, over the same eight facts. Static.
+// The trees are toys (depth 5 and depth 3) and say so; every fact row gives the real parameters.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   two shapes, flags 0 and 1; 2 to 255 reserved; one verifier; verification is agnostic to the shape . "Tree Shapes", 2198-2212
+//   unbalanced: left-leaning, a leaf to the right of every level, two at the bottom ............ `FXMSS_SHAPE_UNBALANCED`, 2219-2235
+//   unbalanced: depth + 1 signatures; grows 16 or 17 bytes per signature, except the last, which equals the one
+//   before it (footnote last_two_sigs, 3443); 255 recommended; depth not zero ................... 2239-2245
+//   balanced: all leaves at one depth, so one size; 16 bytes of path per level ................. `FXMSS_SHAPE_BALANCED`, 2250-2269
+//   balanced: each level doubles the budget; any depth up to 64; typical 8 (256) to 20 (about 1 million) . 2270-2274; 406
+//   which leaf a counter uses, in both shapes ................................................... `shrincs_sf_leaf_select`, 3123-3131
+//   budgets and key generation costs (both components included): UXMSS 31 -> 309,054 and 32;
+//   UXMSS 255 -> 425,982 and 256; BXMSS 8 -> 425,982 and 2^8; BXMSS 20 -> 547,649,022 and 2^20 . "Key Generation", 134-145
+//   the quoted words and the uses ................. "Why does the stateful path use "flexible" XMSS?", 329-334
+//   the verifier recomputes the root from the one-time signature, the leaf's position and the path . "FXMSS", 2176-2178; 341
+//   a signature carries the leaf's height and index .............................................. `shrincs_sign`, 3237
+//   the shape and depth are two bytes stored in the secret key .................................. "FXMSS", 2181-2192
+//   548 and 4,619 .................................................................................. "Overview", 87
+// Computed here, not printed in the specification: 660 and 854 (balanced, depths 8 and 20), from the signature layout
+// in `shrincs_sign`, 3233-3237. The figure marks them "computed".
+// Not shown, on purpose: a largest stateful budget, custom shapes, depth 0, any prototype's wallet depth.
+import Figure from "../Figure.astro";
+import { spec } from "./links.ts";
+import { HASH_BYTES, SF_MAX, SF_MIN, balancedLeaf, fmt, sfSize, unbalancedLeaf } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-shapes" } = Astro.props;
+
+// ---- Unbalanced, drawn at depth 5: a grid of 7 columns and 6 rows. A node at (depth, index) sits one column left of
+// its parent when it continues the spine (index 0) and one column right when it is a leaf (index 1).
+const U_DEPTH = 5;
+const U_ROOT_COL = U_DEPTH + 1;
+const uCell = (depth: number, index: number) => ({ col: U_ROOT_COL - depth + 2 * index, row: depth + 1 });
+const uRoot = uCell(0, 0);
+const uSpine = Array.from({ length: U_DEPTH - 1 }, (_, i) => ({ depth: i + 1, ...uCell(i + 1, 0) }));
+const uLeaves = Array.from({ length: U_DEPTH + 1 }, (_, c) => { const leaf = unbalancedLeaf(c, U_DEPTH)!; return { counter: c, ...leaf, ...uCell(leaf.depth, leaf.index) }; });
+const mid = (p: { col: number; row: number }) => ({ x: p.col - 0.5, y: p.row - 0.5 });
+const line = (a: { col: number; row: number }, b: { col: number; row: number }) => ({ x1: mid(a).x, y1: mid(a).y, x2: mid(b).x, y2: mid(b).y });
+const uParent = (depth: number) => (depth === 1 ? uRoot : uSpine[depth - 2]!);
+const uEdges = [...uSpine.map((s) => line(uParent(s.depth), s)), ...uLeaves.map((l) => line(uParent(l.depth), l))];
+
+// ---- Balanced, drawn at depth 3: level 0 is the root, level 3 the leaves; node i has children 2i and 2i + 1.
+const B_DEPTH = 3;
+const B_LEAVES = 2 ** B_DEPTH;
+const bNodes: { level: number; index: number }[] = [];
+for (let level = 0; level <= B_DEPTH; level++) for (let index = 0; index < 2 ** level; index++) bNodes.push({ level, index });
+const bx = (level: number, index: number) => ((2 * B_LEAVES) / 2 ** level) * (index + 0.5);
+const by = (level: number) => 2 * level + 1;
+const bEdges = bNodes.filter((nd) => nd.level > 0).map((nd) => ({ x1: bx(nd.level - 1, nd.index >> 1), y1: by(nd.level - 1), x2: bx(nd.level, nd.index), y2: by(nd.level) }));
+
+// ---- The facts. Each cell is authored text with at most <sup>, <b> and <q>; numbers come from the constants below.
+const KEYGEN = { u31: 309054, u255: 425982, b8: 425982, b20: 547649022 }; // "Key Generation" table, 138-145
+const rows = [
+  { label: "Where the leaves are",
+    u: "One leaf hangs off every level of a left-leaning spine, two at the bottom",
+    b: "All leaves at the same depth" },
+  { label: "Which leaf a counter uses",
+    u: "Counter 0 the shallowest, each next one a level deeper; the last one is the bottom-left leaf, level with the one before it",
+    b: "Counter c uses leaf c, counted from the left" },
+  { label: "Stateful signatures per key",
+    u: "<b>depth + 1</b>: 32 at depth 31, 256 at depth 255",
+    b: "<b>2<sup>depth</sup></b>: 256 at depth 8, about 1 million at depth 20" },
+  { label: "Signature size",
+    u: `<b>Grows with use</b>: ${fmt(SF_MIN)} bytes first, then 16 or 17 more each time except the last, up to ${fmt(SF_MAX)} at depth 255`,
+    b: `<b>The same every time</b>, set by the depth, ${HASH_BYTES} bytes of sibling hash per level: ${fmt(sfSize(8))} at depth 8, ${fmt(sfSize(20))} at depth 20 (computed)` },
+  { label: "Depth",
+    u: "1 to 255; 255 recommended for most uses",
+    b: "1 to 64; typically 8 to 20" },
+  { label: "Key generation, both paths, in SHA-256 compressions",
+    u: `${fmt(KEYGEN.u31)} at depth 31; ${fmt(KEYGEN.u255)} at depth 255`,
+    b: `${fmt(KEYGEN.b8)} at depth 8; ${fmt(KEYGEN.b20)} at depth 20` },
+  { label: "In the specification's words",
+    u: "<q>Sign only a few times</q>; <q>Compact, grows with use</q>",
+    b: "<q>Sign many times</q>; <q>Larger, fixed-size</q>" },
+  { label: "Uses the specification names",
+    u: "Personal wallets; single-use certification; cooperative signing",
+    b: "Address reuse; L2 protocols; persistent identity" },
+];
+
+// ---- Self-checks.
+if (uLeaves.length !== U_DEPTH + 1 || B_LEAVES !== 2 ** B_DEPTH || bNodes.length !== 2 * B_LEAVES - 1) throw new Error("FigShapes: the drawn trees do not have depth + 1 and 2^depth leaves");
+// Unbalanced: counter c below the depth is a right-hand leaf at depth c + 1; the last counter is the bottom-left leaf.
+for (const l of uLeaves) {
+  const want = l.counter < U_DEPTH ? { depth: l.counter + 1, index: 1 } : { depth: U_DEPTH, index: 0 };
+  if (l.depth !== want.depth || l.index !== want.index) throw new Error("FigShapes: unbalanced leaf order is wrong");
+}
+if (new Set([uRoot, ...uSpine, ...uLeaves].map((p) => `${p.col},${p.row}`)).size !== 1 + uSpine.length + uLeaves.length) throw new Error("FigShapes: two unbalanced nodes share a cell");
+if (Math.min(...uLeaves.map((l) => l.col)) !== 1 || Math.max(...uLeaves.map((l) => l.col)) !== U_DEPTH + 2) throw new Error("FigShapes: the unbalanced tree does not fit its grid");
+// Balanced: counter c is leaf c from the left, and every leaf has the same depth.
+for (let c = 0; c < B_LEAVES; c++) { const l = balancedLeaf(c, B_DEPTH)!; if (l.index !== c || l.depth !== B_DEPTH) throw new Error("FigShapes: balanced leaf order is wrong"); }
+if (sfSize(8) !== 660 || sfSize(20) !== 854 || sfSize(1) !== SF_MIN || sfSize(255) !== SF_MAX) throw new Error("FigShapes: sizes do not follow from the signature layout");
+// The budgets in the text, counted from the leaf-selection rule: 32 and 256 unbalanced, 256 and 1,048,576 balanced.
+const uBudget = (d: number) => Array.from({ length: d + 2 }, (_, c) => unbalancedLeaf(c, d)).filter(Boolean).length;
+if (uBudget(31) !== 32 || uBudget(255) !== 256 || !balancedLeaf(255, 8) || balancedLeaf(256, 8) || !balancedLeaf(1_048_575, 20) || balancedLeaf(1_048_576, 20)) throw new Error("FigShapes: a budget in the text is wrong");
+
+const uAlt = `An unbalanced tree drawn at depth ${U_DEPTH}. A spine of inner nodes runs from the root down and to the left. One leaf hangs to the right of every level: `
+  + `leaf 0 at depth 1, leaf 1 at depth 2, leaf 2 at depth 3, leaf 3 at depth 4 and leaf 4 at depth 5. Leaf 5 is the left-hand leaf at depth 5, beside leaf 4. Each number is the state counter that uses the leaf.`;
+const bAlt = `A balanced tree drawn at depth ${B_DEPTH}: a root, two inner nodes, four inner nodes and ${B_LEAVES} leaves in one row, numbered 0 to ${B_LEAVES - 1} from the left. Each number is the state counter that uses the leaf.`;
+// Four rows stay beside the trees; the other four are folded away under the drawing.
+const SHOWN = ["Stateful signatures per key", "Signature size", "Depth", "In the specification's words"];
+const shown = rows.filter((r) => SHOWN.includes(r.label));
+const folded = rows.filter((r) => !SHOWN.includes(r.label));
+if (shown.length !== 4 || folded.length !== 4) throw new Error("FigShapes: four rows are shown and four folded");
+const cols = [
+  { key: "u" as const, name: "Unbalanced", tag: "Shape flag 0 · UXMSS", toy: `depth ${U_DEPTH}, ${U_DEPTH + 1} signatures.` },
+  { key: "b" as const, name: "Balanced", tag: "Shape flag 1 · BXMSS", toy: `depth ${B_DEPTH}, ${B_LEAVES} signatures.` },
+];
+---
+<Figure id={id} n={n} title="Two tree shapes, chosen at key generation" class="fsh">
+  <div class="fe">
+    <div class="fsh-cmp">
+      <div class="fsh-heads" aria-hidden="true">
+        {shown.map((r) => <span class="fsh-rh">{r.label}</span>)}
+      </div>
+      {cols.map((c) => (
+        <div class="fsh-col">
+          <p class="fsh-head"><span class="fe-label">{c.tag}</span><span class="fsh-name">{c.name}</span></p>
+          {c.key === "u" ? (
+            <div class="fsh-art">
+              <div class="fsh-tree fsh-tree--u" role="img" aria-label={uAlt}>
+                <svg class="fsh-edges" viewBox={`0 0 ${U_DEPTH + 2} ${U_DEPTH + 1}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  {uEdges.map((e) => <line class="fg-edge" {...e} />)}
+                </svg>
+                <span class:list={["fsh-n", `fsh-c${uRoot.col}`, `fsh-r${uRoot.row}`]}><span class="fe-node fe-node--root"></span></span>
+                {uSpine.map((s) => <span class:list={["fsh-n", `fsh-c${s.col}`, `fsh-r${s.row}`]}><span class="fe-node fe-node--inner"></span></span>)}
+                {uLeaves.map((l) => <span class:list={["fsh-n", `fsh-c${l.col}`, `fsh-r${l.row}`]}><span class="fe-leaf fe-leaf--unused fe-leaf--sm">{l.counter}</span></span>)}
+              </div>
+            </div>
+          ) : (
+            <div class="fsh-art">
+              <div class="fsh-tree fsh-tree--b" role="img" aria-label={bAlt}>
+                <svg class="fsh-edges" viewBox={`0 0 ${2 * B_LEAVES} ${2 * (B_DEPTH + 1)}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  {bEdges.map((e) => <line class="fg-edge" {...e} />)}
+                </svg>
+                {bNodes.map((nd) => (
+                  <span class:list={["fsh-n", `fsh-l${nd.level}`]}>
+                    {nd.level === B_DEPTH
+                      ? <span class="fe-leaf fe-leaf--unused fe-leaf--sm">{nd.index}</span>
+                      : <span class:list={["fe-node", nd.level === 0 ? "fe-node--root" : "fe-node--inner"]}></span>}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          <p class="fx-small fsh-toy"><b>Drawn small:</b> {c.toy}</p>
+          <dl class="fsh-facts">
+            {shown.map((r) => <div class="fsh-row"><dt>{r.label}</dt><dd set:html={r[c.key]} /></div>)}
+          </dl>
+        </div>
+      ))}
+    </div>
+    <p class="fsh-strip">
+      <b>One verifier for both.</b> A signature names the height and index of its leaf; the verifier recomputes the root from there and never needs to know the
+      shape. The shape and depth are two bytes in the secret key. Flags 2 to 255 are reserved.
+    </p>
+    <details class="fx-more">
+      <summary>More on the two shapes: leaf order, key generation cost, uses</summary>
+      <dl class="fev-full">
+        {folded.map((r) => (
+          <div class="fev-full-row">
+            <dt>{r.label}</dt>
+            <dd><b>Unbalanced.</b> <span set:html={r.u} /></dd>
+            <dd><b>Balanced.</b> <span set:html={r.b} /></dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Numbered square: a leaf, one one-time key, numbered by the state counter that uses it</span>
+    <span><span class="fig-sw fig-sw--plain fe-sw--small" aria-hidden="true"></span>Empty square: an inner node or the root</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The shape of the stateful tree is the signer's choice at key generation: unbalanced for small first signatures, balanced for a larger budget at one size.
+    Source: <a href={spec("tree-shapes")}>Tree Shapes</a>; budgets and costs from the <a href={spec("key-generation")}>Key Generation</a> table; the quoted words from
+    <a href={spec("why-does-the-stateful-path-use-flexible-xmss")}>its rationale</a>; the two balanced sizes computed from <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
+  </Fragment>
+</Figure>
