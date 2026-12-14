@@ -1,0 +1,71 @@
+Verification extremes across the paths of one idealized key
+FND-000231  |  R1  |  Supplement to the deterministic example
+
+The model is optional. The fixed-input calculation in top_layer.py uses
+actual SHA-256 and needs none of the distributional assumptions below.
+
+1. A bound without independence between paths
+
+Assume that on any particular path the five 128-bit messages are jointly
+uniform. Label the path by its position, before observing any messages.
+The five messages are the FORS public key and four non-top XMSS roots.
+Many paths share some of these values.
+
+Let a_c count the ways that 32 complemented hexadecimal digits sum to c.
+It is the coefficient of x^c in (1 + x + ... + x^15)^32. Group by
+
+    b(c) = floor(c / 16) + floor(c / 256)
+    n_j  = sum of a_c over c with b(c) = j
+    P(z) = sum of n_j z^j,  0 <= j <= 31.
+
+The total work is 467 + 15 s, where s is the sum of the five scores b.
+Hence [z^s] P(z)^5 counts the tuples for that cost on one path. There are
+2^640 tuples. As checks, P(1) = 2^128, n_16 = 0, n_31 = 1 and n_0 equals
+binomial(47,15) = 751616304549. The last count follows by adding one
+slack variable to a sum of 32 nonnegative digits bounded in total by 15.
+
+Even granting access to all 2^45 positions, a union bound puts the chance
+of a path costing 2792 at most at 2^(45-640) = 2^-595. For 467 the bound
+is binomial(47,15)^5 times as large. Neither calculation requires
+independence between different paths.
+
+For a less extreme interval, sum the coefficients of P(z)^5 for s < 30
+or s > 120. This integer is less than 2^529. Multiplication by 2^45 and
+division by 2^640 give a probability below 2^-66 that any position has
+cost outside [917,2267]. The base-2 logarithm of the union bound is about
+-66.47962. The integer comparison in path_counts.py precedes rounding.
+
+2. Shared ancestors and the distribution of extrema
+
+Now assume independent uniform labels at distinct edges, retaining the
+same label wherever paths share an edge. Look down from the top of a
+512-way tree of depth five. Its edges carry the four levels of child
+XMSS roots followed by the FORS public keys. The edge scores have
+probabilities p_j = n_j / 2^128. Let M_d(t) be the probability that the
+largest score sum across all paths of depth d is at most integer t.
+
+    M_0(t) = 1 if t >= 0 and 0 otherwise
+    M_d(t) = (sum over j of p_j M_(d-1)(t-j))^512
+
+Each child contributes one random edge and one subtree. Conditioning on
+the edge gives the sum. Requiring all 512 child subtrees to satisfy the
+threshold gives the power. This order preserves shared path prefixes.
+For the minimum use the same recurrence with scores 31-j. If R is the
+maximum of the reflected sums, the original minimum is 155-R.
+
+Event                           Probability, rounded to six decimals
+minimum cost <= 1142            0.339228
+minimum cost <= 1157            0.890636
+maximum cost <= 2027            0.488903
+maximum cost <= 2042            0.890932
+
+The two medians across ideal trees are therefore 1157 and 2042.
+path_counts.py evaluates the recurrence twice with integer arithmetic,
+rounding each step down and up on a grid of spacing 10^-42. All operations
+are monotone on the nonnegative inputs. The resulting brackets have width
+below 10^-24 before display rounding.
+
+These are extrema over all positions in a random tree. They make no claim
+about a sample of observed signatures, the effort to select a position,
+a specially chosen key, real SHA-256 probabilities or arbitrary verifier
+inputs. In particular they cannot justify a smaller validation budget.
