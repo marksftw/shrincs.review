@@ -1,0 +1,45 @@
+---
+// The "independence and conflicts" part of /about/. With `standalone` it is the whole of /about/independence/:
+// the title becomes the page's h1 and every heading below it moves up one level.
+import "../../styles/pages-info.css";
+import Person from "../Person.astro";
+import Time from "../Time.astro";
+import { repo } from "../../lib/data.ts";
+import { repoUrl } from "../../lib/config.ts";
+import { plural } from "../../lib/format.ts";
+
+interface Props { standalone?: boolean }
+const { standalone = false } = Astro.props;
+const Title = standalone ? "h1" : "h2";
+const Sub = standalone ? "h2" : "h3";
+const conflicts = repo.governance.conflicts;
+---
+<section class:list={[!standalone && "section"]} aria-labelledby="independence" data-about="independence">
+  <Title id="independence">Independence and conflicts</Title>
+  <p class="callout" data-sponsorship>shrincs.review is a free, non-commercial public-good resource. No funder or host has editorial control, dispatch priority, or verdict privilege.</p>
+  <p>Whoever pays for hosting does not choose tasks, order the queue, review findings, decide outcomes or approve what is published. The code and content live in the <code>shrincsnet</code> GitHub organisation, on GitHub Enterprise Cloud.</p>
+
+  <Sub id="independence-policy">Independence policy</Sub>
+  <div class="prose">
+    <ul>
+      <li>The review is independent of the SHRINCS authors. People in the conflicts register below (SHRINCS authors and authors of author-side artifacts under review) never count toward a quorum on SHRINCS findings and never hold a deciding role over them. Maintainers curate the register.</li>
+      <li>They may still submit findings, answer questions, and post an author response, which finding pages show in a separate, labelled block.</li>
+      <li>Nobody reviews, approves, appeals for or votes on their own work, and two reviewers on one finding are always different people.</li>
+      <li>No SHRINCS author is ever notified automatically; the public feeds are the channel for everyone.</li>
+    </ul>
+    <p>Contributors make no self-declarations. Report someone missing from the register, or someone reviewing their own work, with the <a href={`${repoUrl()}/issues/new/choose`}>conflict-of-interest issue form</a>.</p>
+  </div>
+
+  <Sub id="conflicts-register">Conflicts register</Sub>
+  <p class="list-count" data-conflict-count><strong>{plural(conflicts.length, "entry", "entries")}</strong> in <code>governance/conflicts.yaml</code>.</p>
+  {conflicts.length === 0 ? <p class="empty">The conflicts register is empty.</p> : (
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Conflicts register">
+      <table data-conflicts>
+        <thead><tr><th scope="col">Person</th><th scope="col">Relationship</th><th scope="col">Source</th><th scope="col">Recorded</th></tr></thead>
+        <tbody>{conflicts.map((c) => (
+          <tr><th scope="row">{typeof c.id === "number" ? <Person id={c.id} /> : c.login ?? c.name ?? "not named"}</th><td class="pi-wide">{c.relationship}</td><td>{String(c.source ?? "").startsWith("https://") ? <a href={String(c.source)} rel="ugc nofollow noopener">source</a> : String(c.source ?? "")}</td><td><Time iso={String(c.date ?? "")} /></td></tr>
+        ))}</tbody>
+      </table>
+    </div>
+  )}
+</section>
