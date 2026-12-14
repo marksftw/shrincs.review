@@ -1,0 +1,11 @@
+---
+// The old address of a section that now lives on /about/ (owner amendment 6). Same content, from the same
+// component; the layout adds the back link, and the canonical link points at the section's anchor.
+import "../../styles/pages-info.css";
+import Base from "../../layouts/Base.astro";
+import Licenses from "../../components/about/Licenses.astro";
+---
+<Base title="Licences" canonical="/about/#licenses" description="The MIT licence of project work, how SHRINCS material is cited, and the licence of each pinned artifact.">
+  <div class="pi-alone"><Licenses standalone /></div>
+  <p class="note pi-alone-more" data-about-more>This is one section of <a href="/about/#licenses">About shrincs.review</a>.</p>
+</Base>

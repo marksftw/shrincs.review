@@ -1,0 +1,48 @@
+#cloud-config
+# Egress proxy boot (modules/egress-proxy). Stock Ubuntu 24.04 LTS arm64. No secrets in user data.
+# bootcmd, before apt:
+# 1. No sshd: Ubuntu 24.04 socket-activates it (ssh.socket), so both units are masked (03 §2.3 A; ADR 5071).
+# 2. Once per instance: a policy-rc.d that forbids service starts, so the squid package does NOT start with
+#    Ubuntu's default squid.conf (which answers 403 to every client and made clients think the proxy was ready).
+#    Port 3128 stays closed until runcmd starts squid with the rendered allow-list (ADR 5070).
+# 3. Wait (bounded, 10 minutes) for a real 2xx/3xx from the apt archive through the IGW.
+bootcmd:
+  - [sh, -c, "systemctl disable --now ssh.socket ssh.service; systemctl mask ssh.socket ssh.service; true"]
+  - [cloud-init-per, instance, shrincs-policy-rc, sh, -c, "printf '#!/bin/sh\\n# shrincs first boot: no service starts until squid.conf is in place\\nexit 101\\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sbin/policy-rc.d"]
+  - [sh, -c, "for i in $(seq 120); do curl -fsS -o /dev/null --max-time 5 http://ports.ubuntu.com/ubuntu-ports/dists/noble-updates/InRelease && exit 0; sleep 5; done; echo 'egress-proxy: apt archive not reachable after 10 minutes' >&2; exit 1"]
+package_update: true
+package_upgrade: false
+packages:
+%{ for name, version in packages ~}
+  - [${jsonencode(name)}, ${jsonencode(version)}]
+%{ endfor ~}
+write_files:
+  # Faster, bounded apt on first boot (session 4: the proxy's first boot took ~17 min, mostly apt). Index metadata
+  # only: no translations, AppStream (DEP-11) or command-not-found indexes, retries and a timeout per request.
+  # Package selection and the version pins are unchanged. Written before cloud-init's package step runs.
+  - path: /etc/apt/apt.conf.d/90shrincs-boot
+    owner: root:root
+    permissions: "0644"
+    content: |
+      Acquire::Languages "none";
+      Acquire::Retries "5";
+      Acquire::http::Timeout "30";
+      Acquire::IndexTargets::deb::DEP-11::DefaultEnabled "false";
+      Acquire::IndexTargets::deb::DEP-11-icons::DefaultEnabled "false";
+      Acquire::IndexTargets::deb::DEP-11-icons-hidpi::DefaultEnabled "false";
+      Acquire::IndexTargets::deb::CNF::DefaultEnabled "false";
+  - path: /etc/squid/squid.conf
+    owner: root:root
+    permissions: "0644"
+    defer: true
+    content: ${jsonencode(squid_conf)}
+  - path: /usr/local/sbin/shrincs-check-no-ssh
+    owner: root:root
+    permissions: "0755"
+    content: ${jsonencode(check_no_ssh_script)}
+# Squid starts only with the rendered allow-list: drop policy-rc.d, check the config, verify the pinned package,
+# then enable + (re)start. A parse failure leaves squid stopped (clients see "connection refused" = not ready).
+runcmd:
+  - [rm, -f, /usr/sbin/policy-rc.d]
+  - [sh, -c, ${jsonencode(join(" && ", concat(["set -e"], [for name, version in packages : "test \"$(dpkg-query -W -f='$${Version}' ${name})\" = ${jsonencode(version)}"], ["squid -k parse -f /etc/squid/squid.conf", "systemctl enable squid", "systemctl restart squid", "echo 'egress-proxy: squid started with the shrincs allow-list'"])))}]
+  - [/usr/local/sbin/shrincs-check-no-ssh]
