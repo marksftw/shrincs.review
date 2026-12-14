@@ -1,0 +1,20 @@
+node_modules/
+dist/
+.astro/
+site/dist/
+test-results/
+playwright-report/
+coverage/
+# findings/coverage/ holds coverage notes (area-review template); keep it tracked.
+!/findings/coverage/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.env
+.env.*
+*.pem
+*.key
+/tmp/
+.DS_Store
+.claude/
