@@ -1,0 +1,192 @@
+# Site build and publish on `main` (03 §2.3 A, §2.3 E; T-25).
+#
+# - `build` runs repo code (Astro, content) with a read-only GITHUB_TOKEN and no secrets; merged content is still
+#   untrusted, so this job holds no write power; it hands its output on as the workflow artifact `site` (site.tgz).
+# - `site-publish` runs NO repo code: no checkout, no install. It downloads the artifact, creates a GitHub
+#   Artifact Attestation for site.tgz and updates the single rolling release `site-current` with
+#   site.tgz, the Sigstore bundle (site.tgz.sigstore.json) and site-current.json {sha, run_id, digest}.
+#   The bundle sits next to the tarball so the site-deployer Lambda can verify it with only `contents:read`.
+#   It replaces release assets only. It never moves the `site-current` git tag, which Ruleset T1 protects with
+#   maintainers as the only bypass (ADR 5091). The release (and so the tag) is created once, by the first run before
+#   T1 is applied or by a maintainer.
+#
+# Repository variables (Settings > Variables; none are secrets):
+#   SITE_ORIGIN    https origin the site is built for (default https://staging.shrincs.review until launch)
+#   CONTENT_REPO   owner/repo of the content repo (default: this repository)
+#   PLATFORM_REPO  owner/repo of the platform repo (default: this repository)
+#   API_SNAPSHOT_URL  public URL of GET /api/v1/snapshot (production: https://shrincs.review/api/v1/snapshot); must
+#                  be https and end in /api/v1/snapshot, or the build fails at once
+#   SITE_ALLOW_EMPTY_SNAPSHOT  "true" only for the very first build of an empty project (see below)
+#   SITE_SCHEDULE_ENABLED  enable after deploying schedule support in webhook-ingest and site-deployer
+#
+# API snapshot (owner decision 2026-12-12, ADR 5097; scripts/ops/site-snapshot-source.ts):
+#   valid API snapshot at most five minutes old        -> build with it
+#   only older valid data available                    -> warn and use the newer of the API and published snapshots
+#   fetch fails or snapshot invalid, last good exists  -> build with the snapshot the published site was built from
+#                                                         (site-current site.tgz, _build/api-snapshot.json), warn
+#                                                         "Stale API snapshot" and publish; pages show its older time
+#   neither                                            -> fail; nothing is published, the live site stays as it is
+#   API_SNAPSHOT_URL unset                             -> fail
+#   API_SNAPSHOT_URL not https://…/api/v1/snapshot     -> fail at once (no fallback: fix the variable)
+# The empty snapshot replaces "fail" only when explicitly allowed: no SITE_ORIGIN variable (an unconfigured
+# project) or SITE_ALLOW_EMPTY_SNAPSHOT=true. Never set either in production.
+name: site
+
+on:
+  push:
+    branches:
+      - main
+    # A push that only adds or changes review records does not rebuild the site: on 2026-12-13 that was a build and a
+    # publish about once a minute, four minutes each. Records reach the site with the scheduled build below (set the
+    # repository variable SITE_SCHEDULE_ENABLED to true) or with the next push that touches anything else.
+    paths-ignore:
+      - "graveyard/**"
+      - "reviews/**"
+      - "findings/**"
+      - "graph/**"
+  # Manual rebuild (e.g. after the SITE_ORIGIN variable changes at launch). Both jobs refuse any ref but main.
+  workflow_dispatch:
+  schedule:
+    - cron: "3,13,23,33,43,53 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.SITE_SCHEDULE_ENABLED == 'true')
+    runs-on: ${{ vars.CI_PLATFORM_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    concurrency:
+      group: site-build-${{ github.event_name }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: read
+    env:
+      # Room to grow: the runner has 16 GB and Node's default heap is about 4 GB; the site passed 500 MiB on 2026-12-13.
+      NODE_OPTIONS: --max-old-space-size=12288
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      # No repo code runs in this step; it is the only one with the (read-only) token. The last published site
+      # carries the snapshot it was built from, the fallback when the API is unreachable.
+      - name: download the published site (last good API snapshot)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/last-good"
+          gh release download site-current --repo "$REPO" --pattern site-current.json --pattern site.tgz --dir "$RUNNER_TEMP/last-good" \
+            || echo "::notice::no site-current release to fall back on"
+      # Before install, so a malformed API_SNAPSHOT_URL fails fast. Node builtins only.
+      - name: resolve API snapshot (fresh, else last good, else fail)
+        env:
+          API_SNAPSHOT_URL: ${{ vars.API_SNAPSHOT_URL }}
+          SITE_ORIGIN_VAR: ${{ vars.SITE_ORIGIN }}
+          SITE_ALLOW_EMPTY_SNAPSHOT: ${{ vars.SITE_ALLOW_EMPTY_SNAPSHOT }}
+        run: bun scripts/ops/site-snapshot-source.ts --out "$RUNNER_TEMP/api-snapshot.json" --last-good "$RUNNER_TEMP/last-good"
+      - name: install
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: build
+        env:
+          SITE_ORIGIN: ${{ vars.SITE_ORIGIN || 'https://staging.shrincs.review' }}
+          CONTENT_REPO: ${{ vars.CONTENT_REPO || github.repository }}
+          PLATFORM_REPO: ${{ vars.PLATFORM_REPO || github.repository }}
+        run: bun run build
+      # The snapshot travels with the site, so the next build can fall back on it. It is the public API's data.
+      - name: embed the API snapshot this build used
+        run: if [ -n "${API_SNAPSHOT:-}" ]; then install -D -m 0644 "$API_SNAPSHOT" site/dist/_build/api-snapshot.json; fi
+      - name: pack site.tgz
+        run: tar -C site/dist --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - . | gzip -n -9 > site.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  site-publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.SITE_SCHEDULE_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: site-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write # the site-current release only
+      id-token: write # Sigstore signing certificate for the attestation
+      attestations: write # store the attestation on GitHub
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+      - name: digest
+        id: digest
+        run: echo "sha256=$(sha256sum site.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest
+        with:
+          subject-path: site.tgz
+      - name: update the site-current release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          DIGEST: ${{ steps.digest.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE" site.tgz.sigstore.json
+          printf '{"sha":"%s","run_id":%s,"digest":"sha256:%s"}\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$DIGEST" > site-current.json
+          if assets="$(gh release view site-current --repo "$REPO" --json assets --jq '.assets | length')"; then
+            # Only move forward: publish when this commit is ahead of the published one, or is the same commit
+            # rebuilt with a different site.tgz (e.g. a workflow_dispatch after SITE_ORIGIN changed). Refuse
+            # anything behind or diverged (a newer run won the race).
+            # A maintainer can bootstrap an empty release under T1. A partial release must have a valid pointer.
+            if [ "$assets" != 0 ]; then
+              gh release download site-current --repo "$REPO" --pattern site-current.json --output previous.json --clobber
+              jq -se 'length == 1 and (.[0] |
+                (.sha | test("^[0-9a-f]{40}$")) and
+                (.digest | test("^sha256:[0-9a-f]{64}$")) and
+                (.run_id | type == "number" and . > 0 and . <= 9007199254740991 and . == floor))' previous.json > /dev/null ||
+                { echo "::error::site-current pointer is invalid"; exit 1; }
+              prev="$(jq -r .sha previous.json)"
+              prev_digest="$(jq -r .digest previous.json)"
+              prev_run="$(jq -r '.run_id | floor' previous.json)"
+              if [ "$GITHUB_RUN_ID" -le "$prev_run" ]; then
+                echo "::notice::run $GITHUB_RUN_ID is not newer than published run $prev_run; not publishing"
+                exit 0
+              fi
+              if [ "$prev" = "$GITHUB_SHA" ]; then
+                if [ "$prev_digest" = "sha256:$DIGEST" ]; then
+                  echo "::notice::site.tgz for $GITHUB_SHA is unchanged; not publishing"
+                  exit 0
+                fi
+              else
+                status="$(gh api "repos/$REPO/compare/$prev...$GITHUB_SHA" --jq .status)"
+                if [ "$status" != "ahead" ]; then
+                  echo "::notice::$GITHUB_SHA is $status relative to published $prev; not publishing"
+                  exit 0
+                fi
+              fi
+            fi
+          else
+            # First publish only. Creating the release creates the tag, which Ruleset T1-protected-tags-site-current
+            # blocks for this token (its only bypass is the maintainers team). Once T1 is on, a maintainer creates
+            # the release once (docs/runbooks/creating-main.md) and this branch is never taken again.
+            gh release create site-current --repo "$REPO" --target "$GITHUB_SHA" --title site-current \
+              --notes "Rolling pointer to the current site build. site-current.json names the commit; the tag does not move. Verify with: gh attestation verify site.tgz --repo $REPO" \
+              --prerelease --latest=false \
+              || { echo "::error::cannot create the site-current release (tag ruleset T1?): a maintainer must create it once, see docs/runbooks/creating-main.md"; exit 1; }
+          fi
+          # Pointer last: the deployer cross-checks digest and attestation, so a half-updated release fails closed.
+          # Only release assets change; the site-current git tag is never moved (ADR 5091).
+          gh release upload site-current site.tgz site.tgz.sigstore.json --repo "$REPO" --clobber
+          gh release upload site-current site-current.json --repo "$REPO" --clobber
