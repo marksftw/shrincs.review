@@ -1,0 +1,250 @@
+import { Context, Effect, Schema, type Types } from "effect";
+import { HttpRouter, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { schemaFailurePath } from "./http-schema-path.ts";
+import type { AuthCancellation } from "./auth.ts";
+import { ApiError, notFound, randomToken } from "./util.ts";
+
+/** Request metadata shared by the rate limiter, cache and authenticated handlers. */
+export interface TaskRequest {
+  readonly request: Request;
+  readonly cancellation?: AuthCancellation;
+  readonly headers: HttpServerRequest.HttpServerRequest["headers"];
+  readonly path: string;
+  readonly query: URLSearchParams;
+  readonly requestId: string;
+}
+
+/** Set once by the global middleware, including for unmatched routes. */
+export const CurrentRequest = Context.Service<TaskRequest>("TaskApi.CurrentRequest");
+
+function apiError(error: unknown): ApiError {
+  if (error instanceof ApiError) return error;
+  if (HttpServerError.isHttpServerError(error) && error.reason._tag === "RouteNotFound") return notFound("route");
+  const path = schemaFailurePath(error);
+  if (path !== undefined) console.error("http.schema_mismatch", path);
+  else console.error(error);
+  return new ApiError("unavailable", "internal-error");
+}
+
+function errorResponse(error: unknown) {
+  const e = apiError(error);
+  return HttpServerResponse.raw(JSON.stringify(e.toJSON()), {
+    status: e.httpStatus,
+    contentType: "application/json",
+    headers: e.retryAfter === undefined ? {} : { "Retry-After": String(e.retryAfter) },
+  });
+}
+
+/** A started write must finish through its last SQLite write, even after a disconnect. */
+export function finishRequest<R>(work: Effect.Effect<HttpServerResponse.HttpServerResponse, ApiError, R>) {
+  return work.pipe(Effect.catch((e) => Effect.succeed(errorResponse(e))), Effect.uninterruptible);
+}
+
+/** Synchronous transactions run to completion; only protocol errors are recoverable. */
+export function attemptSync<A>(work: () => A) {
+  return Effect.try({ try: work, catch: apiError });
+}
+
+export const PUBLIC_BODY_LIMIT = 64 * 1024;
+export const INTERNAL_BODY_LIMIT = 512 * 1024;
+
+/** Keep the exact Web text for HMAC and idempotency, including whitespace and key order. */
+export function readBody(c: TaskRequest, limit: number) {
+  return Effect.tryPromise({
+    try: (interrupt) => readRequestText(c, limit, interrupt),
+    catch: (error) => error,
+  }).pipe(Effect.catch((error) => error instanceof ApiError ? Effect.fail(error) : Effect.die(error)));
+}
+
+async function readRequestText(c: TaskRequest, limit: number, interrupt: AbortSignal): Promise<string> {
+  const tooLarge = () => new ApiError("invalid-input", `body larger than ${limit} bytes`, undefined, 413);
+  const len = Number(c.headers["content-length"] ?? "0");
+  if (len > limit) throw tooLarge();
+  const signal = AbortSignal.any([c.cancellation?.signal ?? c.request.signal, interrupt]);
+  const aborted = () => new ApiError("unavailable", c.cancellation?.shutdown.aborted ? "shutting-down" : "request-aborted");
+  if (signal.aborted) throw aborted();
+  if (!c.request.body) return "";
+  const reader = c.request.body.getReader();
+  // cancel settles pending reads immediately, even when the source's cleanup never resolves.
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const decoder = new TextDecoder();
+    let text = "";
+    let bytes = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (signal.aborted) throw aborted();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > limit) {
+        cancel();
+        throw tooLarge();
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    // Invalid UTF-8 can expand to three-byte replacement characters, including at EOF.
+    text += decoder.decode();
+    if (Buffer.byteLength(text) > limit) throw tooLarge();
+    return text;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
+const isBody = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
+
+/** Blank bodies mean {}; preserve unknown keys for alias conflicts and domain diagnostics. */
+export function parseJsonObject(text: string) {
+  return Effect.try({
+    try: () => {
+      const body: unknown = text.trim() ? JSON.parse(text) : {};
+      if (!isBody(body)) throw new Error("not an object");
+      return body;
+    },
+    catch: () => new ApiError("invalid-input", "body must be a JSON object"),
+  });
+}
+
+/** Validate in place: re-encoding would reorder keys and drop extension fields on replay. */
+export function checkedOutput<S extends Schema.Constraint>(schema: S) {
+  const valid = Schema.is(schema);
+  return (value: unknown): S["Type"] => {
+    if (!valid(value)) throw new Error("Task API output does not match its contract");
+    return value;
+  };
+}
+
+/** No implicit Content-Length or charset, including on HEAD. */
+export function jsonReply(body: unknown, status = 200) {
+  return HttpServerResponse.raw(JSON.stringify(body), { status, contentType: "application/json" });
+}
+
+function responseHeaders({ request, requestId, path, query }: TaskRequest): Record<string, string> {
+  const headers: Record<string, string> = { "X-Request-Id": requestId, "X-Content-Type-Options": "nosniff" };
+  const privatePath = path.startsWith("/api/v1/auth") || path.startsWith("/auth") || path.startsWith("/internal")
+    || (path === "/api/v1/leases" && query.get("include_grace") === "1");
+  if (privatePath || path.startsWith("/api/v1/me") || path.startsWith("/api/v1/admin")) {
+    headers["Cache-Control"] = "no-store";
+    headers["X-Frame-Options"] = "DENY";
+    headers["Referrer-Policy"] = "no-referrer";
+  }
+  if (request.method !== "GET" || privatePath) headers["X-Robots-Tag"] = "noindex, nofollow"; // REQ-605
+  return headers;
+}
+
+/** Preserve literal malformed escapes in parameter values instead of rejecting the whole route. */
+function routingPath(path: string): string {
+  try {
+    decodeURI(path);
+    return path;
+  } catch {
+    return path.replace(/(?:%[\da-f]{2})+|%/gi, (part) => {
+      try {
+        decodeURI(part);
+        return part;
+      } catch {
+        return part.replaceAll("%", "%25");
+      }
+    });
+  }
+}
+
+function decodePathRun(part: string): string {
+  try {
+    return decodeURI(part.replaceAll("%25", "%2525"));
+  } catch {
+    return part.replaceAll("%", "%25");
+  }
+}
+
+/** Keep encoded separators and percent signs intact in cache and idempotency keys. */
+export function requestPath(path: string): string {
+  if (!path.includes("%")) return path;
+  const parts: string[] = [];
+  const bare: Array<{ readonly index: number; readonly offset: number }> = [];
+  let last = 0;
+  let length = 0;
+  for (const match of path.matchAll(/(?:%[\da-f]{2})+|%/gi)) {
+    const start = match.index;
+    if (start > last) {
+      const literal = path.slice(last, start);
+      parts.push(literal);
+      length += literal.length;
+    }
+    const part = match[0];
+    if (part === "%") {
+      bare.push({ index: parts.length, offset: length });
+      parts.push("%");
+      length += 1;
+    } else {
+      const decoded = decodePathRun(part);
+      parts.push(decoded);
+      length += decoded.length;
+    }
+    last = start + part.length;
+  }
+  if (last < path.length) parts.push(path.slice(last));
+  const decoded = parts.join("");
+  if (bare.length === 0) return decoded;
+  // Escape any bare '%' that synthesizes a %XX escape with adjacent decoded text without re-merging runs.
+  let changed = false;
+  for (const { index, offset } of bare) {
+    if (/^%[\da-f]{2}/i.test(decoded.slice(offset, offset + 3))) {
+      parts[index] = "%25";
+      changed = true;
+    }
+  }
+  return changed ? parts.join("") : decoded;
+}
+
+/** FindMyWay accepts empty parameter values, but every Task API path parameter is required. */
+export const requiredPathParams = HttpRouter.middleware((next) => Effect.gen(function*() {
+  const params = yield* HttpRouter.params;
+  if (Object.values(params).includes("")) return yield* Effect.fail(notFound("route"));
+  return yield* next;
+})).layer;
+
+/** Apply the internal rate limit before any body read, even on a route miss. */
+export function taskMiddleware(limitInternal: (request: TaskRequest) => void, shutdown = new AbortController().signal) {
+  return HttpRouter.middleware<{ provides: TaskRequest; handles: unknown }>()(
+    (next) => Effect.gen(function*() {
+      const incoming = yield* HttpServerRequest.HttpServerRequest;
+      const request = yield* HttpServerRequest.toWeb(incoming);
+      const url = new URL(request.url);
+      const path = requestPath(url.pathname);
+      const encoded = routingPath(url.pathname);
+      const cancellation = { shutdown, signal: AbortSignal.any([request.signal, shutdown]) };
+      const current = { request, path, cancellation, headers: incoming.headers, query: url.searchParams, requestId: `req_${randomToken(9)}` };
+      const route = encoded === url.pathname ? next : Effect.provideService(
+        next, HttpServerRequest.HttpServerRequest, incoming.modify({ url: encoded + url.search }),
+      );
+      const response = yield* Effect.try({
+        try: () => {
+          if (path === "/internal" || path.startsWith("/internal/")) limitInternal(current);
+        },
+        catch: apiError,
+      }).pipe(
+        Effect.andThen(Effect.provideService(route, CurrentRequest, current)),
+        // HttpRouter requires its unhandled type marker even when handles is unknown.
+        Effect.catch((e): Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled> => Effect.succeed(errorResponse(e))),
+        Effect.catchDefect((e) => Effect.succeed(errorResponse(e))),
+      );
+      return HttpServerResponse.setHeaders(response, responseHeaders(current));
+    }),
+    { global: true },
+  );
+}
+
+type Params = Readonly<Record<string, string | undefined>>;
+
+/** Lift Web handlers without consuming a body or re-encoding MCP responses and Set-Cookie headers. */
+export function taskHandler(handle: (request: TaskRequest, params: Params) => Response) {
+  return Effect.gen(function*() {
+    const request = yield* CurrentRequest;
+    const params = yield* HttpRouter.params;
+    const response = yield* attemptSync(() => handle(request, params));
+    return HttpServerResponse.raw(response, { status: response.status });
+  });
+}

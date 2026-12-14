@@ -1,0 +1,38 @@
+---
+// The body of /activity/ and of each /activity/<type>/ page: header, the object-type filter as one line of plain
+// links, the count, the table, and the Atom feeds. One component so the full log and its filtered views cannot drift.
+import "../../styles/pages-board.css";
+import ActivityList from "../ActivityList.astro";
+import SnapshotNote from "../SnapshotNote.astro";
+import { OBJECT_TYPES, type ActivityItem } from "../../lib/data.ts";
+import { plural } from "../../lib/format.ts";
+
+interface Props { items: ActivityItem[]; type?: string }
+const { items, type } = Astro.props;
+/** The page lists this many events at most; older ones stay in the repo history and the audit log. */
+const MAX_ROWS = 1000;
+const types = Object.entries(OBJECT_TYPES);
+const typeLabel = type ? (OBJECT_TYPES[type] ?? type) : null;
+---
+<div class="page-head">
+  <h1>{typeLabel ? `Activity: ${typeLabel}` : "Activity"}</h1>
+  <p class="lede">Every state change, newest first: task API audit entries, new finding pull requests, and records merged into the repo.
+    Refutations, withdrawals, expiries and failures are shown exactly like acceptances.</p>
+</div>
+<ul class="filter-row" aria-label="Filter by object type" data-activity-filter>
+  <li class="filter-label">Show</li>
+  <li><a href="/activity/" aria-current={!type ? "true" : undefined}><span class="filter-v">Everything</span></a></li>
+  {types.map(([k, label]) => <li><a href={`/activity/${k}/`} aria-current={type === k ? "true" : undefined}><span class="filter-v">{label}</span></a></li>)}
+</ul>
+<p class="list-count" data-activity-count>{plural(items.length, "event")}{items.length > MAX_ROWS && `, newest ${MAX_ROWS} shown`}</p>
+<ActivityList items={items} limit={MAX_ROWS} label={typeLabel ? `Activity: ${typeLabel}` : "Activity"} empty={typeLabel ? `No ${typeLabel.toLowerCase()} activity yet.` : "No activity yet."} />
+<details class="fold bd-how">
+  <summary>How these are counted</summary>
+  <p>One event per audit entry in the task API snapshot, one per finding in intake, one per record merged into the repo (dated by its created field), and one per notice.</p>
+</details>
+<SnapshotNote />
+<ul class="filter-row bd-feeds" aria-label="Atom feeds">
+  <li class="filter-label">Atom feeds</li>
+  <li><a href="/activity.xml"><span class="filter-v">Everything</span></a></li>
+  {types.map(([k, label]) => <li><a href={`/activity/${k}.xml`}><span class="filter-v">{label}</span></a></li>)}
+</ul>

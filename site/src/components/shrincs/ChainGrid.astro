@@ -1,0 +1,68 @@
+---
+// The four hash chains of the toy one-time key (chain-toy.ts), drawn the same way in FigChainSteps.astro and
+// FigReuse.astro: four columns, row 3 (public key) at the top, row 0 (secret key) at the bottom, one arrow up per
+// hash. Redrawn from the specification's figure under "WOTS Schemes" >
+// "Informal Description" (bip-XXXX.md lines 1262-1274 at 7bfbd444).
+// It renders grid ROWS only: the caller wraps them in <div class="chg"> and adds its own rows above and below, which
+// then share the chain columns. Each square and each arrow is a stack of layers, bottom first; a layer with `on`
+// becomes a part of the step kit (data-on), so a figure fills in by showing layers, never by moving anything.
+// Slot "tip": a note beside the public-key row (a seventh column on wide layouts, a line under the row on narrow ones).
+import { CHAINS, ROWS_DOWN, TOP } from "./chain-toy.ts";
+
+export interface Layer {
+  /** Squares: "plain", "secret", "key", "path", "ok" or "ring". Arrows: "base", "lit" (accent) or "ink". */
+  role: "plain" | "secret" | "key" | "path" | "ok" | "ring" | "base" | "lit" | "ink";
+  /** data-on of the step kit ("4-", "2"). Omit for a layer that is always drawn. */
+  on?: string;
+  /** Hidden, not dimmed, before its first step (data-on-hide). */
+  hide?: boolean;
+  text?: string;
+  /** Place in the staggered order of its step, 0 first: hashing is drawn climbing a chain. */
+  t?: number;
+}
+interface Props {
+  /** Layers of the square in `chain` (0-3) at `row` (0-3), bottom layer first. */
+  cell: (chain: number, row: number) => Layer[];
+  /** Layers of the arrow for the hash step from `row` to `row + 1` in `chain`. */
+  arrow: (chain: number, row: number) => Layer[];
+  /** data-on for the row label of `row` and, at "hash", for the words "one hash". Omit for always drawn. */
+  labelOn?: (what: number | "hash") => string | undefined;
+}
+const { cell, arrow, labelOn = () => undefined } = Astro.props;
+
+const part = (l: Layer) => ({ ...(l.on ? { "data-on": l.on } : {}), ...(l.on && l.hide ? { "data-on-hide": "" } : {}) });
+const delay = (l: Layer) => (l.t !== undefined && l.t > 0 ? `chg-t${Math.min(l.t, 5)}` : undefined);
+const rowName = (r: number) => (r === TOP ? "public key" : r === 0 ? "secret key" : "");
+const band = (r: number) => r === TOP || r === 0;
+const tipped = (r: number) => r === TOP && Astro.slots.has("tip"); // the band that carries the note
+const ARROW = "M7 21V2.5M3 6.5 7 2.5l4 4";
+---
+{ROWS_DOWN.map((r) => (
+  <>
+    <span class:list={["chg-l", band(r) && "is-band is-band-l", tipped(r) && "is-tipped"]}>
+      <span class="chg-lt" {...part({ role: "plain", on: labelOn(r) })}>{rowName(r) && <span class="chg-ln">{rowName(r)}</span>}<span class="chg-lr">row {r}</span></span>
+    </span>
+    {CHAINS.map((c) => (
+      <span class:list={["chg-c", band(r) && "is-band", band(r) && c === CHAINS.length - 1 && "is-band-r", tipped(r) && "is-tipped"]}>
+        <span class="chg-n">
+          {cell(c, r).map((l, i) => l.role === "ring"
+            ? <span class:list={["chg-ring", delay(l)]} {...part(l)}></span>
+            : <span class:list={["fa-node", "chg-sq", l.role === "secret" ? "chg-sq--secret" : l.role !== "plain" && `fa-node--${l.role}`, i > 0 && "chg-ov", delay(l)]} {...part(l)}>{l.text}</span>)}
+        </span>
+      </span>
+    ))}
+    {tipped(r) && <span class="chg-x chg-x--tip"><slot name="tip" /></span>}
+    {r > 0 && (
+      <>
+        <span class="chg-l chg-al">{r === TOP && <span class="chg-lt" {...part({ role: "plain", on: labelOn("hash") })}>one hash</span>}</span>
+        {CHAINS.map((c) => (
+          <span class="chg-a">
+            <svg viewBox="0 0 14 22" width="14" height="22" aria-hidden="true" focusable="false">
+              {arrow(c, r - 1).map((l) => <path class:list={["fg-edge", l.role !== "base" && `chg-arrow--${l.role}`, delay(l)]} {...part(l)} d={ARROW} />)}
+            </svg>
+          </span>
+        ))}
+      </>
+    )}
+  </>
+))}
