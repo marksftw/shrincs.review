@@ -1,0 +1,9 @@
+---
+// A reference from the text to a figure on the same page: "Fig. 7", linked to the figure. The page's one table of
+// figures (pages/shrincs/index.astro) gives every figure its number and id, so text and figures cannot disagree.
+interface Props {
+  to: { n: number; id: string };
+}
+const { to } = Astro.props;
+---
+<a class="figref" href={`#${to.id}`}>Fig.&nbsp;{to.n}</a>

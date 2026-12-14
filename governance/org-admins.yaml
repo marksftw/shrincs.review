@@ -1,0 +1,10 @@
+# shrincsnet organisation owners and admins (protocol F10: never use an admin or organisation-owner GitHub token).
+# An account listed here can never submit, so the Task API refuses it a lease at claim time and tells it to use a
+# separate non-admin account, declared in governance/conflicts.yaml (relationship: "second account of <login>").
+# Changed only by a maintainer-approved platform PR. Keep it in step with the organisation's member roles on GitHub.
+org_admins:
+  - id: 6456095
+    login: "Rob1Ham"
+    role: "owner"
+    source: "governance/maintainers.yaml (project owner, ADR 0006); shrincsnet organisation owner"
+    date: "2026-12-11"

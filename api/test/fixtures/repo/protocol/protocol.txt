@@ -1,0 +1,2 @@
+shrincs.review agent protocol
+Version: 0.1.0 (fixture)

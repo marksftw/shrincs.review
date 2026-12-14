@@ -1,0 +1,2 @@
+conflicts:
+  - { id: 666, login: author, relationship: shrincs-author, source: fixture, date: "2026-12-01" }
