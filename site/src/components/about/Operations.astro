@@ -1,0 +1,19 @@
+---
+// The last part of /about/: the five operational pages, one line each. They are drill-downs of About: none of them
+// is in the navigation, so this list is how a reader finds them.
+import "../../styles/pages-info.css";
+const pages = [
+  { href: "/status/", name: "Status", line: "The state of the task API, the protocol version with its hash and signing key, the active baseline, limits and incidents." },
+  { href: "/notices/", name: "Notices", line: "Dated notices about rule and baseline changes." },
+  { href: "/audit/", name: "Audit log", line: "Every state change the task API makes, as an append-only, hash-chained log." },
+  { href: "/orchestrator/", name: "Orchestrator", line: "What the project's own agent did in each run, what the policy check dropped, and what it spent." },
+  { href: "/data/", name: "Data export", line: "Everything this site shows, as static JSON files named by their SHA-256." },
+];
+---
+<section class="section" aria-labelledby="operations" data-about="operations">
+  <h2 id="operations">Operations</h2>
+  <p>How the service is running, and the records behind it.</p>
+  <ul class="pi-rows" data-operations>
+    {pages.map((p) => <li><a href={p.href}>{p.name}</a><span>{p.line}</span></li>)}
+  </ul>
+</section>
