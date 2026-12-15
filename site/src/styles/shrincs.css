@@ -1,0 +1,181 @@
+/* The primer page, /shrincs/ ("What is SHRINCS?"). Tokens only, so dark and light both work.
+   Layout: the page uses the whole container (1360px of content). A section is a band: a header row (number, heading,
+   a link back to the list of sections), then rows on a 12-column grid. Three kinds of row and nothing else:
+     --cols   two columns of text
+     --intro  text beside a side panel of the section's key facts or words
+     a figure straight in the section: the full width, under the text that introduces it
+   A line of text is never longer than 72 characters of body text (--measure). Below 1000px every row is one column,
+   in reading order. "On this page" sits beside the page head on wide screens and is a closed <details> under it on
+   narrow ones. Shared classes (.lede, .kv, .otp, .fold) come from global.css; this file adds what is particular here.
+   The figures' own styles are in shrincs-figs.css; the step controls in steps.css. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* One reading width for every text block, whatever its font size: 72 characters of 17px body text. */
+  .primer { --measure: 42.5rem; --col-gap: 24px; }
+
+  /* ---- Page head: title, the three-sentence answer, one quiet status line; the list of sections beside it ---- */
+  /* No margins of its own, and the title's margin of .page-head: the title and the lede start where they start on
+     the site's other entry pages. */
+  .primer-head { margin: 0; }
+  .primer-head-main { min-width: 0; }
+  .primer-head h1 { margin-bottom: 12px; }
+  .primer-lede { max-width: var(--measure); margin: 0; }
+  .primer-status { max-width: var(--measure); margin: 22px 0 0; padding: 12px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line);
+    font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  .primer-status-k { margin-right: 6px; font-weight: 600; color: var(--color-ink); }
+
+  /* ---- Links ---- */
+  /* A source link: short, in brackets, quieter than a navigation link so a paragraph stays calm. */
+  .primer a.src { font-size: 0.9em; color: var(--color-muted); text-decoration-color: var(--color-line-strong); }
+  .primer a.src:hover { color: var(--color-ink); text-decoration-color: currentColor; }
+  .primer cite { font-style: normal; }
+  .figref { white-space: nowrap; }
+  /* A link in running text is a 24px target at least, whatever its font size; the padding does not move the lines. */
+  .primer a { padding-block: max(0px, calc((25px - 1.3em) / 2)); }
+
+  /* ---- "On this page" (the shared .otp and .otp-fold of global.css): beside the page head from 1000px, in two
+     columns; a closed fold under the head below that. One wrapper holds both, so one anchor serves both. ---- */
+  .primer-toc { margin: 24px 0 0; }
+  .primer-toc-side { display: none; }
+  .primer-toc-fold { max-width: var(--measure); }
+  .primer-toc-fold > summary { box-sizing: border-box; min-height: 44px; }
+  .primer-toc ol { counter-reset: toc; }
+  .primer-toc li { counter-increment: toc; }
+  .primer-toc li > a { gap: 12px; }
+  .primer-toc li > a::before { content: counter(toc, decimal-leading-zero); flex: none; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  @media (min-width: 1000px) {
+    .primer-head { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--col-gap); align-items: start; }
+    .primer-head-main { grid-column: span 7; }
+    .primer-toc { grid-column: span 5; margin: 6px 0 0; }
+    .primer-toc-fold { display: none; }
+    .primer-toc-side { display: block; }
+    .primer-toc-side ol { columns: 2; column-gap: 28px; }
+    .primer-toc-side li { break-inside: avoid; }
+    .primer-toc-side li > a { display: flex; align-items: baseline; }
+  }
+
+  /* ---- A section: a 1px rule, a header row, then its rows ---- */
+  .primer-body { min-width: 0; }
+  .primer-sec { margin-top: 88px; padding-top: 26px; border-top: 1px solid var(--color-line); }
+  .primer-sec:first-child { margin-top: 48px; }
+  .primer-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+  .primer-sec-n { flex: none; font-family: var(--font-mono); font-size: 15px; font-weight: 500; line-height: 1.3; color: var(--color-muted); }
+  /* The site's h2 size (22px, 20px on phones): the section number is what marks these as the page's main heads. */
+  .primer-sec-head > h2 { flex: 1 1 16rem; min-width: 0; margin: 0; font-size: 22px; line-height: 1.3; text-wrap: balance; }
+  .primer a.primer-up { flex: none; margin-left: auto; padding-block: 6px; font-size: 14px; color: var(--color-muted); text-decoration: none; white-space: nowrap; }
+  .primer a.primer-up:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  /* An old figure id that still has to resolve: a zero-size target just above the figure that replaced it. */
+  .primer-anchor { display: block; height: 0; }
+
+  /* ---- Rows ---- */
+  .primer-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px var(--col-gap); align-items: start; margin-top: 28px; }
+  .primer-col { min-width: 0; }
+  @media (min-width: 1000px) {
+    .primer-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+    .primer-row--cols > .primer-col { grid-column: span 6; }
+    .primer-row--intro > .primer-col { grid-column: span 7; }
+    /* Text is held to the reading measure, which ends inside the seventh column: the side panel takes the other five. */
+    .primer-row--intro > .primer-aside { grid-column: 8 / span 5; }
+  }
+
+  /* Figures: the full width of the section, under its text. */
+  .primer-sec > .fig { margin: 32px 0 0; }
+  .primer-sec > .fig + .primer-row, .primer-sec > .fig + .primer-bridge { margin-top: 48px; }
+
+  /* ---- Text. Every rule stops at a column's or a section's own children, so nothing reaches into a figure. ---- */
+  :is(.primer-sec, .primer-col) > :where(h3, p, ul, ol, dl) { max-width: var(--measure); }
+  :is(.primer-sec, .primer-col) > h3 { margin: 28px 0 8px; }
+  .primer-sec > h3 { margin-top: 56px; font-size: 20px; }
+  .primer-sec > h3 + .primer-row { margin-top: 14px; }
+  .primer-col > h3:first-child { margin-top: 0; }
+  .primer-col > p { margin: 0 0 16px; }
+  .primer-col > ul:not([class]) { list-style: disc; margin: 0 0 16px; padding-left: 1.4rem; }
+  .primer-col > ul:not([class]) > li { margin: 8px 0; padding-left: 2px; }
+  .primer-col > :last-child { margin-bottom: 0; }
+  /* Never under 11.5px, in page text or in a figure this rule happens to reach. */
+  .primer :where(p, li, dd, dt) sup { font-size: max(11.5px, 0.72em); line-height: 0; }
+  /* A sentence between two figures of one section: what the next figure adds to the one above. */
+  .primer-sec > .primer-bridge { margin: 28px 0 0; }
+  .primer-sec > p:not([class]) { margin: 0; }
+
+  /* ---- Side panel: the key facts of a section, beside its text. A rule down its left edge, no box. ---- */
+  .primer-aside { min-width: 0; padding-left: 22px; border-left: 1px solid var(--color-line); font-size: 15.5px; line-height: 1.5; }
+  .primer-aside > h3 { margin: 0 0 10px; font-size: 15.5px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
+  .primer-aside > h3 .figref { font-weight: 600; }
+  .primer-aside > :where(p, ul, dl) { max-width: none; margin: 0; }
+  .primer-aside > .primer-note { margin-top: 12px; }
+  .primer-note { font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
+  /* Term and meaning, one row each. */
+  .primer-defs { display: grid; grid-template-columns: fit-content(11rem) minmax(0, 1fr); border-top: 1px solid var(--color-line); }
+  .primer-defs > div { display: contents; }
+  .primer-defs dt, .primer-defs dd { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--color-line); }
+  .primer-defs dt { padding-right: 18px; font-weight: 600; color: var(--color-ink); }
+  .primer-defs dd { min-width: 0; color: var(--color-ink); }
+  .primer-defs code, .primer-defs--num b { font-family: var(--font-mono); font-size: 0.93em; font-weight: 600; }
+  .primer-defs--num dt { font-weight: 500; color: var(--color-muted); }
+  .primer-aside > ul + .primer-defs { margin-top: 14px; }
+  /* A section's words set across the page instead of beside its text: one block per word, three to a row where
+     there is room, so a short paragraph is not left beside a tall list. */
+  .primer-sec > .primer-defs.primer-words { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--col-gap); max-width: none; margin: 24px 0 0; border-top: 0;
+    font-size: 15.5px; line-height: 1.5; }
+  .primer-defs.primer-words > div { display: block; padding: 10px 0 11px; border-top: 1px solid var(--color-line); }
+  .primer-defs.primer-words dt, .primer-defs.primer-words dd { padding: 0; border-bottom: 0; }
+  .primer-defs.primer-words dt { margin-bottom: 2px; }
+  @media (min-width: 700px) { .primer-sec > .primer-defs.primer-words { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (min-width: 1000px) {
+    .primer-sec > .primer-defs.primer-words { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .primer-sec > .primer-defs.primer-words--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .primer-sec > h3 + .primer-defs.primer-words { margin-top: 0; }
+  /* Rules and conditions: a plain list with a short dash, as inside the figures. */
+  .primer-rules { list-style: none; padding: 0; border-top: 1px solid var(--color-line); }
+  .primer-rules > li { position: relative; padding: 7px 0 7px 20px; border-bottom: 1px solid var(--color-line); }
+  .primer-rules > li::before { content: ""; position: absolute; left: 2px; top: 1.15em; width: 9px; border-top: 1.5px solid var(--color-graphic); }
+  /* The source tags of the transaction figure, explained beside it. */
+  .primer-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); font-family: var(--font-sans); font-size: 13px; font-weight: 400; line-height: 1.5;
+    color: var(--color-muted); white-space: nowrap; }
+  .primer-tag--net { border-style: dashed; }
+  .primer-defs--tags dt { padding-top: 9px; }
+
+  /* ---- The last sections: where to go next, the pins, the publications ---- */
+  .primer-col > .primer-next { list-style: none; margin: 20px 0 0; padding: 0; border-top: 1px solid var(--color-line); }
+  .primer-next > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; min-height: 48px; padding: 11px 0; border-bottom: 1px solid var(--color-line); }
+  .primer-next a { flex: none; min-width: 5.5rem; font-weight: 600; }
+  .primer-next span { color: var(--color-muted); font-size: 15.5px; }
+  .primer-pins dt .mono { font-size: 14.5px; }
+  .primer-col > .primer-more { font-size: 19px; font-weight: 600; }
+  /* The publications: one list in year order, in two columns across the page where there is room. */
+  .primer-sec > .primer-pubs { list-style: none; max-width: none; margin: 16px 0 0; padding: 0; font-size: 15.5px; line-height: 1.55; }
+  .primer-pubs > li { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr); gap: 0 12px; padding: 10px 0; border-top: 1px solid var(--color-line); break-inside: avoid; }
+  @media (min-width: 1000px) {
+    .primer-sec > .primer-pubs { columns: 2; column-gap: var(--col-gap); }
+  }
+  .primer-pub-y { padding-top: 1px; font-family: var(--font-mono); font-size: 14px; color: var(--color-muted); }
+  /* The last line of the page. */
+  .primer-report { max-width: var(--measure); margin: 64px 0 0; padding-top: 20px; border-top: 1px solid var(--color-line); font-size: 15px; color: var(--color-muted); }
+
+  @media (max-width: 999.98px) {
+    .primer-aside { max-width: var(--measure); }
+  }
+  @media (max-width: 640px) {
+    .primer-sec { margin-top: 56px; padding-top: 20px; }
+    .primer-sec:first-child { margin-top: 32px; }
+    .primer-sec-head > h2 { flex-basis: 100%; order: 3; font-size: 20px; }
+    .primer a.primer-up { padding-block: 13px; margin-block: -10px; }
+    .primer-row { margin-top: 20px; }
+    .primer-sec > .fig { margin-top: 24px; }
+    .primer-sec > .fig + .primer-row, .primer-sec > .fig + .primer-bridge { margin-top: 36px; }
+    .primer-sec > h3 { margin-top: 40px; }
+    .primer-aside { padding-left: 16px; }
+    .primer-next span { flex-basis: 100%; }
+    .primer-col > .primer-more > a { display: inline-block; padding-block: 10px; }
+    /* Links that stand alone are 44px targets: a 20px line and 12px of padding above and below. The negative margin
+       takes 8px of each back, so the rows keep their height. */
+    .primer .primer-next a { display: inline-block; padding-block: 12px; margin-block: -8px; line-height: 20px; }
+    /* A line that is only a list of sources: its lines are 44px apart, so two links on consecutive lines share no
+       tap area, and the margin takes the difference back above and below. */
+    .primer .primer-note--src { margin-block: 1px -11px; line-height: 44px; }
+    .primer .primer-note--src a { display: inline-block; padding-block: 12px; line-height: 20px; }
+  }
+}
