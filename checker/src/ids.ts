@@ -1,0 +1,56 @@
+// ID formats (01 §3, REQ-1101).
+import { NODE_TYPES, type NodeType } from "./model.ts";
+
+/** Sequential IDs issued by the task API: 6+ digits, zero padded. */
+export const SEQ_ID = /^(TASK|LSE|FND|REV|DEC|LEAD|GRV|PRF|TVS|ADP|QST)-\d{6,}$/;
+/** Curated structural nodes with deterministic kebab-case slugs. */
+export const SLUG_ID = /^[A-Z]+-[a-z0-9-]+$/;
+/** Pin keys follow docs/02 §2.1–2.2 and may contain uppercase (`famB-spec`); the slug regex does not apply (lead decision). */
+export const PIN_KEY_SRC = "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*";
+export const PIN_ID = new RegExp(`^PIN-(R\\d+)-(${PIN_KEY_SRC})$`);
+/** Explainer modules are `EXP-<nn>-<slug>` (01 §3). */
+export const EXP_ID = /^EXP-\d{2}-[a-z0-9-]+$/;
+/** Coverage notes are `COV-<lease>`; the lease may be written with or without its `LSE-` prefix (ADR-1001). */
+export const COV_ID = /^COV-(?:LSE-)?\d{6,}$/;
+export const PERSON_ID = /^u\d+$/;
+export const HEX_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+export function seqId(prefix: string): RegExp {
+  return new RegExp(`^${prefix}-\\d{6,}$`);
+}
+
+const PREFIX_TO_TYPE = new Map<string, NodeType>(
+  Object.entries(NODE_TYPES).map(([type, prefix]) => [prefix.slice(0, -1), type as NodeType]),
+);
+
+/** The node type an ID denotes, or undefined when the prefix is unknown. Does not check the full format. */
+export function typeOfId(id: string): NodeType | undefined {
+  const dash = id.indexOf("-");
+  if (dash <= 0) return undefined;
+  return PREFIX_TO_TYPE.get(id.slice(0, dash));
+}
+
+/** Full format check for a node ID, optionally of a given type. */
+export function isValidId(id: string, type?: NodeType): boolean {
+  const t = typeOfId(id);
+  if (!t || (type && t !== type)) return false;
+  switch (t) {
+    case "baseline-pin":
+      return PIN_ID.test(id);
+    case "explainer":
+      return EXP_ID.test(id);
+    case "coverage":
+      return COV_ID.test(id);
+    case "spec-section":
+    case "code-location":
+    case "concept":
+    case "implementation":
+      return SLUG_ID.test(id);
+    default:
+      return SEQ_ID.test(id);
+  }
+}
+
+export function isUrl(s: string): boolean {
+  return /^https?:\/\/[^\s/]+/.test(s);
+}

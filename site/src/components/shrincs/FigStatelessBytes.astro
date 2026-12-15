@@ -1,0 +1,176 @@
+---
+// "A stateless signature, byte by byte": the 5,777 bytes of a stateless SHRINCS signature drawn to scale, with three
+// enlargements (the first 17 bytes, one few-time block, one tree signature); the offsets and the comparisons are
+// folded away under the drawing. A stateful signature on the same scale is FigStatefulBytes.astro. The specification's own figure of an SLH-DSA signature
+// (bip-img/slh-dsa-signature.svg) says its lengths are not to scale; this one is, and says so.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   stateless signature 5,777 bytes, fixed; stateful 548 to 4,619 ............ "Overview", 87-88; "Stateless Constants", 455
+//   = 1 indicator byte + an SLH-DSA signature of 5,776 bytes ................. "Stateless Constants", 454-455; `shrincs_sign`, 3212
+//   the indicator byte equal to FXMSS_HEIGHT (255) marks a stateless signature . `shrincs_verify`, 3250-3251, 3293-3296
+//   SLH-DSA signature = 16-byte randomizer, few-time signature, hypertree signature . "SLH-DSA", 2772-2776; `slh_dsa_verify`, 2913-2915
+//   few-time signature 2,240 = 16 x 10 x (13 + 1): per tree one secret value, then 13 sibling hashes . "Stateless Constants", 453;
+//     "Stateless Parameters", 419-420; `fors_sign`, 2682-2694
+//   tree signature 704 = 16 x 35 + 16 x 9: the one-time signature, then the sibling hashes . "Stateless Constants", 445-450; `xmss_sign`, 2003-2012
+//   hypertree signature 3,520 = 5 x 704, bottom layer first .................. "Stateless Constants", 451; `hypertree_sign`, 2114-2122
+//   the smallest stateful signature is about 10.54 times smaller ............. "Why combine stateful and stateless signatures?", 294
+//   7,856 bytes for SLH-DSA-SHA2-128s; budget 2^64 against 2^40; 26% ......... "Why not use a standardized SLH-DSA parameter set?", 184-185
+//   467 to 2,792 SHA-256 compressions to verify .............................. "Verification", 115
+// Computed here from those sizes, and marked as such in the figure: every offset; 224 = 16 + 208; 361 values.
+// Not drawn: any byte value other than 255; the indicator byte as part of SLH-DSA (it is SHRINCS's own).
+// Bars are SVG with a viewBox in bytes, stretched to the width, so every length is in proportion; labels are HTML.
+import Figure from "../Figure.astro";
+import FullSize from "./FullSize.astro";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the few-time key figure (FigFors). */
+  forsFig?: number | string;
+  /** Number of the hypertree figure (FigHypertreeWalk). */
+  treeFig?: number | string;
+  /** Number of the figure that draws a stateful signature on this scale (FigStatefulBytes). */
+  statefulFig?: number | string;
+}
+const { n, id = "fig-stateless-bytes", forsFig = 13, treeFig = 14, statefulFig } = Astro.props;
+
+const HASH = 16;
+const INDICATOR = 255;
+const FORS = { trees: 10, height: 13 };
+const HT = { layers: 5, height: 9, chains: 35 };
+const SIZES = { indicator: 1, randomizer: HASH, forsBlock: HASH * (FORS.height + 1), treeSig: HASH * (HT.chains + HT.height) };
+const forsSig = FORS.trees * SIZES.forsBlock;
+const htSig = HT.layers * SIZES.treeSig;
+const TOTAL = SIZES.indicator + SIZES.randomizer + forsSig + htSig;
+const forsAt = SIZES.indicator + SIZES.randomizer;
+const htAt = forsAt + forsSig;
+const forsBlocks = [...Array(FORS.trees).keys()].map((t) => forsAt + t * SIZES.forsBlock);
+const treeBlocks = [...Array(HT.layers).keys()].map((j) => htAt + j * SIZES.treeSig);
+const values = 1 + FORS.trees * (FORS.height + 1) + HT.layers * (HT.chains + HT.height);
+const SF = { min: 548, max: 4619 };
+const OTHER = { standardBytes: 7856, ratio: "10.54", lessPercent: 26, verifyMin: 467, verifyMax: 2792 };
+
+// Self-checks against the specification's own constants.
+if (SIZES.forsBlock !== 224 || forsSig !== 2240 || SIZES.treeSig !== 704 || htSig !== 3520 || TOTAL !== 5777) throw new Error("FigStatelessBytes: sizes do not add up to 5,777");
+if (forsAt !== 17 || htAt !== 2257 || treeBlocks.join() !== "2257,2961,3665,4369,5073" || values !== 361 || SIZES.indicator + values * HASH !== TOTAL) throw new Error("FigStatelessBytes: offsets changed");
+if (Math.round((1 - TOTAL / OTHER.standardBytes) * 100) !== OTHER.lessPercent || (TOTAL / SF.min).toFixed(2) !== OTHER.ratio) throw new Error("FigStatelessBytes: the comparisons no longer match the sizes");
+// The zoom panels sit on a grid of 5,777 parts, so the zoom lines can be drawn in bytes too (shrincs-figs.css).
+const ZOOM = { a: [0, 1500], b: [1580, 2980], c: [3060, 5777] } as const;
+const zoomLines = [
+  [0, ZOOM.a[0]], [forsAt, ZOOM.a[1]],
+  [forsAt, ZOOM.b[0]], [forsAt + SIZES.forsBlock, ZOOM.b[1]],
+  [htAt, ZOOM.c[0]], [htAt + SIZES.treeSig, ZOOM.c[1]],
+] as const;
+
+const fmt = (v: number) => v.toLocaleString("en-US");
+const S0 = { slh: spec("slh-dsa"), consts: spec("stateless-constants"), why: spec("why-not-use-a-standardized-slh-dsa-parameter-set"),
+  combine: spec("why-combine-stateful-and-stateless-signatures"), verification: spec("verification"), verify: spec("shrincs_verify") };
+const S = S0;
+const layerName = (j: number) => (j === 0 ? "bottom layer" : j === HT.layers - 1 ? "top layer" : `layer ${j}`);
+
+const alt = `A bar drawn to scale: the ${fmt(TOTAL)} bytes of a stateless signature. Byte 0 is the indicator byte, always ${INDICATOR}, which marks the signature as stateless. Bytes 1 to ${forsAt - 1} are a ${SIZES.randomizer}-byte randomizer. `
+  + `Bytes ${forsAt} to ${fmt(htAt - 1)}, ${fmt(forsSig)} bytes, are the few-time signature: ${FORS.trees} blocks of ${SIZES.forsBlock} bytes, one per tree. `
+  + `Bytes ${fmt(htAt)} to ${fmt(TOTAL - 1)}, ${fmt(htSig)} bytes, are the hypertree signature: ${HT.layers} tree signatures of ${SIZES.treeSig} bytes, bottom layer first. `
+  + `The first two parts together are ${forsAt} bytes, too thin to see, so three enlargements follow. The first ${forsAt} bytes: the indicator byte and ${SIZES.randomizer} randomizer bytes. `
+  + `One few-time block: ${FORS.height + 1} values of ${HASH} bytes, 1 secret value and ${FORS.height} sibling hashes. One tree signature: ${HT.chains + HT.height} values of ${HASH} bytes, ${HT.chains} chain values and ${HT.height} sibling hashes. `
+;
+const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
+  { drawn: `Byte 0 (${SIZES.indicator})`, real: `Indicator byte, always ${INDICATOR}: stateless`, src: [["shrincs_verify", S0.verify, true]] },
+  { drawn: `Bytes 1 to ${forsAt - 1} (${SIZES.randomizer})`, real: "Randomizer", src: [["SLH-DSA", S0.slh]] },
+  { drawn: `Bytes ${forsAt} to ${fmt(htAt - 1)} (${fmt(forsSig)})`, real: `Few-time signature (Fig. ${forsFig}): ${FORS.trees} blocks of ${SIZES.forsBlock} bytes, tree 0 to tree ${FORS.trees - 1}; each is ${HASH} + ${SIZES.forsBlock - HASH}`, src: [["Stateless Constants", S0.consts]] },
+  { drawn: `Bytes ${fmt(htAt)} to ${fmt(TOTAL - 1)} (${fmt(htSig)})`, real: `Hypertree signature (Fig. ${treeFig}): ${HT.layers} blocks of ${SIZES.treeSig} bytes, bottom layer first, starting at ${treeBlocks.map(fmt).join("; ")}`, src: [["Stateless Constants", S0.consts]] },
+  { drawn: "Count of values", real: `1 byte, then ${values} values of ${HASH} bytes: 1 + ${FORS.trees * (FORS.height + 1)} + ${HT.layers * (HT.chains + HT.height)} (counted from the sizes)`, src: [["Stateless Constants", S0.consts]] },
+  { drawn: "Against the stateful path", real: `Always ${fmt(TOTAL)} bytes. The smallest stateful signature, ${SF.min} bytes, is about ${OTHER.ratio} times smaller; the largest is ${fmt(SF.max)}`, src: [["Why combine stateful and stateless signatures?", S0.combine]] },
+  { drawn: "Against the standard", real: `The standardised parameter set SLH-DSA-SHA2-128s gives ${fmt(OTHER.standardBytes)} bytes. SHRINCS lowers the limit from 2 to the power 64 to 2 to the power 40 signatures per public key and gets ${fmt(TOTAL)}, ${OTHER.lessPercent}% less`, src: [["Why not use a standardized SLH-DSA parameter set?", S0.why]] },
+  { drawn: "To verify", real: `${OTHER.verifyMin} to ${fmt(OTHER.verifyMax)} SHA-256 compressions`, src: [["Verification", S0.verification]] },
+]
+
+
+---
+<Figure id={id} n={n} title="A stateless signature, byte by byte" class="fsl">
+  <div class="ff">
+    <div class="fsl-draw" role="img" aria-label={alt}>
+      <p class="fx-small"><b>Drawn to scale:</b> the bar's full width is {fmt(TOTAL)} bytes. The three boxes under it enlarge parts of it.</p>
+
+      <div class="fsl-parts">
+        <span class="fsl-part fsl-part--fors"><b>Few-time signature</b> <span>{fmt(forsSig)} bytes</span></span>
+        <span class="fsl-part fsl-part--ht"><b>Hypertree signature</b> <span>{fmt(htSig)} bytes</span></span>
+      </div>
+      <div class="fsl-blocks">
+        {/* The word is dropped where the ten blocks are narrower than the two labels (shrincs-figs.css). */}
+        <span class="fsl-bl fsl-bl--first"><span class="fsl-tw">tree </span>0</span>
+        <span class="fsl-bl fsl-bl--last"><span class="fsl-tw">tree </span>{FORS.trees - 1}</span>
+        {treeBlocks.map((_, j) => <span class:list={["fsl-bl", "fsl-bl--layer", `fsl-bl--l${j}`]}><span class="fsl-long">{layerName(j)}</span><span class="fsl-short">{j}</span></span>)}
+      </div>
+      <svg class="fsl-bar" viewBox={`0 0 ${TOTAL} 10`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        {forsBlocks.map((x) => (
+          <>
+            <rect class="fsl-r fsl-r--auth" x={x + HASH} y="0" width={SIZES.forsBlock - HASH} height="10" />
+            <rect class="fsl-r fsl-r--key" x={x} y="0" width={HASH} height="10" />
+          </>
+        ))}
+        {treeBlocks.map((x) => (
+          <>
+            <rect class="fsl-r fsl-r--auth" x={x + HASH * HT.chains} y="0" width={HASH * HT.height} height="10" />
+            <rect class="fsl-r fsl-r--key" x={x} y="0" width={HASH * HT.chains} height="10" />
+          </>
+        ))}
+        {[...forsBlocks, ...treeBlocks, TOTAL].map((x) => <line class="fsl-tick" x1={x} y1="0" x2={x} y2="10" />)}
+        <rect class="fsl-r fsl-r--plain" x={SIZES.indicator} y="0" width={SIZES.randomizer} height="10" />
+        <rect class="fsl-r fsl-r--ind" x="0" y="0" width={SIZES.indicator} height="10" />
+      </svg>
+      <p class="fsl-short fsl-layers-note">Hypertree blocks: layers 0 (bottom) to {HT.layers - 1} (top).</p>
+
+      <svg class="fsl-zl" viewBox={`0 0 ${TOTAL} 10`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        {zoomLines.map(([from, to]) => <line class="fg-edge" x1={from} y1="0" x2={to} y2="10" />)}
+      </svg>
+      <div class="fsl-zooms">
+        <div class="fsl-zoom fsl-zoom--a">
+          <p class="fsl-zh"><b>Bytes 0 to {forsAt - 1}</b> <span>the first {forsAt} bytes; a cell is 1 byte</span></p>
+          <div class="fsl-cells fsl-cells--17">
+            <span class="ff-node ff-node--mark"></span>
+            {[...Array(SIZES.randomizer).keys()].map(() => <span class="ff-node"></span>)}
+          </div>
+          <p class="fsl-zk"><span class="fig-sw ff-sw--mark"></span><span>byte 0: <b>{INDICATOR}</b>, the mark of a stateless signature</span></p>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--plain"></span><span>bytes 1 to {forsAt - 1}: the randomizer</span></p>
+        </div>
+        <div class="fsl-zoom fsl-zoom--b">
+          <p class="fsl-zh"><b>Bytes {forsAt} to {forsAt + SIZES.forsBlock - 1}</b> <span>the first of {FORS.trees} few-time blocks, {SIZES.forsBlock} bytes; a cell is {HASH} bytes</span></p>
+          <div class="fsl-cells fsl-cells--14">
+            <span class="ff-node ff-node--key"></span>
+            {[...Array(FORS.height).keys()].map(() => <span class="ff-node ff-node--auth"></span>)}
+          </div>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--key"></span><span>1 secret value</span></p>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--auth"></span><span>{FORS.height} sibling hashes, up to that tree's root (Fig. {forsFig})</span></p>
+        </div>
+        <div class="fsl-zoom fsl-zoom--c">
+          <p class="fsl-zh"><b>Bytes {fmt(htAt)} to {fmt(htAt + SIZES.treeSig - 1)}</b> <span>the first of {HT.layers} tree signatures, {SIZES.treeSig} bytes; a cell is {HASH} bytes</span></p>
+          <div class="fsl-cells fsl-cells--44">
+            {[...Array(HT.chains).keys()].map(() => <span class="ff-node ff-node--key"></span>)}
+            {[...Array(HT.height).keys()].map(() => <span class="ff-node ff-node--auth"></span>)}
+          </div>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--key"></span><span>{HT.chains} chain values: a one-time signature</span></p>
+          <p class="fsl-zk"><span class="fig-sw fig-sw--auth"></span><span>{HT.height} sibling hashes, up to that tree's root (Fig. {treeFig})</span></p>
+        </div>
+      </div>
+
+    </div>
+
+    <FullSize summary="Every offset, the count of values, and how 5,777 bytes compares" head={["Offset or question", "In SHRINCS"]} rows={rows}>
+      <p class="fx-note">Offsets are counted from the sizes; the specification prints the sizes.{statefulFig !== undefined && <> A stateful signature on the same scale: Fig. {statefulFig}.</>}</p>
+    </FullSize>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw ff-sw--mark" aria-hidden="true"></span>Indicator byte</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Randomizer</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Values a key reveals: secret values and chain values</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hashes</span>
+  </Fragment>
+  <Fragment slot="caption">
+    A stateless signature to scale: an indicator byte, a randomizer, a few-time signature and five tree signatures, {fmt(TOTAL)} bytes in all.
+    Source: redrawn in proportion from <a href={S.slh}>the specification's SLH-DSA signature figure</a>; sizes from the
+    <a href={S.consts}>Stateless Constants table</a>.
+  </Fragment>
+</Figure>
