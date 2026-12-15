@@ -1,0 +1,47 @@
+{
+  "baseline": "R1",
+  "source": "Operator audit of R0 (AUDIT.md F3, facts.json), fetched 2026-12-11T00:02:07Z. Each commit is an ancestor of the next on SHRINCS/shrincs-bip main.",
+  "repo": "SHRINCS/shrincs-bip",
+  "chain": [
+    {
+      "commit": "ab78e53e09736576adc53a76a0e6aa0efbc8b6b7",
+      "date": "2026-11-30",
+      "subject": "Limit BXMSS depth to 64",
+      "label": "bdk-dev wallet crate",
+      "used_by": ["PIN-R1-net-wallet"],
+      "commits_to_next": 39,
+      "commits_behind_r1": 116,
+      "signatures_valid_fp": "25e48a0e… (truncated in the inputs; before the deep-leaf vectors of d3222f3b)"
+    },
+    {
+      "commit": "f6ec72bce4835a4b881a759c464c34c1aeb6d7a8",
+      "date": "2026-12-07",
+      "label": "SHRINCSNET node; Tier-1 implementations",
+      "used_by": ["PIN-R1-net-node", "PIN-R1-impl-appliedpqc", "PIN-R1-impl-yuvadm"],
+      "commits_to_next": 27,
+      "commits_behind_r1": 77,
+      "signatures_valid_fp": "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d45f1b2f77c2d37f49a9e21c364a"
+    },
+    {
+      "commit": "5a6878a03bb9e7be713b310f3d7ca31d8a05ec14",
+      "date": "2026-12-10",
+      "subject": "Merge pull request #151 from SHRINCS/shape-byte-rework",
+      "label": "baseline R0 (canonical pin)",
+      "used_by": ["PIN-R0-bip", "PIN-R0-bip-impl", "PIN-R0-bip-vectors"],
+      "commits_to_next": 50,
+      "commits_behind_r1": 50,
+      "signatures_valid_fp": "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d45f1b2f77c2d37f49a9e21c364a"
+    },
+    {
+      "commit": "4a01ad55578d83931ffa4b29f6a8931691725a12",
+      "date": "2026-12-10",
+      "subject": "Review: editorial changes (#128)",
+      "label": "baseline R1 (canonical pin) = BIP PR 2407 content",
+      "used_by": ["PIN-R1-bip", "PIN-R1-bip-impl", "PIN-R1-bip-vectors", "PIN-R1-bip-pr"],
+      "commits_to_next": null,
+      "commits_behind_r1": 0,
+      "signatures_valid_fp": "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d45f1b2f77c2d37f49a9e21c364a"
+    }
+  ],
+  "fingerprint_change": "signatures_valid.csv changed at upstream d3222f3b (2026-12-07, signature vectors for leaves deeper than 64 levels), between ab78e53 and f6ec72b. keygen.csv is the same at all four commits."
+}
