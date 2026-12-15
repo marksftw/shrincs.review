@@ -1,0 +1,281 @@
+---
+// "The first stateful signatures, leaf by leaf": an unbalanced tree at the recommended depth, 255, signing at state
+// counters 0, 1 and 2 and at its last two leaves, with every signature's size as a bar beside it. Stepped (7).
+// The first signature byte by byte is a figure of its own (FigStatefulBytes.astro); the numbers of the path are
+// folded away under the drawing (FullSize.astro).
+// Real structure, not a toy: only the levels between depth 5 and depth 254 are left out, and the drawing says so.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   the counter is the number of stateful signatures already issued ...... `shrincs_sign`, 3152-3153; "On Managing State", 2980
+//   unbalanced: counter c below the depth selects the right-hand leaf at depth c + 1; the counter equal to the
+//   depth selects the bottom-left leaf, at the same depth as the one before . `shrincs_sf_leaf_select`, 3123-3127
+//   the shape: a left-leaning spine, a leaf to the right of every level, two at the bottom . `FXMSS_SHAPE_UNBALANCED`, 2219-2235
+//   the first signatures are short: the shallowest leaves have the shortest paths ............ 2237
+//   each later signature is 16 or 17 bytes larger; the last equals the one before ............ 2239; footnote, 3443
+//   after depth + 1 signatures the stateful path is exhausted ................................ 2241
+//   depth 255 is recommended for most uses; even the deepest leaf beats the stateless size ... 2243
+//   signature = leaf height (1 byte), randomizer (16), leaf index, FXMSS signature ........... `shrincs_sign`, 3233-3237
+//   the leaf index takes ceildiv(min(depth, 64), 8) bytes ..................................... `shrincs_sign`, 3235
+//   "header" for the bytes before the FXMSS signature ......................................... `shrincs_verify`, 3300
+//   one-time signature = a 2-byte counter, then 32 chain values of 16 bytes (514 bytes) ...... "WOTS+C", 1628;
+//                                               `wots_c_sign`, 1765, 1794; "Stateful Constants", 432
+//   sibling hashes: one 16-byte node per level, the sibling at each level ..................... `fxmss_sign`, 2436-2445
+//   the first byte, below 255, marks a stateful signature and is the leaf's height ............ `shrincs_verify`, 3250-3252
+//   field offsets 1..17, 17.., then the FXMSS signature ....................................... `shrincs_verify`, 3306-3316
+//   the verifier recomputes the root (leaf on the right when its index is odd) and compares it
+//   with sf_root ............................................. `fxmss_pubkey_from_sig`, 2497-2507; `shrincs_verify`, 3326-3333
+//   548 smallest, 4,619 largest, 5,777 stateless .............................................. "Overview", 87-88; 436-437
+//   256 signatures at depth 255 ................................................................ "Key Generation", 139
+//   255 to 509 SHA-256 compressions to verify .................................................. "Verification", 114
+//   133,326 compressions to sign on average; caching tree nodes: orders of magnitude faster ... "Signing", 162, 172-174
+// Computed here, not printed in the specification: 564 and 580, the header and sibling byte counts, the byte offsets,
+// and which nodes are the sibling hashes (derived below from `fxmss_sign`'s index rule). The figure labels them.
+// Not shown, on purpose: a balanced tree (FigShapes), any prototype's wallet depth, secret values.
+import Stepper from "./Stepper.astro";
+import FullSize from "./FullSize.astro";
+import { spec } from "./links.ts";
+import {
+  FXMSS_HEIGHT, HASH_BYTES, OTS_BYTES, OTS_CHAINS, OTS_COUNTER_BYTES, SF_MAX, SF_MIN, SL_SIZE,
+  fmt, headerBytes, indicator, pathBytes, sfSize, unbalancedLeaf, unbalancedSiblings,
+} from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the figure that lays the first signature out byte by byte, if the page has one. */
+  bytesFig?: number | string;
+}
+const { n, id = "fig-stateful-walk", bytesFig } = Astro.props;
+
+const DEPTH = FXMSS_HEIGHT; // the depth the specification recommends for this shape
+const LAST = DEPTH; // the last counter of an unbalanced tree equals its depth
+const SHOWN = [0, 1, 2]; // the counters the steps walk through
+const TOP = 5; // leaves for counters 0..4 are drawn at the top, with the spine nodes at depths 1..4
+
+// ---- The tree, on a grid of 8 columns and 9 rows. Row r holds depth r - 1 down to depth 5; then one row for the
+// levels left out; then depths 254 and 255. Positions never change between steps.
+const root = { col: 7, row: 1 };
+const spine = Array.from({ length: TOP - 1 }, (_, i) => ({ depth: i + 1, col: 6 - i, row: i + 2 }));
+const topLeaves = Array.from({ length: TOP }, (_, c) => ({ counter: c, depth: c + 1, col: 8 - c, row: c + 2 }));
+const ghost = { depth: TOP, col: 2, row: TOP + 1 }; // the spine goes on from here: not drawn
+const BREAK_ROW = 7;
+const bottom = { depth: DEPTH - 1, col: 2, row: 8 };
+const bottomLeaves = [{ counter: LAST, depth: DEPTH, col: 1, row: 9 }, { counter: LAST - 1, depth: DEPTH, col: 3, row: 9 }];
+const allLeaves = [...topLeaves, ...bottomLeaves];
+const depthScale = [...spine.map((s) => ({ row: s.row, text: String(s.depth) })), { row: ghost.row, text: String(TOP) },
+  { row: bottom.row, text: String(bottom.depth) }, { row: 9, text: String(DEPTH) }];
+const at = (p: { col: number; row: number }) => ({ x: p.col - 0.5, y: p.row - 0.5 });
+const edge = (a: { col: number; row: number }, b: { col: number; row: number }) => ({ x1: at(a).x, y1: at(a).y, x2: at(b).x, y2: at(b).y });
+const parentOf = (c: number) => (c === 0 ? root : spine[c - 1]!);
+const edges = [
+  ...spine.map((s, i) => ({ ...edge(i === 0 ? root : spine[i - 1]!, s), id: `inner:${s.depth}` })),
+  ...topLeaves.map((l) => ({ ...edge(parentOf(l.counter), l), id: `leaf:${l.counter}` })),
+  ...bottomLeaves.map((l) => ({ ...edge(bottom, l), id: `leaf:${l.counter}` })),
+];
+// Left out of the drawing: the spine's inner nodes at depths 5..253 and the leaves they carry, counters 5..253.
+const skipped = { spine: [TOP, DEPTH - 2] as const, counters: [TOP, LAST - 2] as const };
+const skippedLevels = skipped.spine[1] - skipped.spine[0] + 1;
+
+// ---- Steps. Counter 0 takes four steps (select, sign, add the sibling, verify); counters 1 and 2 one each; then
+// the last two leaves.
+const STEP = { select: 1, sign: 2, sibling: 3, verify: 4, second: 5, third: 6, last: 7 };
+const lookSteps: Record<number, number[]> = { 0: [STEP.select, STEP.sign, STEP.sibling, STEP.verify], 1: [STEP.second], 2: [STEP.third] };
+const authSteps: Record<number, number[]> = { 0: [STEP.sibling, STEP.verify], 1: [STEP.second], 2: [STEP.third] };
+const range = (steps: number[]) => (steps.length > 1 && steps.every((s, i) => i === 0 || s === steps[i - 1]! + 1) ? `${steps[0]}-${steps[steps.length - 1]}` : steps.join(","));
+// Which nodes are sibling hashes, and when: derived from `fxmss_sign`'s rule, not written by hand.
+const authOn = new Map<string, number[]>();
+for (const c of SHOWN) {
+  for (const sib of unbalancedSiblings(c, DEPTH)) {
+    const key = sib.kind === "leaf" ? `leaf:${sib.counter}` : `inner:${sib.depth}`;
+    authOn.set(key, [...(authOn.get(key) ?? []), ...authSteps[c]!]);
+  }
+}
+const auth = (key: string) => (authOn.has(key) ? range(authOn.get(key)!) : undefined);
+// The two edges the verifier's one hash at counter 0 runs along: from the leaf and from its sibling into the root.
+const verifyEdges = new Set(["leaf:0", ...unbalancedSiblings(0, DEPTH).map((s) => (s.kind === "leaf" ? `leaf:${s.counter}` : `inner:${s.depth}`))]);
+
+// ---- The signatures, on one scale: the largest stateful signature is the full width.
+const sig = (c: number) => {
+  const d = unbalancedLeaf(c, DEPTH)!.depth;
+  return { c, depth: d, head: headerBytes(d), ots: OTS_BYTES, sib: pathBytes(d), total: sfSize(d), printed: sfSize(d) === SF_MIN || sfSize(d) === SF_MAX };
+};
+const bars = [
+  { ...sig(0), on: { fixed: `${STEP.sign}-`, sib: `${STEP.sibling}-` } },
+  { ...sig(1), on: { fixed: `${STEP.second}-`, sib: `${STEP.second}-` } },
+  { ...sig(2), on: { fixed: `${STEP.third}-`, sib: `${STEP.third}-` } },
+  { ...sig(LAST - 1), on: { fixed: `${STEP.last}-`, sib: `${STEP.last}-` } },
+  { ...sig(LAST), on: { fixed: `${STEP.last}-`, sib: `${STEP.last}-` } },
+];
+const hashes = (k: number) => `${fmt(k)} sibling ${k === 1 ? "hash" : "hashes"}`;
+
+const first = sig(0);
+
+// ---- Self-checks: the drawing, the numbers and the words must agree with the specification's rules.
+if (first.total !== SF_MIN || bars[3]!.total !== SF_MAX || bars[4]!.total !== SF_MAX) throw new Error("FigStatefulWalk: sizes do not match the printed 548 and 4,619");
+if (bars[1]!.total !== 564 || bars[2]!.total !== 580 || first.head !== 18 || bars[4]!.head !== 25 || bars[4]!.sib !== 4080) throw new Error("FigStatefulWalk: the step texts name sizes the formula does not give");
+for (let c = 0; c <= LAST; c++) {
+  const leaf = unbalancedLeaf(c, DEPTH)!;
+  if (leaf.depth !== (c < LAST ? c + 1 : DEPTH) || unbalancedSiblings(c, DEPTH).length !== leaf.depth || indicator(leaf.depth) !== FXMSS_HEIGHT - leaf.depth) throw new Error("FigStatefulWalk: leaf order is inconsistent");
+  if (c > 0 && c < LAST && ![16, 17].includes(sfSize(leaf.depth) - sfSize(leaf.depth - 1))) throw new Error("FigStatefulWalk: a step is not 16 or 17 bytes");
+}
+for (const l of allLeaves) if (unbalancedLeaf(l.counter, DEPTH)!.depth !== l.depth) throw new Error("FigStatefulWalk: a leaf is drawn at the wrong depth");
+// Every sibling hash of the three signatures walked through is a node that is drawn, and the lists are the expected ones.
+const names = (c: number) => unbalancedSiblings(c, DEPTH).map((s) => (s.kind === "leaf" ? `leaf:${s.counter}` : `inner:${s.depth}`)).join(" ");
+if (names(0) !== "inner:1" || names(1) !== "inner:2 leaf:0" || names(2) !== "inner:3 leaf:1 leaf:0") throw new Error("FigStatefulWalk: sibling hashes are not the ones the text describes");
+if (names(LAST).split(" ")[0] !== `leaf:${LAST - 1}` || names(LAST - 1).split(" ")[0] !== `leaf:${LAST}`) throw new Error("FigStatefulWalk: the last two leaves are not each other's sibling");
+for (const key of authOn.keys()) {
+  const [kind, num] = key.split(":");
+  if (!(kind === "leaf" ? topLeaves.some((l) => l.counter === Number(num)) : spine.some((s) => s.depth === Number(num)))) throw new Error(`FigStatefulWalk: sibling ${key} is not drawn`);
+}
+if (unbalancedLeaf(0, DEPTH)!.index % 2 !== 1 || verifyEdges.size !== 2) throw new Error("FigStatefulWalk: the root hash at counter 0 is drawn the wrong way round");
+// What is left out: every spine node between the last one drawn at the top and the one drawn at the bottom, and one leaf for each.
+if (skipped.spine[0] !== spine[spine.length - 1]!.depth + 1 || skipped.spine[1] !== bottom.depth - 1 || skippedLevels !== 249 || skipped.counters[1] - skipped.counters[0] + 1 !== skippedLevels) throw new Error("FigStatefulWalk: the count of levels not drawn is wrong");
+if (allLeaves.length + skippedLevels !== DEPTH + 1) throw new Error("FigStatefulWalk: drawn and skipped leaves do not add up to depth + 1");
+
+const steps = [
+  { title: "The counter picks a leaf",
+    text: "The state counter is the number of stateful signatures already made; at 0 it selects the leaf nearest the root." },
+  { title: "That leaf signs the message",
+    text: `That leaf's one-time key signs the message digest: a ${OTS_COUNTER_BYTES}-byte counter and ${OTS_CHAINS} chain values, ${fmt(OTS_BYTES)} bytes.` },
+  { title: "Add one sibling hash",
+    text: `A leaf at depth 1 needs one ${HASH_BYTES}-byte sibling hash to reach the root: ${fmt(first.total)} bytes in all.` },
+  { title: "The verifier rebuilds the root",
+    text: "The verifier recomputes the leaf from the one-time signature, hashes it with the sibling and compares the result with sf_root." },
+  { title: "Second signature: one level deeper",
+    text: "Leaf 0 is now spent; counter 1 selects the leaf at depth 2, whose signature carries two sibling hashes." },
+  { title: "Third signature: deeper again",
+    text: "Counter 2 selects depth 3: three sibling hashes, and each signature except the last is 16 or 17 bytes larger than the one before." },
+  { title: "The last two leaves",
+    text: `The tree ends at depth ${DEPTH} with two leaves of the same size; after them the stateful path is used up.` },
+];
+if (steps.length !== STEP.last) throw new Error("FigStatefulWalk: step count is inconsistent");
+
+const nums: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
+  { drawn: "Smallest and largest signature", real: `${fmt(SF_MIN)} and ${fmt(SF_MAX)} bytes`, src: [["Overview", spec("overview")]] },
+  { drawn: "Growth", real: `${HASH_BYTES} bytes per level; 17 where the leaf index field gains a byte`, src: [["FXMSS_SHAPE_UNBALANCED", spec("fxmss_shape_unbalanced"), true]] },
+  { drawn: "Signatures from this tree", real: `${DEPTH + 1}, one per leaf`, src: [["Key Generation", spec("key-generation")]] },
+  { drawn: "To verify", real: "255 to 509 SHA-256 compressions", src: [["Verification", spec("verification")]] },
+  { drawn: "To sign, on average", real: "133,326 compressions; caching tree nodes can cut this by orders of magnitude", src: [["Signing", spec("signing")]] },
+  { drawn: "At the deepest leaf", real: `${fmt(SF_MAX)} bytes, still under the stateless ${fmt(SL_SIZE)}`, src: [["Stateful Constants", spec("stateful-constants")]] },
+];
+
+const treeAlt = `An unbalanced tree of depth ${DEPTH}, drawn from the root, sf_root, at the top. A spine of inner nodes runs down and to the left, and every level `
+  + `has one leaf to its right: the leaf at depth 1 is numbered 0, the one at depth 2 is numbered 1, then 2, 3 and 4 at depths 3, 4 and 5. Each number is the state counter that uses the leaf. `
+  + `Leaves 0, 1 and 2 are marked spent. The next ${skippedLevels} levels of the spine, with the leaves for counters ${skipped.counters[0]} to ${skipped.counters[1]}, are not drawn. `
+  + `At the bottom the inner node at depth ${DEPTH - 1} has two leaves at depth ${DEPTH}: ${LAST} on the left and ${LAST - 1} on the right. `
+  + `A row of counter values above the tree reads 0, 1, 2, 3, 4, then ${LAST - 1} and ${LAST}.`;
+const cell = (p: { col: number; row: number }) => [`fsw-c${p.col}`, `fsw-r${p.row}`];
+---
+<Stepper id={id} n={n} title="The first stateful signatures, leaf by leaf" steps={steps} class="fsw">
+  <div class="fe">
+    <div class="fsw-grid">
+      <div class="fsw-panel fsw-panel--tree">
+        <p class="fe-h">The tree <span class="fe-h-note">unbalanced, depth {DEPTH}</span></p>
+        <div class="fsw-draw" role="img" aria-label={treeAlt}>
+          <p class="fsw-ctr">
+            <span class="fsw-ctr-l">State counter</span>
+            <span class="fsw-chips">
+              {topLeaves.map((l) => (
+                <span class:list={["fe-leaf", "fsw-chip", !lookSteps[l.counter] && "fe-leaf--unused"]} data-on={lookSteps[l.counter] ? range(lookSteps[l.counter]!) : undefined} data-on-keep={lookSteps[l.counter] ? "" : undefined}>{l.counter}</span>
+              ))}
+              <span class="fsw-chip-gap">…</span>
+              {[LAST - 1, LAST].map((c) => <span class="fe-leaf fsw-chip fe-leaf--unused fe-leaf--wide">{c}</span>)}
+            </span>
+          </p>
+          <div class="fsw-tree">
+            <svg class="fsw-edges" viewBox="0 0 8 9" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+              {edges.map((e) => verifyEdges.has(e.id)
+                ? <line class="fg-edge steps-draw" data-on={String(STEP.verify)} data-on-keep x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />
+                : <line class="fg-edge" x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+              <line class="fg-edge fg-edge--dash" {...edge(spine[spine.length - 1]!, ghost)} />
+              <line class="fg-edge fsw-skip" {...edge(ghost, bottom)} />
+            </svg>
+            <span class="fsw-dh fsw-r1">depth</span>
+            {depthScale.map((d) => <span class:list={["fsw-d", `fsw-r${d.row}`]}>{d.text}</span>)}
+            <span class:list={["fsw-d", `fsw-r${BREAK_ROW}`]}>⋮</span>
+
+            <span class:list={["fsw-rl", "fsw-r1"]}><span>root</span><span class="fsw-eq" data-on={String(STEP.verify)} data-on-keep>= sf_root</span></span>
+            <span class:list={["fsw-n", ...cell(root)]}><span class="fe-node fsw-root" data-on={String(STEP.verify)} data-on-keep></span></span>
+            {spine.map((s) => (
+              <span class:list={["fsw-n", ...cell(s)]}>
+                <span class="fe-node fe-node--inner fsw-inner" data-on={auth(`inner:${s.depth}`)} data-on-keep={auth(`inner:${s.depth}`) ? "" : undefined}></span>
+              </span>
+            ))}
+            {topLeaves.map((l) => (
+              <span class:list={["fsw-n", ...cell(l)]}>
+                <span class:list={["fe-leaf", !lookSteps[l.counter] && "fe-leaf--unused"]} data-on={lookSteps[l.counter] ? range(lookSteps[l.counter]!) : undefined} data-on-keep={lookSteps[l.counter] ? "" : undefined}>{l.counter}</span>
+                {auth(`leaf:${l.counter}`) && <span class="fsw-auth" data-on={auth(`leaf:${l.counter}`)}></span>}
+              </span>
+            ))}
+            <span class:list={["fsw-n", ...cell(ghost)]}><span class="fe-node fe-node--inner fe-ghost"></span></span>
+            <span class:list={["fsw-skipl", `fsw-r${BREAK_ROW}`]}>
+              <span>{skippedLevels} more levels, not drawn:</span>
+              <span>the leaves for counters {skipped.counters[0]} to {skipped.counters[1]}</span>
+            </span>
+            <span class:list={["fsw-n", ...cell(bottom)]}><span class="fe-node fe-node--inner"></span></span>
+            {bottomLeaves.map((l) => <span class:list={["fsw-n", ...cell(l)]}><span class="fe-leaf fe-leaf--unused fe-leaf--wide">{l.counter}</span></span>)}
+            <span class="fsw-lastl fsw-r9" data-on={`${STEP.last}-`}>
+              <span class="fsw-lastl-h">the last two leaves</span>
+              <span>same depth, {fmt(SF_MAX)} bytes each</span>
+            </span>
+            <span class="fsw-brace steps-draw" data-on={`${STEP.last}-`}></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="fsw-panel fsw-panel--sigs">
+        <p class="fe-h">The signatures <span class="fe-h-note">bars to scale: full width = {fmt(SF_MAX)} bytes</span></p>
+        <p class="fsw-key">
+          <span><span class="fsw-sw fsw-sw--head" aria-hidden="true"></span>Header</span>
+          <span><span class="fsw-sw fsw-sw--ots" aria-hidden="true"></span>One-time signature</span>
+          <span><span class="fsw-sw fsw-sw--sib" aria-hidden="true"></span>Sibling hashes</span>
+        </p>
+        <ul class="fsw-bars" role="list">
+          {bars.map((b, i) => (
+            <>
+              {i === SHOWN.length && (
+                <li class="fsw-between" data-on={`${STEP.third}-`}>Counters {SHOWN.length} to {LAST - 2}: each 16 or 17 bytes more than the one before</li>
+              )}
+              <li class="fsw-bar">
+                <span class="fsw-bar-l" data-on={b.on.fixed}>Counter {b.c}</span>
+                <span class="fsw-bar-v" data-on={b.on.sib}><b>{fmt(b.total)}</b> bytes</span>
+                <svg class="fsw-bar-g" viewBox={`0 0 ${SF_MAX} 10`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <rect class="fsw-track" width={SF_MAX} height="10" />
+                  <rect class="fsw-seg fsw-seg--sib" data-on={b.on.sib} x={b.head + b.ots} width={b.sib} height="10" />
+                  <rect class="fsw-seg fsw-seg--head" data-on={b.on.fixed} x="0" width={b.head} height="10" />
+                  <rect class="fsw-seg fsw-seg--ots" data-on={b.on.fixed} x={b.head} width={b.ots} height="10" />
+                </svg>
+                <span class="fsw-bar-p">
+                  <span data-on={b.on.fixed}>{b.head} header + {fmt(b.ots)} one-time signature</span>
+                  <span data-on={b.on.sib}>+ {fmt(b.sib)}: {hashes(b.depth)}</span>
+                  <span class="fsw-kind" data-on={b.on.sib}>{b.printed ? "printed size" : "computed size"}</span>
+                </span>
+              </li>
+            </>
+          ))}
+          <li class="fsw-after" data-on={`${STEP.last}-`}>After counter {LAST}: stateless only, {fmt(SL_SIZE)} bytes every time</li>
+        </ul>
+      </div>
+
+    </div>
+
+    <FullSize summary="The stateful path in numbers: sizes, signatures per tree, cost" head={["Unbalanced tree, depth 255", "In SHRINCS"]} rows={nums}>
+      <p class="fx-note">The indicator byte is {indicator(first.depth)} at counter 0, then {indicator(sig(1).depth)} and {indicator(sig(2).depth)}: the leaf's height, {FXMSS_HEIGHT} minus its depth{bytesFig !== undefined && <> (Fig. {bytesFig})</>}.</p>
+    </FullSize>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Leaf signing now</span>
+    <span><span class="fig-sw fig-sw--spent" aria-hidden="true"></span>Spent leaf</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Unused leaf, numbered by its counter</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hash carried in the signature</span>
+    <span><span class="fig-sw fig-sw--ok" aria-hidden="true"></span>Recomputed root equals sf_root</span>
+    <span><span class="fig-sw fe-sw--ghost" aria-hidden="true"></span>Not drawn</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The counter picks the leaf, and a deeper leaf costs more sibling hashes: {fmt(SF_MIN)} bytes at counter 0, {fmt(SF_MAX)} at the last two.
+    Source: <a href={spec("fxmss_shape_unbalanced")}><code>FXMSS_SHAPE_UNBALANCED</code></a>,
+    <a href={spec("shrincs_sf_leaf_select")}><code>shrincs_sf_leaf_select</code></a> and <a href={spec("fxmss_sign")}><code>fxmss_sign</code></a>;
+    sizes other than the two printed ones are computed from <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
+  </Fragment>
+</Stepper>
