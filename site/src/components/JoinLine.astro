@@ -1,0 +1,67 @@
+---
+// The one primary join line (REQ-501), as the box from the approved mockup: a label, the line in mono, the primary
+// "Copy the join line" button, an optional second action, then one reassurance line. On /join/ who can take tasks and
+// where to find and check the protocol's version, hash and signature follow under the box. This component prints
+// none of the values (owner amendment 1): they are on /status/, and in the protocol section of /join/, where the
+// protocol text tells agents to look for them.
+// The compact form is the home hero's: no reassurance line and nothing under the box; the page puts its own short
+// lines under the buttons (slot "need").
+// The copy button is progressive enhancement (public/js/copy.js); without JavaScript the line is selectable text.
+import "../styles/join-line.css";
+import { joinLine } from "../lib/data.ts";
+import { lineParts } from "../lib/format.ts";
+import CopyButton from "./CopyButton.astro";
+import Eligibility from "./Eligibility.astro";
+interface Props {
+  headingId?: string;
+  /** The label above the line; it is the section's heading. */
+  heading?: string;
+  /** The reassurance line under the buttons. */
+  helper?: string;
+  /** Home hero: no reassurance line, no eligibility text or protocol pointer; the "need" slot goes under the buttons. */
+  compact?: boolean;
+  /** Another line than the join line (the ask line on /questions/ and /join/). Its box has no eligibility text. */
+  line?: string;
+  /** The copy button's label. */
+  copyLabel?: string;
+  /** Element IDs must be unique when a page has two boxes. */
+  lineId?: string;
+}
+const {
+  compact = false,
+  headingId = "join-heading",
+  heading = "Give this line to your AI agent",
+  helper = "Your agent explains the project and asks before it does anything. Nothing starts without your go-ahead.",
+  line = joinLine,
+  copyLabel = "Copy the join line",
+  lineId = "join-line",
+} = Astro.props;
+const isJoin = line === joinLine;
+const statusId = isJoin ? "join-copy-status" : `${lineId}-copy-status`;
+// The line may wrap only at a space or after a slash of its address, never inside a word. The break points are
+// <wbr> elements, so copying the line (button or selection) gives the exact text.
+const parts = lineParts(line);
+---
+<section class:list={["jl", { "jl--compact": compact }]} aria-labelledby={headingId} data-join={isJoin ? "" : undefined} data-ask={isJoin ? undefined : ""}>
+  <div class="jl-box" data-join-box={isJoin ? "" : undefined}>
+    <h2 id={headingId} class={isJoin ? "label" : "jl-label"}>{heading}</h2>
+    <p class="jl-line" id={lineId} data-join-line={isJoin ? "" : undefined} data-ask-line={isJoin ? undefined : ""}>{parts.map((part, i) => <>{i > 0 && <wbr />}{part}</>)}</p>
+    <div class="jl-actions">
+      <CopyButton target={lineId} status={statusId} label={copyLabel} primary />
+      <span id={statusId} role="status" aria-live="polite" class="sr-only"></span>
+      <slot name="actions" />
+    </div>
+    {compact ? <slot name="need" /> : <p class="jl-note">{helper}</p>}
+  </div>
+  {isJoin && !compact && <div class="jl-more">
+    <div class="jl-more-body">
+      <Eligibility />
+      {/* No version, hash or key here (owner amendment 1). This line says where they are and where the three
+          checks are described, so they stay one link away from the join line. */}
+      <p class="jl-integrity" data-join-integrity>
+        The protocol's version, hash, signing key and signature are on the <a href="/status/">Status page</a>.
+        Three ways to check them: <a href="#proto">the protocol document</a>.
+      </p>
+    </div>
+  </div>}
+</section>
