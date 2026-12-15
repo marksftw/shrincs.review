@@ -1,0 +1,12 @@
+{
+  "name": "shrincs-review-login",
+  "description": "Sign-in only for shrincs.review. No repository or organization permissions, no webhook.",
+  "url": "https://SITE_HOST/",
+  "redirect_url": "http://127.0.0.1:8765/app-created",
+  "callback_urls": ["https://SITE_HOST/auth/github/callback"],
+  "public": true,
+  "request_oauth_on_install": false,
+  "setup_on_update": false,
+  "default_permissions": {},
+  "default_events": []
+}

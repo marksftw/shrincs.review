@@ -1,0 +1,23 @@
+{
+  "comment": "Protocol minisign keys (ADR 0028). A version's signature counts only under a key whose window contains the version's Date header (inclusive). Public keys only.",
+  "keys": [
+    {
+      "key_id": "EB9481D5488883E6",
+      "pubkey": "RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX",
+      "file": "protocol/shrincs-protocol.pub",
+      "status": "current",
+      "custody": "custodial (AWS SSM SecureString /shrincs/protocol-signing/minisign-secret, us-east-1)",
+      "valid_from": "2026-12-11",
+      "valid_until": null
+    },
+    {
+      "key_id": "C1DA24EE77117EA2",
+      "pubkey": "RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee",
+      "file": "protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub",
+      "status": "retired",
+      "custody": "owner, offline",
+      "valid_from": "2026-12-10",
+      "valid_until": "2026-12-11"
+    }
+  ]
+}
