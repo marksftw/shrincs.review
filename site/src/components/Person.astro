@@ -1,0 +1,7 @@
+---
+// Credit always names the person by GitHub login, linked (REQ-1213).
+import { loginOf, personHref } from "../lib/data.ts";
+interface Props { id: number }
+const { id } = Astro.props;
+---
+<a href={personHref(id)} data-person={id}>{loginOf(id)}</a>
