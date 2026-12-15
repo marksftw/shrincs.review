@@ -1,0 +1,221 @@
+---
+// "A one-time signature from hash chains": the specification's own example (four hash chains of length four signing
+// an 8-bit message, digits 3 1 0 2) redrawn and stepped through: make the key, turn the message into digits, reveal
+// one value per chain, let the verifier finish the chains, compare; then the hole in it, the fixed-total rule that
+// closes it, and the counter search that gives a message digits with that total. The digits are in chain-toy.ts.
+// Layout: the chains on the left, the rows of numbers in a column to their right (under them on a narrow figure);
+// the real parameters are folded away under the drawing (FullSize.astro).
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   steps 1-2  the secret key is an array of secret values; each is hashed again and again into a chain; the tips
+//              are the public key ................................ "WOTS Schemes" > "Informal Description", 1262-1265
+//   steps 3-4  map the message to integers, each naming a node of one chain; reveal those nodes ............ 1267
+//   steps 5-6  the verifier maps the message to the same integers, finishes the chains, compares the tips .. 1269-1270
+//   the example itself: 4 chains of length 4, an 8-bit message, digits 3 1 0 2 (digit 0 reveals the secret value,
+//              digit 3 the tip) .................. 1272-1274 and the figure there (refs/bip-img/wots-diagram-generic.svg)
+//   the bit pairs 11 01 00 10 are derived here from the digits, leading bits first .............. `base_2b`, 590-628
+//   step 7     as written this is insecure: a forger looks for a message that maps to higher digits ......... 1276
+//   step 8     WOTS+C: the digits must sum to a fixed constant; a raised index must be balanced by a lowered one
+//              ................................................................................. "WOTS+C", 1605-1607
+//   one-way    nobody has an efficient way to find a preimage ......... "WOTS+C", 1622-1623; FORS "Informal Description", 2540
+// "In SHRINCS" panel:
+//   32 chains, 4 bits each ............................................. "Stateful Parameters", 403-404
+//   15 hashes from secret to tip: computed here as 2**4 - 1, the last argument of the chain call . `wots_c_pubkey_gen`, 1741-1743
+//   every value is 16 bytes, SHA-256 output cut short .................. 415; "Hash and Pseudorandom Functions", 854-855
+//   fixed total 240 .................................................... "Stateful Constants", 433
+//   signature: a 2-byte counter, then 32 values of 16 bytes = 2 + 512 = 514 bytes . "WOTS+C", 1628; 432; `wots_c_sign`, 1765
+//   public key: the 32 tips hashed into one 16-byte value, a leaf of the stateful tree ......... `wots_c_pubkey_gen`, 1745
+//   the signer grinds a counter, must use the smallest one that gives the total, writes it in the signature; the
+//   verifier rejects a counter that gives another total ................ "WOTS+C", 1621, 1625-1629
+//   step 9     the signer grinds a hash of the message and a rolling counter, must use the smallest counter that
+//              gives the total and writes it in the signature; the verifier rejects any other total . "WOTS+C", 1620-1629
+//              at most 2^16 tries (a 16-bit counter); failure below 1 chance in 2^1450 ................. 1701-1702
+//   the stateless path uses checksum chains instead: 3 more, 35 in all . 1277; "WOTS-TW", 1375-1377; "Stateless Constants", 445-448
+//   the checksum is the largest possible sum minus the actual sum, written as further digits .... "WOTS-TW", 1375-1392
+// The raised digits 3 2 0 2 (step 7) are this page's own example of line 1276. The totals 6 and 7 belong to the drawing.
+// This page's own example values, labelled so in the drawing: the two rejected tries of step 9 (digits 2 3 1 1 and
+// 1 0 2 1). The stateless path's checksum chains are a figure of their own (FigChecksum.astro).
+// Drawn in HTML and CSS (the only SVG is the arrows). Complete without JavaScript: the final step, all steps listed.
+import Stepper from "./Stepper.astro";
+import ChainGrid, { type Layer } from "./ChainGrid.astro";
+import FullSize from "./FullSize.astro";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
+import { CHAINS, FIRST, HIGHER, TOP, bitPairs, digitSets, hashesToTop, reachable, sum } from "./chain-toy.ts";
+
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the figure that shows the Merkle tree these keys are leaves of, if the page has one. */
+  merkleFig?: number | string;
+  /** Number of the figure that shows a stateful signature byte by byte, if the page has one. */
+  bytesFig?: number | string;
+  /** Number of the figure that draws the stateless path's checksum chains, if the page has one. */
+  checksumFig?: number | string;
+}
+const { n, id = "fig-chain-steps", merkleFig, bytesFig, checksumFig } = Astro.props;
+
+// ---- The drawing's numbers, and the checks that keep drawing and words in step ----
+const TOTAL = sum(FIRST);
+const climb = hashesToTop(FIRST); // hashes the verifier adds per chain
+const bits = bitPairs(FIRST);
+const raised = CHAINS.filter((c) => HIGHER[c] !== FIRST[c]); // chains where the unsafe variation differs
+if (FIRST.join("") !== "3102" || TOTAL !== 6) throw new Error("FigChainSteps: the message must be the specification's 3 1 0 2 (total 6)");
+if (climb.some((h, c) => h !== TOP - FIRST[c]!) || climb.join("") !== "0231") throw new Error("FigChainSteps: verifier hashes must be 3 minus the digit");
+if (raised.length !== 1 || HIGHER[raised[0]!]! !== FIRST[raised[0]!]! + 1 || sum(HIGHER) !== TOTAL + 1 || !reachable(HIGHER, [FIRST])) {
+  throw new Error("FigChainSteps: the variation must raise exactly one digit by one and total 7");
+}
+const UP = raised[0]!; // the chain whose digit rises (0-based)
+if (UP !== 1 || HIGHER.join("") !== "3202") throw new Error("FigChainSteps: the step texts and the text alternative are written for 3 2 0 2");
+
+// ---- The counter search (step 9). The two rejected tries are this page's own example values. ----
+const TRIES = [
+  { counter: 0, digits: [2, 3, 1, 1], used: false },
+  { counter: 1, digits: [1, 0, 2, 1], used: false },
+  { counter: 2, digits: [...FIRST], used: true },
+];
+if (TRIES.some((t) => (sum(t.digits) === TOTAL) !== t.used || t.digits.some((d) => d < 0 || d > TOP)) || TRIES.findIndex((t) => t.used) !== TRIES.length - 1) {
+  throw new Error("FigChainSteps: the counter search must reject every try before the one that is used");
+}
+const fits = digitSets(TOTAL).length; // digit sets of this drawing with the right total
+const allSets = (TOP + 1) ** CHAINS.length;
+if (fits !== 44 || allSets !== 256) throw new Error("FigChainSteps: the count of digit sets that fit is wrong");
+
+// ---- SHRINCS at full size (the folded table). Printed values with their lines; derived ones are computed here. ----
+const S = { chains: 32, chainBits: 4, hashBytes: 16, constantSum: 240, chainsSize: 512, counterBytes: 2, checksumChains: 3, statelessChains: 35 }; // 404, 403, 415, 433, 432, 1628, 447, 448
+const topDigit = 2 ** S.chainBits - 1; // 15: also the number of hashes from secret to tip (1741-1743)
+const otsBytes = S.counterBytes + S.chainsSize; // 514 (1765)
+if (S.chains * S.hashBytes !== S.chainsSize || otsBytes !== 514 || topDigit !== 15 || S.chains + S.checksumChains !== S.statelessChains) throw new Error("FigChainSteps: SHRINCS constants are inconsistent");
+
+// ---- Layers. Steps: 1 secrets, 2 chains, 3 digits, 4 revealed, 5 climb, 6 match, 7 higher, 8 total, 9 counter. ----
+const cell = (c: number, r: number): Layer[] => {
+  const d = FIRST[c]!;
+  const layers: Layer[] = [r === 0 ? { role: "secret", on: "1-" } : { role: "plain", on: "2-", t: 2 * r - 1 }];
+  if (r > d) layers.push({ role: "path", on: "5-", hide: true, t: 2 * (r - d) - 1 });
+  if (r === d) layers.push({ role: "key", on: "4-", hide: true, text: String(d) });
+  if (r === TOP) layers.push({ role: "ok", on: "6-", hide: true, text: d === TOP ? String(d) : undefined });
+  if (c === UP && r === HIGHER[c]) layers.push({ role: "ring", on: "7-", hide: true });
+  return layers;
+};
+// The hash step from row r to row r + 1.
+const arrow = (c: number, r: number): Layer[] => {
+  const d = FIRST[c]!;
+  const layers: Layer[] = [{ role: "base", on: "2-", t: 2 * r }];
+  if (r >= d) layers.push({ role: "lit", on: "5-", hide: true, t: 2 * (r - d) });
+  if (c === UP && r === d) layers.push({ role: "ink", on: "7-", hide: true });
+  return layers;
+};
+const labelOn = (what: number | "hash") => (what === 0 ? "1-" : "2-");
+
+const list = (xs: readonly (number | string)[]) => xs.join(", ");
+const plus = (xs: readonly number[]) => xs.join(" + ");
+const steps = [
+  { title: "Four secret values", text: "The secret key is four secret values, one at the bottom of each chain, in row 0." },
+  { title: "Hash up to the tips", text: `Each value is hashed three times, and the four tips in row ${TOP} are the public key.` },
+  { title: "Turn the message into digits", text: `The message, 8 bits here, is cut into four digits from 0 to ${TOP}, one for each chain.` },
+  { title: "Reveal one value per chain", text: "In each chain the signer reveals the value in the row its digit names; these four values are the signature." },
+  { title: "The verifier finishes the chains", text: "The verifier works out the same digits and hashes each revealed value the rest of the way up." },
+  { title: "Compare with the public key", text: "If the four results equal the four tips in the public key, the signature is valid." },
+  { title: "The catch: digits can rise", text: "As drawn this is not safe: anyone can hash a revealed value further up and sign a message with higher digits." },
+  { title: "The fix: a fixed total", text: `The stateful path of SHRINCS accepts only digits that add up to a fixed total, so raising one digit means lowering another.` },
+  { title: "Search for a counter that fits", text: `The signer hashes the message with a counter, trying 0, 1, 2 in turn, and uses the first whose digits total ${TOTAL}.` },
+];
+
+const alt = "Four hash chains drawn as four columns of four squares. The bottom row, row 0, holds the four secret values of the secret key. Each arrow up is one hash, and the top row, row 3, is the public key. "
+  + `Beside the chains the message bits ${bits.join(" ")} give the digits ${list(FIRST)}. In each chain the square in the row its digit names is filled: rows ${list(FIRST)}. These four values are the signature. `
+  + `From each revealed square highlighted arrows climb to row 3, ${list(climb.slice(0, -1))} and ${climb.at(-1)} hashes, and all four top squares are marked as equal to the public key. `
+  + `In chain ${UP + 1} the square one row above the revealed one is ringed: one more hash, with no secret, gives the value for the higher digits ${list(HIGHER)}. `
+  + `The totals settle it: ${plus(FIRST)} = ${TOTAL} is accepted, ${plus(HIGHER)} = ${sum(HIGHER)} is rejected. `
+  + `Last, three tries of a counter: ${TRIES.map((t) => `counter ${t.counter} gives the digits ${list(t.digits)}, total ${sum(t.digits)}, ${t.used ? "used" : "rejected"}`).join("; ")}.`;
+
+const W = spec("wotsc");
+const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
+  { drawn: "4 chains", real: `${S.chains} chains`, src: [["Stateful Parameters", spec("stateful-parameters")]] },
+  { drawn: `Digits 0 to ${TOP}, 2 bits each`, real: `Digits 0 to ${topDigit}, ${S.chainBits} bits each`, src: [["Stateful Parameters", spec("stateful-parameters")]] },
+  { drawn: `${TOP} hashes from secret to tip`, real: `${topDigit} hashes from secret to tip (computed: one for each step up to the highest digit)`, src: [["wots_c_pubkey_gen", spec("wots_c_pubkey_gen"), true]] },
+  { drawn: "Squares", real: `Every value is ${S.hashBytes} bytes: SHA-256, cut to its first half`, src: [["Hash and Pseudorandom Functions", spec("hash-and-pseudorandom-functions")]] },
+  { drawn: `Total ${TOTAL}`, real: `Total ${S.constantSum}`, src: [["Stateful Constants", spec("stateful-constants")]] },
+  { drawn: "Signature: 4 values", real: `A ${S.counterBytes}-byte counter and ${S.chains} values: ${otsBytes} bytes`, src: [["wots_c_sign", spec("wots_c_sign"), true]] },
+  { drawn: "Public key: 4 tips", real: `The ${S.chains} tips hashed into one ${S.hashBytes}-byte value: one leaf of the ${merkleFig !== undefined ? `tree in Fig. ${merkleFig}` : "stateful tree"}`, src: [["wots_c_pubkey_gen", spec("wots_c_pubkey_gen"), true]] },
+  { drawn: "The counter search (step 9)",
+    real: `The signer hashes the message digest with a 16-bit counter and must use the smallest counter whose ${S.chains} digits add up to ${S.constantSum}. It has at most 65,536 tries, and the chance that none fits is put below 1 in 2 to the power 1450`,
+    src: [["WOTS+C", W]] },
+  { drawn: "Where the counter goes",
+    real: `In the first ${S.counterBytes} bytes of the one-time signature${bytesFig !== undefined ? ` (bytes 18 and 19 in Fig. ${bytesFig})` : ""}. The verifier recomputes the digits from it and rejects any counter that gives another total`,
+    src: [["WOTS+C", W]] },
+  { drawn: checksumFig !== undefined ? `Not drawn here (Fig. ${checksumFig})` : "Not drawn", real: `The stateless path closes the same hole the older way: ${S.checksumChains} extra checksum chains, ${S.statelessChains} in all`, src: [["WOTS-TW", spec("wots-tw")], ["Stateless Constants", spec("stateless-constants")]] },
+];
+---
+<Stepper id={id} n={n} title="A one-time signature from hash chains" steps={steps} class="fcs">
+  <div class="chw">
+    <div class="chw-cols" role="img" aria-label={alt}>
+      <div class="chg chg--chains">
+        <span class="chg-l chg-hl"><span class="chg-short">chain</span></span>
+        {CHAINS.map((c) => <span class="chg-h"><span class="chg-long">chain </span>{c + 1}</span>)}
+
+        <ChainGrid cell={cell} arrow={arrow} labelOn={labelOn}>
+          <span slot="tip" class="chg-eq" data-on="6-" data-on-hide>= public key</span>
+        </ChainGrid>
+      </div>
+
+      <div class="chg chg--rows">
+        <span class="chg-l chg-hl" data-on="3-" data-on-hide>chain</span>
+        {CHAINS.map((c) => <span class="chg-h" data-on="3-" data-on-hide>{c + 1}</span>)}
+        <span class="chg-h chg-ht" data-on="8-" data-on-hide>total</span>
+
+        <span class="chg-l chg-tl" data-on="3-" data-on-hide>message</span>
+        {CHAINS.map((c) => <span class="chg-v chg-v--bits" data-on="3-" data-on-hide>{bits[c]}</span>)}
+
+        <span class="chg-l chg-tl" data-on="3-" data-on-hide>digits</span>
+        {CHAINS.map((c) => <span class="chg-v" data-on="3-" data-on-hide>{FIRST[c]}</span>)}
+        <span class="chg-v chg-vt" data-on="8-" data-on-hide>{TOTAL}</span>
+        <span class="chg-x"><span class="chg-tag" data-on="8-" data-on-hide>accepted</span></span>
+
+        <span class="chg-l chg-tl" data-on="4-" data-on-hide>signature</span>
+        {CHAINS.map((c) => <span class="chg-v chg-v--sq" data-on="4-" data-on-hide><span class="fa-node fa-node--key chg-sq">{FIRST[c]}</span></span>)}
+        <span class="chg-x chg-x--after"><span data-on="4-" data-on-hide>these 4 values</span></span>
+
+        <span class="chg-l chg-tl" data-on="5-" data-on-hide><span class="chg-long">hashes by the verifier</span><span class="chg-short">verifier</span></span>
+        {CHAINS.map((c) => <span class="chg-v chg-v--aux" data-on="5-" data-on-hide>{climb[c]}</span>)}
+
+        <span class="chg-l chg-tl" data-on="7-" data-on-hide><span class="chg-long">higher digits</span><span class="chg-short">higher</span></span>
+        {CHAINS.map((c) => <span class="chg-v" data-on="7-" data-on-hide><span class:list={["chg-d", c === UP && "is-ring"]}>{HIGHER[c]}</span></span>)}
+        <span class="chg-v chg-vt" data-on="8-" data-on-hide>{sum(HIGHER)}</span>
+        <span class="chg-x"><span class="chg-tag chg-tag--no" data-on="8-" data-on-hide>rejected</span></span>
+        <span class="chg-sub" data-on="7-" data-on-hide>one more hash, no secret needed</span>
+
+        <span class="chg-gap"></span>
+        {TRIES.map((t) => (
+          <>
+            <span class:list={["chg-l", "chg-tl", "chg-try", t.used && "is-hit"]} data-on="9-" data-on-hide><span class="chg-long">counter {t.counter}</span><span class="chg-short">ctr {t.counter}</span></span>
+            {t.digits.map((d) => <span class:list={["chg-v", "chg-try", t.used && "is-hit"]} data-on="9-" data-on-hide>{d}</span>)}
+            <span class:list={["chg-v", "chg-vt", "chg-try", t.used && "is-hit"]} data-on="9-" data-on-hide>{sum(t.digits)}</span>
+            <span class="chg-x"><span class:list={["chg-tag", !t.used && "chg-tag--no"]} data-on="9-" data-on-hide>{t.used ? "used" : "rejected"}</span></span>
+          </>
+        ))}
+        <span class="chg-cap" data-on="9-" data-on-hide>Example tries. In this drawing {fits} of the {allSets} sets of digits total {TOTAL}.</span>
+      </div>
+    </div>
+
+    <p class="fx-small"><b>Drawn small:</b> 4 chains and digits 0 to {TOP}. The stateful path of SHRINCS uses {S.chains} chains and digits 0 to {topDigit}, with a total of {S.constantSum}.</p>
+
+    <FullSize summary="At full size: the stateful path's one-time key in SHRINCS (WOTS+C)" rows={rows} />
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw chg-sw--secret" aria-hidden="true"></span>Secret value</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Revealed by the signer</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Computed by hashing a revealed value</span>
+    <span><span class="fig-sw fig-sw--ok" aria-hidden="true"></span>Equals the public key</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Not revealed</span>
+    <span><span class="fig-sw fig-sw--plain fa-sw--ring" aria-hidden="true"></span>Made without the key holder</span>
+    <span><svg class="fa-sw-arrow" viewBox="0 0 14 22" width="10" height="16" aria-hidden="true" focusable="false"><path class="fg-edge" d="M7 21V2.5M3 6.5 7 2.5l4 4" /></svg>One hash, one way only</span>
+  </Fragment>
+  <Fragment slot="caption">
+    One value from each chain is a signature, and anyone can hash the rest of the way up to the public key.
+    Source: redrawn from <a href={spec("informal-description")}>the specification's example</a> of four chains of length four;
+    the fixed total and the counter are <a href={W}>WOTS+C</a>, its numbers from <a href={spec("stateful-parameters")}>Stateful Parameters</a> and
+    <a href={spec("stateful-constants")}>Stateful Constants</a>; every hash step also takes
+    <a href={spec("tweakable-hash-functions")}>the public seed and its position</a>, not drawn.
+  </Fragment>
+</Stepper>
