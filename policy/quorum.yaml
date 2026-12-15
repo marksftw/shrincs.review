@@ -1,0 +1,56 @@
+# Outcome rule (01 §5.11). Evaluated over counted reviews in the current review_round.
+# quorum-3 (owner direction 2026-12-13): require 2 independent swarm reviewers before automatic Claude review runs on
+# cumulative reviews to make the final classification (high/critical keep 3 + badge / maintainer confirmation).
+version: quorum-3
+quorum:
+  informational: 2
+  low: 2
+  medium: 2
+  high: 3
+  critical: 3
+# Minimum counted independent swarm reviews required on a finding before automatic Claude review runs to evaluate the
+# cumulative reviews and render the final classification (owner direction 2026-12-13).
+auto_review_min_swarm_reviews: 2
+badge_required_at: [high, critical]
+unanimous_t2_refutation:
+  applies_to: [high, critical]
+  count: 3
+  min_tier: T2
+duplicate:
+  default: 2
+  high_critical: 3
+  high_critical_requires: [T3, badge]
+escalation:
+  extra_slots: 2
+  slot_min_tier: T3
+  max_per_round: 1
+supermajority:
+  accept_ratio: 0.75
+  accept_extra_over_quorum: 1
+  refute_ratio: 0.67
+  duplicate_min: 3
+  duplicate_ratio: 0.67
+rescope_narrower_ratio: 0.5
+spare_review_slots: 1
+# Small jitter only (ADR 0032): review tasks are claimable within about a minute of synthesis.
+review_slot_jitter_minutes: [0, 1]
+echo_review_extra_reviews: 1
+curated_node:
+  accept_supporting: 2
+  reject_refuting: 2
+deliverables:
+  object_reviews_required: 2
+  # Null-result graveyard records do not require mandatory object-review tasks (owner direction 2026-12-13).
+  null_result_object_reviews_required: 0
+  # 0 while launch_open_tiers (ADR 0032): badge rules remain only for high/critical severity outcomes.
+  explainer_badge_approvals: 0
+  statement_check_quorum: medium
+  statement_check_correctness_only: 2
+appeal_window_days: 14
+# Reviewer independence (ADR 0032). reviewed_author_per_30d caps how many distinct subjects by one author a reviewer
+# may review in 30 days; 0 turns the cap off (owner decision 2026-12-11). Own work, already-holds-slot, second look
+# and flagged clusters are always enforced.
+independence:
+  reviewed_author_per_30d: 0
+# Reserve a badge slot on a review task only at these severities (ADR 0032); elsewhere badge_slots is 0.
+badge_slot_severities: [high, critical]
