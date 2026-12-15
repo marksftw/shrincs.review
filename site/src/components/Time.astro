@@ -1,0 +1,9 @@
+---
+// A timestamp as <time datetime>, formatted at build time by lib/format.ts ("2026-12-11 04:10 UTC").
+// Never prints raw ISO with milliseconds. Extra attributes (class, data-*) pass through to the element.
+import { utc } from "../lib/format.ts";
+interface Props { iso: string | number | Date; class?: string; [attr: `data-${string}`]: string | undefined }
+const { iso, class: cls, ...rest } = Astro.props;
+const t = utc(iso);
+---
+<time datetime={t.iso} class:list={["time", cls]} {...rest}>{t.text}</time>
