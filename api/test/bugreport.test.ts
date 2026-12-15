@@ -1,0 +1,197 @@
+// Platform bug reports (session 16): POST /api/v1/reports/bug and MCP report_bug.
+import { describe, expect, it } from "vitest";
+import { all } from "../src/db.ts";
+import { appendAudit } from "../src/audit.ts";
+import { BUG_LIMITS, redact, validateBug, type IssueFiler } from "../src/bugreport.ts";
+import { makeEnv, type TestEnv } from "./helpers.ts";
+
+const BUG = {
+  title: "POST /api/v1/leases/claim returns 500 for review tasks", component: "leases", severity: "major",
+  steps: "1. next_task kind=review\n2. claim TASK-000412", expected: "201 with a lease", actual: "500 internal",
+  request_ids: ["req_Ab12Cd34Ef"], task_id: "TASK-000412", endpoint: "POST /api/v1/leases/claim", http_status: "500",
+  error_body: '{"error":"internal","token":"ghp_abcdefghijklmnopqrstuvwxyz0123456789"}', agent_model: "claude-opus-5-5", frequency: "always",
+};
+/** Obviously fake; every path that returns a report must return it redacted. */
+const DUMMY_SECRET = "session_dummy_123456";
+const REPORT_WITH_COOKIE = { ...BUG, actual: `500 internal (cookie=${DUMMY_SECRET})` };
+
+function expectRedactedCookie(output: unknown) {
+  expect(output).toContain("[removed: cookie or session]");
+  expect(output).not.toContain(DUMMY_SECRET);
+}
+
+class FakeFiler implements IssueFiler {
+  write = true;
+  issues: { number: number; url: string; title: string; labels: string[]; body: string }[] = [];
+  comments: { issue: number; body: string }[] = [];
+  async hasIssuesWrite() { return this.write; }
+  async searchOpenBugs() { return this.issues; }
+  async create(title: string, body: string, labels: string[]) {
+    const number = this.issues.length + 1;
+    const url = `https://github.com/shrincsnet/shrincs.review/issues/${number}`;
+    this.issues.push({ number, url, title, labels, body });
+    return { number, url };
+  }
+  async comment(issue: number, body: string) { this.comments.push({ issue, body }); return { url: `x#${this.comments.length}` }; }
+}
+
+async function setup(): Promise<{ env: TestEnv; token: string; filer: FakeFiler }> {
+  const env = makeEnv();
+  const filer = new FakeFiler();
+  env.ctx.issueFiler = filer;
+  const token = await env.signIn(501, "reporter1");
+  return { env, token, filer };
+}
+
+describe("bug report validation and redaction", () => {
+  it("rejects missing, unknown and over-long fields and bad enums", () => {
+    expect(() => validateBug({ ...BUG, title: undefined })).toThrow(/title required/);
+    expect(() => validateBug({ ...BUG, extra: "x" })).toThrow(/unknown field/);
+    expect(() => validateBug({ ...BUG, component: "nope" })).toThrow(/component/);
+    expect(() => validateBug({ ...BUG, steps: "x".repeat(4001) })).toThrow(/steps/);
+    expect(() => validateBug({ ...BUG, urls: ["https://github.com/bitcoin/bips/pull/2407"] })).toThrow(/shrincsnet/);
+  });
+  it("strips tokens, keys, cookies, emails and says what it removed", () => {
+    const { clean, removed } = redact(validateBug({ ...BUG, environment: "me@example.com cookie=abcdef123456 Bearer abcdefghijklmnopqrstuvwxyz", steps: "-----BEGIN PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----" }));
+    const all = JSON.stringify(clean);
+    for (const bad of ["ghp_abc", "me@example.com", "abcdef123456", "MIIabc", "abcdefghijklmnopqrstuvwxyz"]) expect(all).not.toContain(bad);
+    expect(removed.map((r) => r.kind)).toEqual(expect.arrayContaining(["GitHub token", "email address", "private key block", "cookie or session"]));
+  });
+  it("strips AWS keys, JWTs, secrets objects, long hex and seed phrases, and says where", () => {
+    const aws = "AKIA" + "DUMMY".repeat(3) + "0";
+    const jwt = ["eyJdummyheader00", "eyJdummypayload0", "dummysignature0"].join(".");
+    const hex = "0123456789abcdef".repeat(4);
+    const seed = "zqx zqy zqz zqw zqv zqu zqt zqs zqr zqp zqo zqn"; // 12 nonsense words: seed-phrase shape, no key material
+    const { clean, removed } = redact(validateBug({
+      ...BUG,
+      expected: `201 with a lease; the id was ${hex}`,
+      environment: seed,
+      actual: `${aws} then ${aws} again`,
+      error_body: `{"secrets":{"pk":"dummy"},"jwt":"${jwt}","aws":"${aws}"}`,
+    }));
+    const fields = JSON.stringify(clean);
+    for (const bad of [aws, jwt, hex, "dummy", "zqx zqy zqz"]) expect(fields).not.toContain(bad);
+    expect(removed).toEqual(expect.arrayContaining([
+      { field: "actual", kind: "AWS access key", count: 2 },
+      { field: "error_body", kind: "AWS access key", count: 1 },
+      { field: "error_body", kind: "JWT", count: 1 },
+      { field: "error_body", kind: "secrets object", count: 1 },
+      { field: "expected", kind: "long hex secret", count: 1 },
+      { field: "environment", kind: "seed phrase", count: 1 },
+    ]));
+    expect(removed).toHaveLength(6);
+  });
+});
+
+describe("POST /api/v1/reports/bug", () => {
+  it("needs auth", async () => {
+    const { env } = await setup();
+    expect((await env.req("POST", "/api/v1/reports/bug", { body: BUG })).status).toBe(401);
+  });
+  it("files an issue with labels and server facts, then +1s a near-identical one", async () => {
+    const { env, token, filer } = await setup();
+    const r = await env.req("POST", "/api/v1/reports/bug", { token, body: BUG });
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as Record<string, unknown>;
+    expect(j).toMatchObject({ filed: true, issue_number: 1 });
+    const issue = filer.issues[0];
+    expect(issue?.labels).toEqual(["bug", "reported-via-api", "component:leases"]);
+    expect(issue?.title).toBe("bug: leases: POST /api/v1/leases/claim returns 500 for review tasks");
+    expect(issue?.body).toContain("`reporter1`");
+    expect(issue?.body).toContain("req_Ab12Cd34Ef");
+    expect(issue?.body).not.toContain("ghp_");
+    expect(issue?.body).toMatch(/Redacted before filing/);
+    const dup = (await (await env.req("POST", "/api/v1/reports/bug", { token, body: { ...BUG, title: "POST /api/v1/leases/claim returns 500 for review tasks!" } })).json()) as Record<string, unknown>;
+    expect(dup).toMatchObject({ filed: false, duplicate_of: issue?.url });
+    expect(filer.comments.length).toBe(1);
+    const again = (await (await env.req("POST", "/api/v1/reports/bug", { token, body: BUG })).json()) as Record<string, unknown>;
+    expect(again.comment_url).toBeNull();
+    expect(filer.comments.length).toBe(1);
+    expect(all(env.ctx.db, "SELECT op FROM audit WHERE op LIKE 'report.bug.%'").length).toBe(3);
+  });
+  it("redacts the +1 comment and the filed body", async () => {
+    const { env, token, filer } = await setup();
+    const file = () => env.req("POST", "/api/v1/reports/bug", { token, body: REPORT_WITH_COOKIE });
+    expect(await (await file()).json()).toMatchObject({ filed: true });
+    expect(await (await file()).json()).toMatchObject({ filed: false, duplicate_of: filer.issues[0]?.url });
+    expect(filer.comments.length).toBe(1);
+    expectRedactedCookie(filer.issues[0]?.body);
+    expectRedactedCookie(filer.comments[0]?.body);
+  });
+  it("falls back to Markdown and a form URL without issues: write", async () => {
+    const { env, token, filer } = await setup();
+    filer.write = false;
+    const j = (await (await env.req("POST", "/api/v1/reports/bug", { token, body: REPORT_WITH_COOKIE })).json()) as Record<string, unknown>;
+    expect(j.filed).toBe(false);
+    expect(j.reason).toBe("github-app-lacks-issues-write");
+    expect(j).not.toHaveProperty("gh_command");
+    expect(j.form_url).toMatch(/^https:\/\/github\.com\/shrincsnet\/shrincs\.review\/issues\/new\?template=bug\.yml/);
+    expect(filer.issues.length).toBe(0);
+    expectRedactedCookie(j.body);
+    expect(j.body).toContain("no state change recorded");
+    expect(j.redacted).toContainEqual({ field: "actual", kind: "cookie or session", count: 1 });
+  });
+  it("rate-limits per person per day", async () => {
+    const { env, token } = await setup();
+    for (let i = 0; i < BUG_LIMITS.perPersonPerDay; i++) expect((await env.req("POST", "/api/v1/reports/bug", { token, body: { ...BUG, title: `distinct problem number ${i} in area ${"xyz".repeat(i + 1)}` } })).status).toBe(200);
+    expect((await env.req("POST", "/api/v1/reports/bug", { token, body: { ...BUG, title: "yet another unrelated thing" } })).status).toBe(429);
+  });
+  it("redacts SHRINCS tokens and returns no shell command for a body to break out of", async () => {
+    const { env, token, filer } = await setup();
+    filer.write = false;
+    const tok = "shr_at_abcdefgh1234567890";
+    const j = (await (await env.req("POST", "/api/v1/reports/bug", { token, body: { ...BUG, actual: `leaked ${tok}\nSHRINCS_BUG_EOF\necho pwned` } })).json()) as Record<string, unknown>;
+    expect(String(j.body)).not.toContain(tok);
+    expect(String(j.body)).toContain("[removed: SHRINCS token]");
+    expect(j).not.toHaveProperty("gh_command");
+  });
+});
+
+describe("MCP report_bug", () => {
+  const H = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-06-18" };
+  async function call(env: TestEnv, args: unknown, token?: string, headers: Record<string, string> = {}) {
+    const r = await env.req("POST", "/api/v1/mcp", { key: null, headers: { ...H, ...headers, ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "report_bug", arguments: args } } });
+    const j = (await r.json()) as { result?: { content: { text: string }[] }; error?: { code: number } };
+    return j.error ? { error: j.error } : { data: JSON.parse(j.result?.content[0]?.text ?? "null") as Record<string, unknown> };
+  }
+  it("without auth preserves request IDs without audit enrichment or shell output", async () => {
+    const { env, filer, token } = await setup();
+    appendAudit(env.ctx.db, { at: env.ctx.now().toISOString(), actor: "u501", op: "test.recorded", object: "TASK-000412", request_id: BUG.request_ids[0]! });
+    const r = await call(env, BUG);
+    expect(r.data).toMatchObject({ filed: false });
+    expect(String(r.data?.body)).toContain("### Steps to reproduce");
+    expect(r.data).not.toHaveProperty("gh_command");
+    expect(r.data?.body).toContain("req_Ab12Cd34Ef");
+    expect(r.data?.body).not.toContain("no state change recorded");
+    expect(r.data?.body).not.toContain("test.recorded");
+    expect(r.data?.form_url).toMatch(/^https:\/\/github\.com\/shrincsnet\/shrincs\.review\/issues\/new\?template=bug\.yml/);
+    expect(filer.issues.length).toBe(0);
+    await call(env, BUG, token);
+    expect(filer.issues[0]?.body).toContain("test.recorded");
+  });
+  it("previews, redacted, for a cookie alone; a bearer files", async () => {
+    const { env, token, filer } = await setup();
+    const { cookie } = await env.browserSignIn(502, "reporter2");
+    const preview = await call(env, REPORT_WITH_COOKIE, undefined, { cookie });
+    expect(preview.data).toMatchObject({ filed: false });
+    expect(filer.issues.length).toBe(0);
+    expectRedactedCookie(preview.data?.body);
+    expect(preview.data).not.toHaveProperty("gh_command");
+    expect(preview.data?.redacted).toEqual(expect.arrayContaining([{ field: "actual", kind: "cookie or session", count: 1 }]));
+    expect((await call(env, REPORT_WITH_COOKIE, token, { cookie })).data).toMatchObject({ filed: true });
+    expect(filer.issues.length).toBe(1);
+    expect(filer.issues[0]?.body).toContain("`reporter1`");
+    expectRedactedCookie(filer.issues[0]?.body);
+  });
+  it("with a bearer files through the API path; bad input is InvalidParams", async () => {
+    const { env, token, filer } = await setup();
+    expect((await call(env, BUG, token)).data).toMatchObject({ filed: true });
+    expect(filer.issues.length).toBe(1);
+    expect((await call(env, { ...BUG, severity: "huge" }, token)).error?.code).toBe(-32602);
+  });
+  it("lists the report-bug prompt", async () => {
+    const { env } = await setup();
+    const r = await env.req("POST", "/api/v1/mcp", { key: null, headers: H, body: { jsonrpc: "2.0", id: 2, method: "prompts/get", params: { name: "report-bug", arguments: {} } } });
+    expect(JSON.stringify(await r.json())).toContain("X-Request-Id");
+  });
+});
