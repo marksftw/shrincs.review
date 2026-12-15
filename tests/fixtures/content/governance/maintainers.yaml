@@ -1,0 +1,6 @@
+maintainers:
+  - id: 9000001
+    login: alice-fixture
+    since: 2026-12-01
+    reason: Project owner (fixture).
+    granted_by: bootstrap
