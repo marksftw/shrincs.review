@@ -1,0 +1,93 @@
+---
+// "Older than elliptic curve cryptography": eight dated points on two lanes, hash functions above and elliptic curves
+// below. Horizontal when the figure is wide, vertical when it is narrow (container query in shrincs-figs.css).
+// Every date was checked against a primary source, listed here; the page prints the same list under "Sources",
+// publications by title and year only (no authors: site copy names nobody). Standards are named by number.
+//   1979  "Constructing Digital Signatures from a One Way Function", SRI International technical report CSL-98,
+//         October 1979 (the author's publication page); "Secrecy, Authentication, and Public Key Systems", Stanford
+//         University, Technical Report No. 1979-1, June 1979 (title page; chapter V, section 4 "Tree Authentication")
+//   1985  "Use of Elliptic Curves in Cryptography", presented at CRYPTO '85, Santa Barbara, 18 to 22 August 1985;
+//         proceedings printed 1986, pages 417 to 426 (publisher metadata). "Elliptic Curve Cryptosystems",
+//         Mathematics of Computation 48 (177), January 1987, pages 203 to 209 (publisher metadata)
+//   2002  FIPS 180-2, published August 2002: SHA-1, SHA-256, SHA-384, SHA-512 (NIST)
+//   2009  "Bitcoin v0.1 released", announcement dated 8 January 2009; "Bitcoin: A Peer-to-Peer Electronic Cash
+//         System", section 4, names SHA-256 for the proof of work; key.h at tag v0.1.5 of the project's repository signs
+//         with ECDSA on secp256k1
+//   2018  RFC 8391, "XMSS: eXtended Merkle Signature Scheme", May 2018 (RFC Editor); SHRINCS.md "Overview": the
+//         stateful component "is a variant of XMSS"
+//   2020  BIP 340, "Schnorr Signatures for secp256k1", assigned 2020-01-19 (the BIP's own header)
+//   2024  FIPS 205, published 13 August 2024 (NIST); SHRINCS.md "Relation to SLH-DSA"
+//   2026  SHRINCS.md "Changelog": 0.1.0 on 2026-08-26 (draft published), 0.2.0 on 2026-12-10 (submitted); "Abstract" (the use)
+import Figure from "../Figure.astro";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Where the page lists the publications the dates were checked against (an anchor on the same page). */
+  sourcesHref?: string;
+}
+const { n, id = "fig-timeline", sourcesHref } = Astro.props;
+
+
+type Lane = "hash" | "ec" | "both";
+interface Point { year: number; lane: Lane; label: string; now?: boolean }
+const points: Point[] = [
+  { year: 1979, lane: "hash", label: "Hash-based one-time signatures and Merkle trees are published" },
+  { year: 1985, lane: "ec", label: "Elliptic curve cryptography is proposed, six years later" },
+  { year: 2002, lane: "hash", label: "SHA-256 is standardised, in FIPS\u00a0180-2" },
+  { year: 2009, lane: "both", label: "Bitcoin launches: SHA-256 proof of work, elliptic curve signatures" },
+  { year: 2018, lane: "hash", label: "RFC\u00a08391 specifies XMSS; SHRINCS's stateful path is a variant of it" },
+  { year: 2020, lane: "ec", label: "BIP\u00a0340 specifies Schnorr signatures for secp256k1" },
+  { year: 2024, lane: "hash", label: "FIPS\u00a0205 standardises SLH-DSA; SHRINCS's stateless path builds on it" },
+  { year: 2026, lane: "hash", label: "SHRINCS draft: hash-based signatures proposed for Bitcoin transactions", now: true },
+];
+const laneName: Record<Lane, string> = { hash: "hash functions", ec: "elliptic curves", both: "hash functions, elliptic curves" };
+const firstOn = (lane: "hash" | "ec") => points.findIndex((p) => p.lane === lane || p.lane === "both");
+// State of a lane's line in column i: not started yet, starting at this point's marker, or running through.
+const line = (lane: "hash" | "ec", i: number) => (i < firstOn(lane) ? "is-off" : i === firstOn(lane) ? "is-start" : "is-on");
+const has = (p: Point, lane: "hash" | "ec") => p.lane === lane || p.lane === "both";
+// A label as words and the spaces between them; the template keeps hyphenated terms (SHA-256, SLH-DSA) on one line.
+const words = (label: string) => label.split(/( +)/);
+// How long the hash lane had been running when the elliptic curve lane starts.
+const lead = points[firstOn("ec")]!.year - points[firstOn("hash")]!.year;
+const alt = "A timeline, not to scale, with two lanes: hash functions and elliptic curves. "
+  + points.map((p) => `${p.year}, ${p.lane === "both" ? "both lanes" : p.lane === "hash" ? "hash lane" : "elliptic curve lane"}: ${p.label}.`).join(" ")
+  + ` The hash lane starts ${lead} years before the elliptic curve lane.`;
+---
+<Figure id={id} n={n} title="Older than elliptic curve cryptography" class="sfig">
+  <div class="fa">
+    <div class="tln" role="img" aria-label={alt}>
+      <div class="tln-pt tln-head">
+        <span class="tln-cell"><span class="tln-ln">hash functions</span></span>
+        <span class="tln-cell"><span class="tln-ln">elliptic curves</span></span>
+      </div>
+      {points.map((p, i) => (
+        <div class:list={["tln-pt", p.lane === "both" && "is-both"]}>
+          <span class:list={["tln-cell tln-hash", line("hash", i)]}>{has(p, "hash") && <span class:list={["fa-node tln-mark", p.now && "fa-node--key"]}></span>}</span>
+          <span class:list={["tln-cell tln-ec", line("ec", i)]}>
+            {has(p, "ec") && <span class="fa-node tln-mark"></span>}
+            {i === firstOn("ec") - 1 && <span class="tln-gap"><span>{lead} years</span></span>}
+          </span>
+          <span class="tln-year">{p.year}</span>
+          <span class="tln-label">{words(p.label).map((w) => (w.includes("-") ? <span class="fa-nb">{w}</span> : w))}</span>
+          <span class="tln-tag">{laneName[p.lane]}</span>
+        </div>
+      ))}
+    </div>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Dated point</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>The draft under review here</span>
+    <span>Even spacing, not to scale</span>
+  </Fragment>
+  <Fragment slot="caption">
+    Signatures built from nothing but a hash function were in print by 1979, six years before elliptic curve cryptography was proposed.
+    Source: the specification's <a href={spec("motivation")}>Motivation</a>, <a href={spec("overview")}>Overview</a>,
+    <a href={spec("relation-to-slh-dsa")}>Relation to SLH-DSA</a> and <a href={spec("changelog")}>Changelog</a>{sourcesHref
+      ? <>; the earlier dates were checked against the <a href={sourcesHref}>publications listed below</a>.</>
+      : <>; the earlier dates were checked against the publications named in the source of this page.</>}
+  </Fragment>
+</Figure>
