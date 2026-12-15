@@ -1,0 +1,229 @@
+---
+// "Stateful and stateless": the two signing paths side by side (stacked when the figure is narrow), with a to-scale
+// comparison of signature sizes. Every number and name is from the pinned specification (bip-XXXX.md line numbers at
+// 7bfbd444; SHRINCS.md at the pin has the same text) or, where marked, from AGENTS.md section 2.7:
+//   stateful = FXMSS, a tree of one-time signatures; stateless = SLH-DSA ...... Overview, 46-49
+//   unbalanced: first signatures smallest, each later one larger; balanced: larger, constant size, greater budget . 53-55
+//   left-leaning tree, one-time keys are the right children of the spine ...... FXMSS_SHAPE_UNBALANCED, 2219-2233;
+//     counter c < depth selects the leaf at depth c + 1, counter = depth the last, leftmost leaf . shrincs_sf_leaf_select, 3125-3129
+//   one sibling hash of 16 bytes per level of leaf depth ...................... fxmss_sign, 2403, 2433-2440
+//   grows 16 or 17 bytes per signature; the last equals the one before ........ 2237 and footnote last_two_sigs, 3438
+//   depth + 1 signatures; recommended depth = FXMSS_HEIGHT = 255 -> 256 ....... 2239, 2241, 405; Key Generation table, 138
+//   balanced: typical depths 8 (256 signatures) to 20 (about 1 million) ....... FXMSS_SHAPE_BALANCED, 2269
+//   state counter: the number of signatures issued; increments, never decrements . On Managing State, 2979-2981;
+//     stored in persistent storage before a signature is returned, 2988; durable storage encouraged, 2994;
+//     two messages under one counter let an observer forge ..... state.md, Problems, 16
+//   a counter value is never reused; reuse lets an observer forge ............. Isn't statefulness unsafe?, 314-315
+//   stateless: no state to manage; budget 2^40, about 1.1 trillion ............ Overview, 57-59; Rationale, 194
+//   hypertree: each leaf signs the root of a child tree on the next layer down . Hypertree Signing, 2068-2072;
+//     trees for one signature are generated just in time, 2073-2074; drawn as 3 layers of height 2, as the spec's own
+//     figure is, 2075; SHRINCS has SPHX_LAYER_COUNT = 5 layers of SPHX_XMSS_HEIGHT = 9 ....... Stateless Parameters, 413-414
+//   the hypertree signs one of many FORS key pairs, which signs the message ... SLH-DSA, 2764; FORS is few-time, 2514
+//   sizes: 548 (min), 4,619 (max, FXMSS_HEIGHT levels), 5,777 (stateless) ..... Overview table, 84-85; constants 434-436, 455
+//   "548 bytes at counter 0 ... about 1,563 bytes at depth 64 in an unbalanced tree" . AGENTS.md section 2.7 (lines 319-320)
+//   smallest stateful is about 10.54 times smaller than a stateless signature . Why combine ...?, 295
+//   The caption names every one of these sections; the Size line states the growth rule with its exception.
+//   stateless is used when state is unavailable: lost, uncertain or reset ..... Overview, 51; On Managing State, 2999;
+//     and when the counter is past the last leaf ......... shrincs_sf_leaf_select, 3113-3114; On Managing State, 2989
+import Figure from "../Figure.astro";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
+import { sfSize } from "./figs-e-data.ts";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-two-paths" } = Astro.props;
+
+type Pt = { x: number; y: number };
+const box = (p: Pt, s: number) => ({ x: p.x - s / 2, y: p.y - s / 2, width: s, height: s });
+const seg = (a: Pt, b: Pt) => ({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+
+// ----- Stateful: an unbalanced tree of depth 5 (6 one-time keys). Counter 2 signs next. -----
+const DEPTH = 5;
+const NEXT = 2;
+const DX = 28, DY = 46;
+const spine: Pt[] = Array.from({ length: DEPTH }, (_, i) => ({ x: 152 - DX * i, y: 22 + DY * i }));
+// Leaf c (c < DEPTH) is the right child of spine node c; the last leaf is the left child of the deepest spine node.
+const leaves: Pt[] = [
+  ...spine.map((s) => ({ x: s.x + DX, y: s.y + DY })),
+  { x: spine[DEPTH - 1]!.x - DX, y: spine[DEPTH - 1]!.y + DY },
+];
+const leafDepth = (c: number) => Math.min(c + 1, DEPTH);
+const sfEdges = [
+  ...spine.slice(1).map((s, i) => ({ ...seg(spine[i]!, s), on: i < NEXT })),
+  ...leaves.map((l, c) => ({ ...seg(spine[Math.min(c, DEPTH - 1)]!, l), on: c === NEXT })),
+];
+const hashes = (c: number) => `${leafDepth(c)} sibling ${leafDepth(c) === 1 ? "hash" : "hashes"}`;
+
+// ----- Stateless: three layers of height-2 trees on one signing chain. -----
+const tree = (root: Pt, pick: number) => {
+  const inner: Pt[] = [{ x: root.x - 30, y: root.y + 26 }, { x: root.x + 30, y: root.y + 26 }];
+  const lv: Pt[] = [-45, -15, 15, 45].map((d) => ({ x: root.x + d, y: root.y + 52 }));
+  const via = inner[pick < 2 ? 0 : 1]!;
+  return {
+    root, inner, lv, pick, via,
+    edges: [
+      ...inner.map((p) => ({ ...seg(root, p), on: p === via })),
+      ...lv.map((l, i) => ({ ...seg(inner[i < 2 ? 0 : 1]!, l), on: i === pick })),
+    ],
+  };
+};
+const t2 = tree({ x: 130, y: 20 }, 2);
+const t1 = tree({ x: t2.lv[2]!.x, y: 112 }, 1);
+const t0 = tree({ x: t1.lv[1]!.x, y: 204 }, 2);
+const trees = [t2, t1, t0];
+const fors: Pt = { x: t0.lv[2]!.x, y: 294 };
+const links = [seg({ x: t2.lv[2]!.x, y: t2.lv[2]!.y + 6 }, { x: t1.root.x, y: t1.root.y - 6 }),
+  seg({ x: t1.lv[1]!.x, y: t1.lv[1]!.y + 6 }, { x: t0.root.x, y: t0.root.y - 6 }),
+  seg({ x: t0.lv[2]!.x, y: t0.lv[2]!.y + 6 }, { x: fors.x, y: fors.y - 7 })];
+
+// ----- Signature sizes, to scale against the stateless size. -----
+const SL_SIZE = 5777;
+const sizes = [
+  { label: "Stateful, counter 0", bytes: 548, text: "548", kind: "sf" },
+  { label: "Stateful, counter 63 (depth 64), unbalanced tree", bytes: 1563, text: "1,563", kind: "sf", note: "computed" },
+  { label: "Stateful, the largest allowed (depth 255)", bytes: 4619, text: "4,619", kind: "sf" },
+  { label: "Stateless, every signature", bytes: SL_SIZE, text: "5,777", kind: "sl" },
+];
+
+// Sizes this figure computes from the layout in `shrincs_sign` (3233-3237) and marks as computed: 1,563 at depth 64,
+// and the balanced tree's 660 (depth 8) and 854 (depth 20).
+if (sfSize(64) !== 1563 || sfSize(8) !== 660 || sfSize(20) !== 854 || sfSize(1) !== 548 || sfSize(255) !== 4619) throw new Error("FigTwoPaths: a size does not follow from the signature layout");
+
+// Text alternatives for the two drawings only: every fact row, the verifier line and the size rows under them are
+// ordinary text, which a screen reader can step through and re-read.
+const sfAlt = `An unbalanced tree of one-time keys, drawn small with ${DEPTH + 1} leaves: a spine runs down from the root, sf_root, with one leaf hanging off every level and two at the bottom. `
+  + `Counters 0 and 1 are spent. Counter ${NEXT} signs next, and its signature carries ${leafDepth(NEXT)} sibling hashes; each deeper leaf carries one more, up to ${DEPTH}.`;
+const slAlt = "A hypertree, a tree of trees, drawn small with 3 layers of 4-leaf trees. One leaf of the top tree signs the root of a tree in the layer below, a leaf of that tree signs the root of a bottom tree, "
+  + "and a leaf of the bottom tree signs a few-time key, which signs the message. The top root is sl_root. The trees off this chain are dashed: not computed for this signature.";
+---
+<Figure id={id} n={n} title="Stateful and stateless" class="sfig fb fbp">
+  <div class="fb-draw">
+    <div class="fbp-in">
+      <div class="fbp-cols">
+        <div class="fbp-col">
+          <p class="fbp-head"><span class="fb-label">Stateful path · FXMSS</span><span class="fbp-what">One tree of one-time keys</span></p>
+          <div class="fbp-art">
+            <svg class="fb-svg" viewBox="0 0 320 286" width="320" height="286" role="img" aria-label={sfAlt}>
+              {sfEdges.map((e) => <line class:list={["fg-edge", { "fg-edge--on": e.on }]} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+              {spine.map((p, i) => i === 0
+                ? <rect class="fg-node fg-node--path" {...box(p, 16)} />
+                : <rect class:list={["fg-node", i <= NEXT ? "fg-node--path" : i === NEXT + 1 ? "fg-node--auth" : ""]} {...box(p, 12)} />)}
+              {leaves.map((p, c) => <rect class:list={["fg-node", c < NEXT ? "fb-node--spent-auth" : c === NEXT ? "fg-node--key" : ""]} {...box(p, 14)} />)}
+              <text class="fg-text" x={spine[0]!.x + 16} y={spine[0]!.y + 4}>root = sf_root</text>
+              {leaves.map((p, c) => c === NEXT ? (
+                <>
+                  <text class="fg-text fg-text--accent fb-strong" x={p.x + 14} y={p.y - 2}>#{c} signs next</text>
+                  <text class="fg-text" x={p.x + 14} y={p.y + 13}>{leafDepth(c)} sibling hashes</text>
+                </>
+              ) : c === DEPTH ? (
+                <>
+                  <text class="fg-text" x={p.x - 7} y={p.y + 25}>#{c}</text>
+                  <text class="fg-text fg-text--muted" x={p.x - 7} y={p.y + 40}>{hashes(c)}</text>
+                </>
+              ) : (
+                <>
+                  <text class="fg-text" x={p.x + 14} y={p.y - 2}>#{c}{c < NEXT && " spent"}</text>
+                  <text class="fg-text fg-text--muted" x={p.x + 14} y={p.y + 13}>{hashes(c)}</text>
+                </>
+              ))}
+            </svg>
+          </div>
+          <p class="fx-small"><b>Drawn small:</b> depth {DEPTH}, {DEPTH + 1} one-time keys. At the depth recommended for this shape, the tree is 255 levels deep with 256.</p>
+          <p class="fbp-aside">
+            <svg class="fb-svg fbp-mini" viewBox="0 0 84 52" width="84" height="52" aria-hidden="true">
+              <path class="fg-edge" d="M42 8 22 26M42 8l20 18M22 26 12 44M22 26l10 18M62 26 52 44M62 26l10 18" />
+              {[[42, 8], [22, 26], [62, 26], [12, 44], [32, 44], [52, 44], [72, 44]].map(([x, y]) => <rect class="fg-node" x={x! - 4.5} y={y! - 4.5} width="9" height="9" />)}
+            </svg>
+            <span>The specification also allows a balanced tree: every signature the same size (660 bytes at depth 8, 854 at depth 20, computed) and a budget that doubles with each level, typically 256 (depth 8, the same as an unbalanced tree of depth 255) to about 1 million (depth 20).</span>
+          </p>
+          <p class="fbp-fact"><span class="fb-label">State</span><span>A counter of the signatures made. It is stored durably and never reused: signing two messages with one counter lets an observer forge.</span></p>
+          <p class="fbp-fact"><span class="fb-label">Size</span><span><b>548 bytes</b> at counter 0, then 16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it. Never more than 4,619.</span></p>
+          <p class="fbp-fact"><span class="fb-label">Limit</span><span>A hard count, one signature per leaf: <b>256</b> for an unbalanced tree of the recommended depth, 255. Then this path is used up.</span></p>
+          <p class="fbp-fact"><span class="fb-label">First byte</span><span>The leaf's height, <b>0 to 254</b>.</span></p>
+        </div>
+
+        <div class="fbp-col">
+          <p class="fbp-head"><span class="fb-label">Stateless path · SLH-DSA</span><span class="fbp-what">A hypertree: a tree of trees</span></p>
+          <div class="fbp-art">
+            <svg class="fb-svg" viewBox="0 0 320 318" width="320" height="318" role="img" aria-label={slAlt}>
+              {trees.map((t) => t.lv.filter((_, i) => i !== t.pick).map((l) => (
+                <>
+                  <line class="fg-edge fg-edge--dash" x1={l.x} y1={l.y + 6} x2={l.x} y2={l.y + 19} />
+                  <rect class="fb-ghost" {...box({ x: l.x, y: l.y + 23 }, 8)} />
+                </>
+              )))}
+              {trees.map((t) => t.edges.map((e) => <line class:list={["fg-edge", { "fg-edge--on": e.on }]} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />))}
+              {links.map((l) => <line class="fg-edge fg-edge--on" {...l} />)}
+              {trees.map((t) => (
+                <>
+                  {t.inner.map((p) => <rect class:list={["fg-node", { "fg-node--path": p === t.via }]} {...box(p, 12)} />)}
+                  {t.lv.map((p, i) => <rect class:list={["fg-node", { "fg-node--key": i === t.pick }]} {...box(p, 12)} />)}
+                  <rect class="fg-node fg-node--path" {...box(t.root, t === t2 ? 16 : 12)} />
+                </>
+              ))}
+              <rect class="fg-node fg-node--key" {...box(fors, 14)} />
+              <text class="fg-text" x={t2.root.x + 16} y={t2.root.y + 4}>root = sl_root</text>
+              {trees.map((t, i) => <text class="fg-text fg-text--muted" x="6" y={t.root.y + 30}>layer {2 - i}</text>)}
+              <text class="fg-text fg-text--muted" x="198" y="91">a leaf signs</text>
+              <text class="fg-text fg-text--muted" x="198" y="106">the root below</text>
+              <text class="fg-text" x={fors.x + 16} y={fors.y + 1}>few-time key</text>
+              <text class="fg-text fg-text--muted" x={fors.x + 16} y={fors.y + 16}>signs the message</text>
+            </svg>
+          </div>
+          <p class="fx-small"><b>Drawn small:</b> 3 layers of 4-leaf trees. SHRINCS has 5 layers of trees of height 9.</p>
+          <p class="fbp-aside"><span>The signer computes only the trees on the chain it signs with; the dashed ones are never built for this signature.</span></p>
+          <p class="fbp-fact"><span class="fb-label">State</span><span>None. The signer keeps nothing between signatures.</span></p>
+          <p class="fbp-fact"><span class="fb-label">Size</span><span><b>5,777 bytes</b>, every signature.</span></p>
+          <p class="fbp-fact"><span class="fb-label">Limit</span><span>A security bound: <b>2<sup>40</sup></b> signatures per key, about 1.1 trillion. No counter is kept.</span></p>
+          <p class="fbp-fact"><span class="fb-label">First byte</span><span><b>255</b>.</span></p>
+        </div>
+      </div>
+
+      <p class="fbp-join"><b>One verifier, either kind.</b> It reads the first byte, recomputes <code>sf_root</code> or <code>sl_root</code> from the signature, and compares the result with the public key.</p>
+
+      <div class="fbp-sizes">
+        <p class="fx-h">Signature size in bytes, to scale</p>
+        <div class="fbp-rows">
+          {sizes.map((s) => (
+            <div class="fbp-row">
+              <span class="fbp-row-l">{s.label}{"note" in s && <span class="fbp-row-n"> ({s.note} from the layout in <code>shrincs_sign</code>)</span>}</span>
+              <span class="fbp-row-v">{s.text}</span>
+              <svg class:list={["fbp-bar", `fbp-bar--${s.kind}`]} viewBox={`0 0 ${SL_SIZE} 10`} preserveAspectRatio="none" aria-hidden="true">
+                <rect class="fbp-bar-track" width={SL_SIZE} height="10" />
+                <rect class="fbp-bar-fill" width={s.bytes} height="10" />
+              </svg>
+            </div>
+          ))}
+        </div>
+        <p class="fbp-ratio">The smallest stateful signature is about 10.54 times smaller than a stateless one.</p>
+      </div>
+    </div>
+  </div>
+  <Fragment slot="readout">
+    <p>When the signer goes stateless</p>
+    <p>The counter is lost, uncertain or reset, for example after a restore from a seed backup; or every one-time key in the tree has been used.</p>
+  </Fragment>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Key signing now; bar: a stateful size</span>
+    <span><span class="fig-sw fbp-sw--sl" aria-hidden="true"></span>Bar: the stateless size</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Hashed path to the root</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hash in the signature</span>
+    <span><span class="fig-sw fig-sw--spent" aria-hidden="true"></span>Spent</span>
+    <span><span class="fig-sw fb-sw--ghost" aria-hidden="true"></span>Not computed for this signature</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The stateful path buys small signatures with a duty, a counter that is never reused; the stateless path needs no state and costs 5,777 bytes every time.
+    Source: trees redrawn from the specification's <a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a>,
+    <a href={spec("hypertree-signing")}>Hypertree Signing</a> and <a href={spec("slh-dsa")}>SLH-DSA</a>; numbers from those sections and from its
+    <a href={spec("overview")}>Overview</a>, <a href={spec("stateless-parameters")}>Stateless Parameters</a>,
+    <a href={spec("fxmss_shape_balanced")}><code>FXMSS_SHAPE_BALANCED</code></a>,
+    <a href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a> and
+    <a href={spec("why-not-use-a-standardized-slh-dsa-parameter-set")}>Why not use a standardized SLH-DSA parameter set?</a>;
+    the counter rule from <a href={spec("on-managing-state")}>On Managing State</a>; the first byte from
+    <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>; computed sizes from <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
+  </Fragment>
+</Figure>

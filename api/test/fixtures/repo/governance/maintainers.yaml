@@ -1,0 +1,2 @@
+maintainers:
+  - { id: 1, login: maint, since: "2026-12-01", reason: owner, granted_by: owner }
