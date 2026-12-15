@@ -1,0 +1,11 @@
+---
+// The old address of a section that now lives on /about/ (owner amendment 6). Same content, from the same
+// component; the layout adds the back link, and the canonical link points at the section's anchor.
+import "../../styles/pages-info.css";
+import Base from "../../layouts/Base.astro";
+import Governance from "../../components/about/Governance.astro";
+---
+<Base title="Governance" canonical="/about/#governance" description="The quorum rule, maintainers, expert badge holders and decisions of shrincs.review.">
+  <div class="pi-alone"><Governance standalone /></div>
+  <p class="note pi-alone-more" data-about-more>This is one section of <a href="/about/#governance">About shrincs.review</a>.</p>
+</Base>
