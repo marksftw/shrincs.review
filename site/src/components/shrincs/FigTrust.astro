@@ -1,0 +1,140 @@
+---
+// "What SHRINCS leans on, and where": the five properties the specification's text relies on, one row each: the
+// property, where SHRINCS uses it (drawn with the marks of the earlier figures: a chain step, a keyed hash, a tagged
+// hash, a pick, two inputs meeting), and what the specification says about going without it, only where it says so.
+// A second block lists four conditions on the signer the same way. Neither block claims to be complete: the
+// specification gives no formal list, and it puts further duties on the signer (the state rules of "On Managing State",
+// a trusted or validated tree structure in `shrincs_sign`), which the caption points to. Static.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   relies solely on the security of its hash function; a security proof is in progress .... "Motivation", 31-32; "Abstract", 24
+//   one-way: if the mapping of messages to digits were not one-way, an attacker could work backwards to find other
+//   messages valid under the same signature ................................................ "WOTS+C", 1622-1623
+//   unless an adversary has an efficient way to find preimages, he must hope the signer publishes signatures that
+//   admit a forgery ........................................................................ FORS "Informal Description", 2540
+//   a pseudorandom function's output is indistinguishable from random without its key; PRF is keyed by sk_seed and
+//   derives secret key material, PRF_msg by sk_prf and derives the randomizer ............... "Pseudorandom Functions", 1025-1027
+//   every hash invocation in verification must be unique, so that inputs used in one cannot be reused to produce the
+//   same output in another; hence the address (ADRS) in every call ......................... "ADRS", 658-662
+//   an adversary cannot control which index sets the signer signs, so cannot trick it into exposing specific
+//   preimages; he may grind for a message and randomizer whose picks are a subset of those already signed; more and
+//   taller trees or a lower signature limit make that improbable ........................... FORS, 2541-2545
+//   the randomizer selects the few-time key, so an adversary cannot control which one ...... "SLH-DSA", 2767-2769
+//   a generic search finds two inputs with the same 16-byte output after about 2^64 evaluations; SHRINCS does not
+//   rely on preventing such collisions to resist forgery .................................... "Footnotes", 3438-3440
+// Conditions on the signer:
+//   never the same counter with different messages; reuse lets observers forge ............. "Isn't statefulness unsafe?", 314-315
+//   the stateless limit is the number of signatures up to which the targeted security level holds: 2^40 . "Overview", 64-66
+//   the 48-byte seed comes from a cryptographically secure random number generator ......... `shrincs_keygen`, 3033
+//   a computation fault in stateless signing can make a one-time key in the hypertree sign two different values,
+//   which can enable forgeries; hardware where faults are a concern must use countermeasures . "Computation Faults", 3359-3362
+// Where the specification states a requirement but no consequence, the last column says so and adds nothing.
+import Figure from "../Figure.astro";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Numbers of the figures whose marks this one reuses. */
+  chainFig?: number | string;
+  merkleFig?: number | string;
+  forsFig?: number | string;
+  stateFig?: number | string;
+}
+const { n, id = "fig-trust", chainFig, merkleFig, forsFig, stateFig } = Astro.props;
+const fig = (k: number | string | undefined) => (k !== undefined ? ` (Fig. ${k})` : "");
+
+type Mark = "oneway" | "keyed" | "tagged" | "pick" | "collide";
+interface Row { mark: Mark; name: string; what: string; where: string; without: string; src: [string, string][] }
+const props: Row[] = [
+  { mark: "oneway", name: "One-way",
+    what: "No efficient way from an output back to an input.",
+    where: `Every step of a hash chain${fig(chainFig)}, every node of a tree${fig(merkleFig)}, and the hash that turns a message into digits.`,
+    without: "If turning a message into digits were not one-way, an attacker could work backwards to other messages valid under the same signature. And with an efficient way to find preimages, an adversary would not need the signer to reveal them.",
+    src: [["WOTS+C", spec("wotsc")], ["FORS, Informal Description", spec("informal-description-1")]] },
+  { mark: "keyed", name: "Random-looking when keyed",
+    what: "With a secret key, the output cannot be told from random.",
+    where: "Every secret value is a keyed hash of sk_seed and its position; every randomizer is a keyed hash under sk_prf.",
+    without: "The specification states the property and gives no failure case.",
+    src: [["Pseudorandom Functions", spec("pseudorandom-functions")]] },
+  { mark: "tagged", name: "Every call distinct",
+    what: "Each hash takes the public seed and its own position.",
+    where: "All hashing a verifier does: chains, tree nodes, few-time trees.",
+    without: "Inputs used in one hash could be reused to produce the same output in another.",
+    src: [["ADRS", spec("adrs")]] },
+  { mark: "pick", name: "Picks cannot be aimed",
+    what: "Nobody asking for signatures can steer which secrets a message reveals.",
+    where: `The stateless path: the message, hashed with a randomizer, picks the few-time key and its leaves${fig(forsFig)}.`,
+    without: "An adversary could trick the signer into exposing chosen secrets. What is left is a search for a message whose picks are all already revealed, kept improbable by more and taller trees and by the signature limit.",
+    src: [["FORS, Informal Description", spec("informal-description-1")], ["SLH-DSA", spec("slh-dsa")]] },
+  { mark: "collide", name: "Not collision resistance",
+    what: "Two inputs with one 16-byte output can be found after about 2^64 evaluations.",
+    where: "Every 16-byte value in a key or a signature.",
+    without: "Not relied on: the scheme does not need collisions to be prevented in order to resist forgery.",
+    src: [["Footnotes", spec("footnotes")]] },
+];
+const conds: { name: string; without: string; src: [string, string][] }[] = [
+  { name: `No counter value signs two different messages${fig(stateFig)}.`, without: "Anyone who sees both signatures can forge.", src: [["Isn't statefulness unsafe?", spec("isnt-statefulness-unsafe")]] },
+  { name: "At most 2^40 stateless signatures per key.", without: "Beyond it the targeted security level is no longer kept.", src: [["Overview", spec("overview")]] },
+  { name: "The 48-byte seed comes from a cryptographically secure random number generator.", without: "Stated as a requirement; no failure case is given.", src: [["shrincs_keygen", spec("shrincs_keygen")]] },
+  { name: "Where computation faults are a concern, the signer uses countermeasures.", without: "A fault in stateless signing can make a one-time key sign two different values, which can enable forgeries.", src: [["Computation Faults", spec("computation-faults")]] },
+];
+if (props.length !== 5 || conds.length !== 4) throw new Error("FigTrust: the page text names five properties and four conditions");
+const sup = (t: string) => t.split(/(\^\d+)/).map((part) => (part.startsWith("^") ? { sup: part.slice(1) } : { text: part }));
+const alt = (m: Mark) => ({
+  oneway: "A square, an arrow up to a second square: one hash, with no way back.",
+  keyed: "A secret square and a position feed a hash; the output square looks random.",
+  tagged: "Two hashes of the same input with different positions give two different squares.",
+  pick: "A digest picks one leaf in each of three small rows of leaves.",
+  collide: "Two different squares lead to one square.",
+}[m]);
+---
+<Figure id={id} n={n} title="What SHRINCS leans on, and where" class="fc ftr">
+  <div class="fc-draw">
+    <div class="ftr-grid">
+      <div class="ftr-head" aria-hidden="true"><span>Property of SHA-256</span><span>Where SHRINCS uses it</span><span>Without it, per the specification</span></div>
+      {props.map((r) => (
+        <div class="ftr-row">
+          <div class="ftr-prop">
+            <span class:list={["ftr-mark", `ftr-mark--${r.mark}`]} role="img" aria-label={alt(r.mark)}>
+              {r.mark === "oneway" && <><i class="fa-node"></i><svg viewBox="0 0 14 22" width="12" height="18" aria-hidden="true"><path class="fg-edge chg-arrow--lit" d="M7 21V2.5M3 6.5 7 2.5l4 4" /></svg><i class="fa-node fa-node--path"></i></>}
+              {r.mark === "keyed" && <><i class="fa-node chg-sq--secret"></i><b>+</b><i class="ftr-pos">pos</i><b>→</b><i class="fa-node fa-node--key"></i></>}
+              {r.mark === "tagged" && <><i class="ftr-pos">pos 1</i><b>→</b><i class="fa-node fa-node--path"></i><i class="ftr-pos">pos 2</i><b>→</b><i class="fa-node"></i></>}
+              {r.mark === "pick" && <><span class="ftr-leaves"><i class="fa-node"></i><i class="fa-node fa-node--key"></i><i class="fa-node"></i><i class="fa-node"></i></span><span class="ftr-leaves"><i class="fa-node"></i><i class="fa-node"></i><i class="fa-node"></i><i class="fa-node fa-node--key"></i></span></>}
+              {r.mark === "collide" && <><i class="fa-node"></i><i class="fa-node"></i><b>→</b><i class="fa-node fa-node--auth"></i></>}
+            </span>
+            <p><b>{r.name}.</b> {sup(r.what).map((x) => ("sup" in x ? <sup>{x.sup}</sup> : x.text))}</p>
+          </div>
+          <p class="ftr-where"><span class="ftr-l">Where: </span>{r.where}</p>
+          <p class="ftr-without"><span class="ftr-l">Without it: </span>{r.without}
+            <span class="ftr-src">{r.src.map(([text, href], i) => <>{i > 0 && " · "}<a href={href}>{text}</a></>)}</span></p>
+        </div>
+      ))}
+    </div>
+
+    <div class="ftr-conds">
+      <p class="fx-h">Four conditions on the signer, among others</p>
+      <ol class="ftr-list">
+        {conds.map((c) => (
+          <li>
+            <p class="ftr-cn">{sup(c.name).map((x) => ("sup" in x ? <sup>{x.sup}</sup> : x.text))}</p>
+            <p class="ftr-cw">{c.without} <span class="ftr-src">{c.src.map(([text, href]) => <a href={href}>{text.includes("_") ? <code>{text}</code> : text}</a>)}</span></p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw chg-sw--secret" aria-hidden="true"></span>Secret value</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Output, or a value a signature reveals</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Computed by hashing</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Any other value</span>
+  </Fragment>
+  <Fragment slot="caption">
+    What the specification's text asks of SHA-256, and four of the conditions it puts on the signer (the state rules in full are in
+    <a href="#state">the section on state</a>), in one place: it gives no formal list, and its proof is not finished.
+    Source: the specification's <a href={spec("motivation")}>Motivation</a>, <a href={spec("abstract")}>Abstract</a> and the sections linked in each row;
+    the last column repeats only what those sections say.
+  </Fragment>
+</Figure>
