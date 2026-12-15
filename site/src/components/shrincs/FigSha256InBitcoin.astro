@@ -1,0 +1,192 @@
+---
+// "One hash function, two jobs": where Bitcoin already runs SHA-256 and where SHRINCS runs it (band 1), one call of
+// each drawn to one byte scale (band 2), and what is the same and what is not (band 3).
+// SHRINCS facts (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   relies solely on its hash function, SHA-256, already fundamental to Bitcoin's security . "Motivation", 31-32
+//   every function is built from SHA-256, 32-byte output, often cut to 16 ......... "Hash and Pseudorandom Functions", 854-855
+//   three families of functions with distinct roles ............................... 874-875
+//   SHA-256 is already part of Bitcoin's consensus rules; code and hardware acceleration can be reused . "Why SHA-256 and not some newer hash function?", 273-274
+//   BIP 340 already relies on SHA-256: no entirely new family of assumptions ...... "Why not a hybrid scheme?", 259-260
+//   F: sha256(pk_seed + zeros(48) + ADRS + M_1)[:16], one 16-byte input; iterates the chains . `F(...)`, 953-967
+//   H: the same over two 16-byte child nodes ...................................... `H(...)`, 975-989
+//   pk_seed is padded with zeros to 64 bytes, one SHA-256 block ................... "Padding", 478-479
+//   an address is 22 bytes ........................................................ "ADRS", 662
+//   T_sf, T_sl, T_k compress chain tips, or the roots of the few-time trees, into one 16-byte hash . 900-901, 922-923, 944-945
+//   PRF is keyed by sk_seed and derives secret key material; PRF_msg is keyed by sk_prf, derives the per-message
+//   randomizer and is built on HMAC-SHA256 ........................................ "Pseudorandom Functions", 1025-1028; `PRF(...)`, 1053-1069
+//   message digests: two nested SHA-256 calls, 32 bytes out ....................... `H_msg_sl`, 1169-1172; `H_msg_sf`, 1200-1209
+//   the grinding hash (the search for digits with the fixed total) ................ `H_grind`, 1011-1012; "WOTS+C", 1621-1625
+//   collisions of 16-byte outputs are not relied on to resist forgery; Bitcoin relies on full 32-byte outputs
+//   elsewhere ..................................................................... "Footnotes", 3438-3440 (cited from line 269)
+//   verification takes 255 to 2,792 SHA-256 compressions .......................... "Verification", 114-115
+//   The specification never mentions proof of work or mining.
+// "102 bytes" is counted here (16 + 48 + 22 + 16, from the definition of F); the specification does not print it.
+// Bitcoin facts are not in the pinned sources. They are from: "Bitcoin: A Peer-to-Peer Electronic Cash System" (2008),
+// sections 4 and 7; the Bitcoin developer reference, "Block Chain" and "Transactions" (80-byte header hashed with
+// SHA-256 twice, at or below the target; the header hash names the block and each header holds the one before; a
+// transaction identifier is SHA-256 twice over the serialized transaction; identifiers are paired and hashed up to
+// the Merkle root in the header); BIP 340 (ECDSA on SHA-256 hashes; tagged hashes are SHA-256); BIP 341 (leaf and
+// branch hashes are tagged SHA-256 hashes). SHA-256 was standardised in FIPS 180-2, published by NIST on 1 August 2002.
+// Not shown, on purpose: hash rate or difficulty numbers, who designed SHA-256, any claim that miners secure a
+// signature, and green ticks on the "same" rows.
+import Figure from "../Figure.astro";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-sha256-in-bitcoin" } = Astro.props;
+
+// Band 2: the two calls, in bytes. One scale for both rows: the widest input is the full input width.
+const HEADER = 80;
+const OUT = 32;
+const KEPT = 16;
+const fIn = [
+  { bytes: 16, name: "public seed" },
+  { bytes: 48, name: "zero padding" },
+  { bytes: 22, name: "address" },
+  { bytes: 16, name: "value" },
+];
+const F_IN = fIn.reduce((a, s) => a + s.bytes, 0);
+if (F_IN !== 102 || fIn[0]!.bytes + fIn[1]!.bytes !== 64 || HEADER > F_IN || OUT - KEPT !== 16) throw new Error("FigSha256InBitcoin: the byte counts of the two calls are inconsistent");
+// The CSS has one width class per byte count (fsb-w16, fsb-w22, ...); every count used here must have one.
+const WIDTHS = [16, 22, 32, 48, 80];
+for (const b of [HEADER, F_IN - HEADER, OUT, KEPT, OUT - KEPT, ...fIn.map((s) => s.bytes)]) if (!WIDTHS.includes(b)) throw new Error(`FigSha256InBitcoin: no width class for ${b} bytes`);
+
+const callsAlt = `Two calls of SHA-256 drawn to one byte scale. Proof of work: the input is the ${HEADER}-byte block header; SHA-256 is applied, then SHA-256 again; `
+  + `the output is ${OUT} bytes, all kept, and it is compared with the target. One step of a SHRINCS hash chain: the input is ${F_IN} bytes, `
+  + `${fIn.map((s) => `${s.name} ${s.bytes}`).join(", ")}; SHA-256 is applied once; of the ${OUT} output bytes the first ${KEPT} are kept and the other ${OUT - KEPT} dropped, `
+  + "and the kept bytes become the next value in the chain.";
+// Band 3: each verdict is a tag, the thing compared and at most ten words; the full sentence and its source are folded away.
+const verdicts = [
+  { tag: 'Same', not: false, what: 'The hash function', few: 'SHA-256, the function Bitcoin already runs.',
+    say: `SHRINCS uses SHA-256, which is already part of Bitcoin's consensus rules (<a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>). That Bitcoin runs it for proof of work, identifiers and Merkle roots is from the Bitcoin paper and the developer reference, under <a href="#publications">Publications</a>.` },
+  { tag: 'Same', not: false, what: 'Code and hardware', few: 'Existing code and acceleration can be reused.',
+    say: `Existing SHA-256 code and hardware acceleration can be reused. <a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>` },
+  { tag: 'Same', not: false, what: 'No new family of assumptions', few: "Bitcoin's signatures today already rely on SHA-256.",
+    say: `Bitcoin's signatures today already rely on SHA-256. <a href="${spec("why-not-a-hybrid-scheme")}">Why not a hybrid scheme?</a>` },
+  { tag: 'Not the same', not: true, what: 'How it is called', few: 'Twice with 32 bytes kept; once with 16 kept.',
+    say: `Proof of work, identifiers and Merkle roots apply it twice and keep all 32 bytes. SHRINCS's chain and tree hashes apply it once, to a seed, an address and the input, and keep 16 bytes. <a href="${spec("tweakable-hash-functions")}">Tweakable Hash Functions</a>` },
+  { tag: 'Not the same', not: true, what: 'The job', few: 'A search below a target; here, resistance to forgery.',
+    say: `Proof of work is a search for a header whose hash is at or below a target. In SHRINCS the hash function is what makes a signature hard to forge. <a href="${spec("motivation")}">Motivation</a>` },
+  { tag: 'Not the same', not: true, what: 'Secrets', few: 'Proof of work has none; SHRINCS keys the hash.',
+    say: `Proof of work has no secret. SHRINCS also uses SHA-256 keyed with secret values. <a href="${spec("pseudorandom-functions")}">Pseudorandom Functions</a>` },
+  { tag: 'Not the same', not: true, what: 'What is asked of it', few: 'SHRINCS does not rely on collisions being hard.',
+    say: `To resist forgery, SHRINCS does not rely on collisions of its 16-byte outputs being hard to find. What proof of work needs is not stated in the sources this page uses. <a href="${spec("why-nist-security-category-1")}">Why NIST security category 1?</a>` },
+  { tag: 'No link', not: true, what: 'Miners', few: "No source ties hash rate to a signature's security.",
+    say: `Nothing in the sources connects mining or hash rate with the security of a signature. Verifying one SHRINCS signature takes 255 to 2,792 SHA-256 compressions. <a href="${spec("verification")}">Verification</a>` },
+];
+if (verdicts.length !== 8) throw new Error("FigSha256InBitcoin: eight verdicts");
+for (const v of verdicts) if (v.few.split(/\s+/).length > 10) throw new Error(`FigSha256InBitcoin: "${v.few}" is over ten words`);
+---
+<Figure id={id} n={n} title="One hash function, two jobs" class="fc fsb">
+  <div class="fc-draw">
+    {/* Band 1 */}
+    <section class="fsb-band" aria-labelledby={`${id}-b1`}>
+      <p class="fsb-band-h" id={`${id}-b1`}><span class="fc-label">The same function</span></p>
+      <div class="fsb-same">
+        <div class="fsb-core">
+          <span class="fsb-core-n">SHA-256</span>
+          <span>32-byte output</span>
+          <span>standardised by NIST in FIPS&nbsp;180-2, 2002</span>
+        </div>
+        <div class="fsb-list fsb-list--btc">
+          <p class="fsb-list-h">Bitcoin runs it for</p>
+          <ul role="list">
+            <li><span class="fsb-item"><span class="fsb-lead">Proof of work</span> the 80-byte block header, hashed twice; the result must be at or below a target</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Block identifiers</span> that same hash names the block, and every header carries the hash of the header before it</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Transaction identifiers</span> the serialized transaction, hashed twice</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">The Merkle root in each header</span> transaction identifiers hashed in pairs up to one root</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Signatures</span> ECDSA signs SHA-256 hashes; BIP&nbsp;340 uses tagged SHA-256 hashes</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Taproot script trees</span> tagged SHA-256 hashes of leaves and branches</span></li>
+          </ul>
+        </div>
+        <div class="fsb-list fsb-list--sh">
+          <p class="fsb-list-h">SHRINCS runs it for</p>
+          <ul role="list">
+            <li><span class="fsb-item"><span class="fsb-lead">Hash chains</span> one call per step</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Tree nodes</span> one call per pair of children</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Compression</span> a one-time key's chain ends, or the tree roots of a few-time key, into one value</span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Secret values</span> every one derived from the seed, keyed with <code>sk_seed</code></span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Randomizers</span> one for each signature, by HMAC-SHA256 keyed with <code>sk_prf</code></span></li>
+            <li><span class="fsb-item"><span class="fsb-lead">Message digests</span> two nested calls, 32 bytes out; and the search for digits with the fixed total</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    {/* Band 2 */}
+    <section class="fsb-band" aria-labelledby={`${id}-b2`}>
+      <p class="fsb-band-h" id={`${id}-b2`}><span class="fc-label">Two calls, side by side</span><span class="fsb-scale">one scale: a byte is the same width in both rows</span></p>
+      <div class="fsb-calls" role="img" aria-label={callsAlt}>
+        <div class="fsb-call">
+          <p class="fsb-call-n">Proof of work</p>
+          <div class="fsb-in">
+            <span class:list={["fsb-seg", `fsb-w${HEADER}`]}><span class="fsb-b">{HEADER}</span><span class="fsb-nm">block header</span></span>
+            <span class:list={["fsb-fill", `fsb-w${F_IN - HEADER}`]}></span>
+          </div>
+          <div class="fsb-fn">
+            <span class="fc-wire"></span><span class="fsb-hash">SHA-256</span><span class="fc-wire fsb-fn-mid"></span><span class="fsb-hash">SHA-256</span><span class="fc-wire fc-wire--to"></span>
+          </div>
+          <div class="fsb-out">
+            <div class="fsb-out-bar"><span class:list={["fsb-seg", `fsb-w${OUT}`]}><span class="fsb-b">{OUT}</span></span></div>
+            <p class="fsb-out-n">all {OUT} kept</p>
+          </div>
+          <p class="fsb-then">compared with the target</p>
+        </div>
+        <div class="fsb-call">
+          <p class="fsb-call-n">One step of a SHRINCS hash chain</p>
+          <div class="fsb-in">
+            {fIn.map((s) => <span class:list={["fsb-seg", `fsb-w${s.bytes}`]}><span class="fsb-b">{s.bytes}</span><span class="fsb-nm">{s.name}</span></span>)}
+          </div>
+          <div class="fsb-fn">
+            <span class="fc-wire"></span><span class="fsb-hash">SHA-256</span><span class="fc-wire fc-wire--to"></span>
+          </div>
+          <div class="fsb-out">
+            <div class="fsb-out-bar">
+              <span class:list={["fsb-seg", `fsb-w${KEPT}`]}><span class="fsb-b">{KEPT}</span></span>
+              <span class:list={["fsb-seg", "fsb-seg--drop", `fsb-w${OUT - KEPT}`]}><span class="fsb-b">{OUT - KEPT}</span></span>
+            </div>
+            <p class="fsb-out-n">{KEPT} kept, {OUT - KEPT} dropped</p>
+          </div>
+          <p class="fsb-then">becomes the next value in the chain</p>
+        </div>
+      </div>
+      <p class="fsb-count">Numbers are bytes. The chain step's input is {F_IN} bytes, counted here as {fIn.map((s) => s.bytes).join(" + ")} from the definition of <code>F</code> under <a href={spec("hash-and-pseudorandom-functions")}>Hash and Pseudorandom Functions</a>. The 16-byte seed and its padding fill one 64-byte SHA-256 block.</p>
+    </section>
+
+    {/* Band 3 */}
+    <section class="fsb-band" aria-labelledby={`${id}-b3`}>
+      <p class="fsb-band-h" id={`${id}-b3`}><span class="fc-label">Same, and not the same</span></p>
+      <ul class="fsb-verdicts" role="list">
+        {verdicts.map((v) => (
+          <li class="fsb-v">
+            <span class:list={["fsb-tag", v.not && "fsb-tag--not"]}>{v.tag}</span><span class="fsb-what">{v.what}</span>
+            <span class="fsb-say">{v.few}</span>
+          </li>
+        ))}
+      </ul>
+      <details class="fx-more">
+        <summary>Each line in full, with its sources</summary>
+        <dl class="fev-full">
+          {verdicts.map((v) => <div class="fev-full-row fsb-full-row"><dt>{v.tag}: {v.what}</dt><dd set:html={v.say} /></div>)}
+        </dl>
+      </details>
+    </section>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Bytes hashed, or kept</span>
+    <span><span class="fig-sw fc-sw--ghost" aria-hidden="true"></span>Bytes dropped</span>
+    <span><span class="fsb-tag fsb-tag--sw" aria-hidden="true"></span>Solid tag: the same</span>
+    <span><span class="fsb-tag fsb-tag--not fsb-tag--sw" aria-hidden="true"></span>Dashed tag: not the same, or no link</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The same hash function, called differently and doing a different job; the specification itself never mentions proof of work.
+    Source: where Bitcoin uses SHA-256 is from the Bitcoin paper (2008), the Bitcoin developer reference and BIPs 340 and 341, all under
+    <a href="#publications">Publications</a>; the specification says <a href={spec("why-sha-256-and-not-some-newer-hash-function")}>SHA-256 is already in
+    Bitcoin's consensus rules</a> and defines <a href={spec("hash-and-pseudorandom-functions")}>SHRINCS's functions</a>.
+  </Fragment>
+</Figure>
