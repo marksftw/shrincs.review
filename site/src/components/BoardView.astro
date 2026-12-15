@@ -1,0 +1,93 @@
+---
+// The task board. On /board/ (no facet) it is one column of cards per task state: lib/board.ts caps each column
+// and a state with no tasks collapses to a one-line stub. On a facet page (kind, track or state) it is one compact
+// table instead of cards.
+import "../styles/pages-board.css";
+import Person from "./Person.astro";
+import Ref from "./Ref.astro";
+import StateLabel from "./StateLabel.astro";
+import Time from "./Time.astro";
+import type { TaskRow } from "../lib/data.ts";
+import { boardColumns, columnCap, slotText, type BoardFacet } from "../lib/board.ts";
+
+interface Props {
+  rows: TaskRow[];
+  /** Set on a facet page: the table leaves out the column that every row shares. */
+  facet?: BoardFacet;
+  /** Accessible name of the table's scroll box. */
+  label?: string;
+}
+const { rows, facet, label = "Tasks" } = Astro.props;
+const cap = columnCap();
+const cols = facet ? [] : boardColumns(rows, cap);
+const filled = cols.filter((c) => c.total > 0);
+const empty = cols.filter((c) => c.total === 0);
+/** "awaiting-outcome" -> "Awaiting outcome": the heading of a column. The state itself stays in data-column. */
+const heading = (state: string) => (state.charAt(0).toUpperCase() + state.slice(1)).replaceAll("-", " ");
+---
+{facet ? (
+  <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
+    <table class="bd-table" data-board-table>
+      <thead>
+        <tr>
+          <th scope="col">Task</th>
+          <th scope="col">Title</th>
+          {facet !== "state" && <th scope="col">State</th>}
+          {facet !== "kind" && <th scope="col">Kind</th>}
+          {facet !== "track" && <th scope="col">Track</th>}
+          <th scope="col">Min tier</th>
+          <th scope="col">Slots</th>
+          <th scope="col">Held by</th>
+          <th scope="col">Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((t) => (
+          <tr data-task={t.id} data-group={t.state} data-local-slots={!t.live ? t.slots : undefined}>
+            <td><Ref id={t.id} /></td>
+            <td class="bd-wide">{t.title}</td>
+            {facet !== "state" && <td><StateLabel state={t.state} /></td>}
+            {facet !== "kind" && <td class="nowrap">{t.kind}</td>}
+            {facet !== "track" && <td class="nowrap">{t.track}</td>}
+            <td>{t.min_tier || <span class="muted">Unknown</span>}</td>
+            <td><span class="nowrap" data-slots>{slotText(t)}</span><strong data-state-change></strong></td>
+            <td data-holders>{t.holders.length > 0 ? t.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /></>) : <span class="muted">Nobody</span>}</td>
+            <td>{t.data?.created ? <Time iso={String(t.data.created)} /> : <span class="muted">Not recorded</span>}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+) : (
+  <>
+    <div class="bd-board" data-board data-cap={cap}>
+      {filled.map((c) => (
+        <section class="bd-col" aria-labelledby={`col-${c.state}`} data-column={c.state}>
+          <div class="bd-col-head">
+            <h3 id={`col-${c.state}`}>{heading(c.state)}</h3>
+            <span class="bd-col-n" data-column-total>{c.total}</span>
+          </div>
+          <ul class="bd-cards">
+            {c.shown.map((t) => (
+              <li class="bd-card" data-task={t.id} data-group={t.state}>
+                <p class="bd-card-top"><Ref id={t.id} /> <span class="bd-card-slots" data-slots>{slotText(t)}</span></p>
+                <p class="bd-card-title">{t.title}</p>
+                <p class="bd-card-meta">{t.kind} · {t.track}{t.min_tier && <> · min {t.min_tier}</>}<span data-holders>{t.holders.length > 0 && <> · held by {t.holders.map((h, i) => <>{i > 0 && ", "}<Person id={h.id} /></>)}</>}</span><strong data-state-change></strong></p>
+              </li>
+            ))}
+          </ul>
+          {c.moreHref && <p class="bd-col-more"><a href={c.moreHref} data-show-all={c.state}>Show all {c.total} →</a></p>}
+        </section>
+      ))}
+    </div>
+    {rows.length === 0 && <p class="empty" data-board-empty>No tasks yet.</p>}
+    {empty.length > 0 && (
+      <div class="bd-stubs" data-empty-columns>
+        <span class="bd-stubs-label" id="bd-stubs-h">No tasks in</span>
+        <ul aria-labelledby="bd-stubs-h">
+          {empty.map((c) => <li class="bd-stub" data-column={c.state} data-empty>{heading(c.state)} <span class="bd-col-n" data-column-total>0</span></li>)}
+        </ul>
+      </div>
+    )}
+  </>
+)}
