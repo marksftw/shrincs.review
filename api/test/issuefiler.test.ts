@@ -1,0 +1,167 @@
+// broker-reporter IssueFiler (session 18): stub broker + stub GitHub; manual fallback when the broker fails.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { BUG_COMPONENTS } from "../src/bugreport.ts";
+import { all } from "../src/db.ts";
+import { awsRequestHandler, BrokerIssueFiler, brokerReadToken, issueFilerEnabled, proxyFor, type Invoker } from "../src/issuefiler.ts";
+import { makeEnv } from "./helpers.ts";
+
+const BUG = { title: "Merge queue stalls on a green record PR", component: "merge-queue", severity: "major", steps: "1. open PR", expected: "merged", actual: "stuck" };
+const REPO = "shrincsnet/shrincs.review";
+
+function stubs(opts: { permissions?: Record<string, string>; brokerFails?: boolean; open?: unknown[]; githubStatus?: number } = {}) {
+  const invocations: { fn: string; payload: unknown }[] = [];
+  const calls: { method: string; url: string; auth: string; body: unknown }[] = [];
+  const invoker: Invoker = {
+    async invoke(fn, payload) {
+      invocations.push({ fn, payload });
+      if (opts.brokerFails) throw new Error("AccessDeniedException");
+      return { token: "ghs_stubtoken", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: opts.permissions ?? { issues: "write" } };
+    },
+  };
+  const fetchStub = (async (url: string, init: RequestInit) => {
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method: init.method ?? "GET", url, auth: String((init.headers as Record<string, string>).Authorization), body });
+    if (opts.githubStatus) return new Response("{}", { status: opts.githubStatus });
+    if (init.method === "GET") return Response.json(opts.open ?? []);
+    if (url.endsWith("/comments")) return Response.json({ html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` });
+    return Response.json({ number: 42, html_url: `https://github.com/${REPO}/issues/42` });
+  }) as unknown as typeof fetch;
+  const filer = new BrokerIssueFiler(invoker, "shrincs-broker-reporter", REPO, { fetch: fetchStub });
+  return { filer, invocations, calls };
+}
+
+async function post(filer: BrokerIssueFiler) {
+  const env = makeEnv();
+  env.ctx.issueFiler = filer;
+  const token = await env.signIn(601, "reporter2");
+  return (await (await env.req("POST", "/api/v1/reports/bug", { token, body: BUG })).json()) as Record<string, unknown>;
+}
+
+describe("BrokerIssueFiler", () => {
+  it("files through the broker token: no scope sent, duplicate search then create with the labels", async () => {
+    const { filer, invocations, calls } = stubs();
+    const j = await post(filer);
+    expect(j.filed).toBe(true);
+    expect(j.issue_url).toBe(`https://github.com/${REPO}/issues/42`);
+    expect(invocations).toEqual([{ fn: "shrincs-broker-reporter", payload: { action: "token" } }]); // cached across calls
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      `GET https://api.github.com/repos/${REPO}/issues?state=open&labels=bug&per_page=100`,
+      `POST https://api.github.com/repos/${REPO}/issues`,
+    ]);
+    expect(calls.every((c) => c.auth === "Bearer ghs_stubtoken")).toBe(true);
+    expect((calls[1]!.body as { labels: string[] }).labels).toEqual(["bug", "reported-via-api", "component:merge-queue"]);
+  });
+  it("+1s an open duplicate (pull requests ignored) through the same token", async () => {
+    const dup = { number: 7, html_url: `https://github.com/${REPO}/issues/7`, title: "Bug: merge-queue: Merge queue stalls on a green record PR", labels: [{ name: "bug" }, { name: "component:merge-queue" }] };
+    const pr = { ...dup, number: 8, pull_request: {} };
+    const { filer, calls } = stubs({ open: [pr, dup] });
+    const j = await post(filer);
+    expect(j.duplicate_of).toBe(dup.html_url);
+    expect(calls.at(-1)!.url).toBe(`https://api.github.com/repos/${REPO}/issues/7/comments`);
+  });
+  it("falls back to manual filing when the broker refuses or is unreachable", async () => {
+    const { filer, calls } = stubs({ brokerFails: true });
+    const j = await post(filer);
+    expect(j.filed).toBe(false);
+    expect(j.reason).toBe("issue-filer-unavailable");
+    expect(j).not.toHaveProperty("gh_command");
+    expect(calls.length).toBe(0);
+  });
+  it("falls back when GitHub refuses, and when the token lacks issues: write", async () => {
+    expect((await post(stubs({ githubStatus: 403 }).filer)).reason).toBe("issue-filer-unavailable");
+    const lacking = stubs({ permissions: { issues: "read" } });
+    expect((await post(lacking.filer)).reason).toBe("github-app-lacks-issues-write");
+    expect(lacking.calls.length).toBe(0);
+  });
+  it("is on by default when the broker is named, off with ISSUE_FILER=0 or without a broker", () => {
+    expect(issueFilerEnabled({ BROKER_REPORTER_FUNCTION_NAME: "p-broker-reporter" })).toBe("p-broker-reporter");
+    expect(issueFilerEnabled({ BROKER_REPORTER_FUNCTION_NAME: "p-broker-reporter", ISSUE_FILER: "0" })).toBeNull();
+    expect(issueFilerEnabled({})).toBeNull();
+  });
+});
+
+describe("session 20: the filing path is bounded, proxied and says why it did not file", () => {
+  async function postWith(setup: (env: ReturnType<typeof makeEnv>) => void) {
+    const env = makeEnv();
+    setup(env);
+    const token = await env.signIn(602, "reporter3");
+    const t0 = Date.now();
+    const j = (await (await env.req("POST", "/api/v1/reports/bug", { token, body: BUG })).json()) as Record<string, unknown>;
+    return { j, ms: Date.now() - t0, env };
+  }
+  it("a broker invoke that never resolves falls back within the budget and still records the row and audit entry", async () => {
+    const hang: Invoker = { invoke: () => new Promise(() => {}) };
+    const filer = new BrokerIssueFiler(hang, "shrincs-broker-reporter", REPO);
+    const { j, ms, env } = await postWith((e) => {
+      e.ctx.issueFiler = filer;
+      e.ctx.issueFilingBudgetMs = 200;
+    });
+    expect(ms).toBeLessThan(2_000);
+    expect(j.filed).toBe(false);
+    expect(j.reason).toBe("issue-filer-unavailable");
+    expect(all(env.ctx.db, "SELECT outcome FROM bug_reports")).toEqual([{ outcome: "manual" }]);
+    expect(all(env.ctx.db, "SELECT op FROM audit WHERE op LIKE 'report.bug.%'")).toEqual([{ op: "report.bug.manual" }]);
+  }, 12_000);
+  it("ISSUE_FILER=0 says issue-filer-disabled; no broker says issue-filer-unconfigured", async () => {
+    expect((await postWith((e) => { e.ctx.issueFilerAbsence = "disabled"; })).j.reason).toBe("issue-filer-disabled");
+    expect((await postWith(() => {})).j.reason).toBe("issue-filer-unconfigured");
+  });
+  it("picks the proxy from HTTPS_PROXY unless NO_PROXY matches", () => {
+    const L = "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/f/invocations";
+    const P = "http://10.42.0.10:3128";
+    expect(proxyFor(L, {})).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P })).toBe(P);
+    expect(proxyFor(L, { https_proxy: P })).toBe(P);
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "169.254.169.254,.amazonaws.com" })).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "lambda.us-east-1.amazonaws.com:443" })).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "*" })).toBeUndefined();
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "s3.amazonaws.com,localhost" })).toBe(P);
+    expect(proxyFor(L, { HTTPS_PROXY: P, NO_PROXY: "east-1.amazonaws.co" })).toBe(P);
+  });
+  it("the AWS request handler is a FetchHttpHandler, not the proxy-blind NodeHttpHandler", async () => {
+    const h = await awsRequestHandler({ HTTPS_PROXY: "http://10.42.0.10:3128" });
+    expect(h.constructor.name).toBe("FetchHttpHandler");
+  });
+});
+
+describe("bug-report labels are in policy/labels.yaml", () => {
+  it("bug, reported-via-api and every component:<c>", () => {
+    const p = parse(readFileSync(join(__dirname, "..", "..", "policy", "labels.yaml"), "utf8")) as { namespaces: Record<string, { labels: string[] }>; plain: Record<string, unknown> };
+    expect(Object.keys(p.plain)).toEqual(expect.arrayContaining(["bug", "reported-via-api"]));
+    expect(p.namespaces.component!.labels.sort()).toEqual([...BUG_COMPONENTS].sort());
+  });
+});
+
+describe("brokerReadToken (Recheck tier read credential, ADR 4004 amendment)", () => {
+  it("asks broker-reporter for a token, reuses it until 5 minutes before expiry, then asks again", async () => {
+    let now = Date.parse("2026-12-12T00:00:00Z");
+    const invocations: { fn: string; payload: unknown }[] = [];
+    const invoker: Invoker = {
+      async invoke(fn, payload) {
+        invocations.push({ fn, payload });
+        return { token: `ghs_${invocations.length}`, expires_at: new Date(now + 3600_000).toISOString(), permissions: { issues: "write" } };
+      },
+    };
+    const get = brokerReadToken(invoker, "shrincs-broker-reporter", () => now);
+    expect(await get()).toBe("ghs_1");
+    now += 54 * 60_000;
+    expect(await get()).toBe("ghs_1");
+    expect(invocations).toEqual([{ fn: "shrincs-broker-reporter", payload: { action: "token" } }]);
+    now += 2 * 60_000; // 4 minutes left
+    expect(await get()).toBe("ghs_2");
+    expect(invocations.length).toBe(2);
+  });
+
+  it("throws on a broker failure or a malformed answer and caches nothing", async () => {
+    const failing: Invoker = { invoke: async () => { throw new Error("AccessDeniedException"); } };
+    await expect(brokerReadToken(failing, "f")()).rejects.toThrow("AccessDeniedException");
+    let n = 0;
+    const flaky: Invoker = { invoke: async () => (++n === 1 ? { token: "ghs_x", expires_at: "not-a-date" } : { token: "ghs_ok", expires_at: new Date(Date.now() + 3600_000).toISOString() }) };
+    const get = brokerReadToken(flaky, "f");
+    await expect(get()).rejects.toThrow("malformed");
+    expect(await get()).toBe("ghs_ok");
+  });
+});

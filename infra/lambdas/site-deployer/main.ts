@@ -1,0 +1,227 @@
+// Lambda entrypoint for `site-deployer` (Node 22, ESM; 03 §2.3 A, T-25, ADRs 5050/5051).
+// Invoked asynchronously by webhook-ingest after a successful site.yml run on main (payload: a NormalizedEvent,
+// used only for logging), by a schedule, or by hand; every invocation simply deploys `site-current` if it is new.
+// GitHub: an installation token from `broker-deployer` (BROKER_FUNCTION_NAME, contents:read). S3: the site prefix
+// only. CloudFront: invalidations only. Reserved concurrency 1; state.json is also written with If-Match.
+import { CloudFrontCdn } from "../lib/aws/cloudfront.ts";
+import { LambdaInvoker } from "../lib/aws/lambda.ts";
+import { S3ObjectStore } from "../lib/aws/s3.ts";
+import { AnonymousTokenSource, BrokerTokenSource } from "../lib/broker-client.ts";
+import { intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
+import { GitHubClient, RateLimitedError } from "../lib/github.ts";
+import type { Cdn, FetchLike, FunctionInvoker, Sleep, TokenSource, VersionedObjectStore } from "../lib/ports.ts";
+import { loadTrustedRoots, type LoadedRoots, type TrustedRoot } from "./attestation.ts";
+import { MAX_POINTER_BYTES, POINTER_ASSET, deploy, validatePrefix, type CdnPort, type DeployConfig, type DeployResult, type GithubPort, type StorePort } from "./handler.ts";
+// Imported (not read from disk) so `bun build` inlines it into index.mjs.
+import trustedRootsFile from "./trusted-roots.json" with { type: "json" };
+
+/** Everything the HCL sets that this function reads (AWS_REGION comes from the Lambda runtime). */
+export const REQUIRED_ENV = ["SITE_BUCKET", "DISTRIBUTION_ID", "PLATFORM_REPO", "ATTESTATION_SIGNER_WORKFLOW", "BROKER_FUNCTION_NAME", "AWS_REGION"] as const;
+export const OPTIONAL_ENV = ["SITE_PREFIX", "RELEASE_TAG", "WORKFLOW_PATH", "ATTESTATION_REF", "MIN_SITE_SHA", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET"] as const;
+export const DEFAULTS = {
+  SITE_PREFIX: "site/",
+  RELEASE_TAG: "site-current",
+  WORKFLOW_PATH: ".github/workflows/site.yml",
+  ATTESTATION_REF: "refs/heads/main",
+} as const;
+
+export interface SiteDeployerConfig extends DeployConfig {
+  bucket: string;
+  distributionId: string;
+  brokerFunctionName: string;
+  region: string;
+  githubApiBase?: string;
+  callBudget: number;
+}
+
+const WORKFLOW_RE = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+
+/**
+ * The site is platform code, so the release, the compare API and the attestation signer all live in
+ * PLATFORM_REPO. ATTESTATION_SIGNER_WORKFLOW (`<owner>/<repo>/.github/workflows/<file>`) pins the signer; it must
+ * agree with PLATFORM_REPO and, when set, WORKFLOW_PATH. CONTENT_REPO is not used.
+ */
+export function loadConfig(env: Record<string, string | undefined> = process.env): SiteDeployerConfig {
+  const e = readEnv(REQUIRED_ENV, OPTIONAL_ENV, env);
+  const signer = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/(\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml)$/.exec(e.ATTESTATION_SIGNER_WORKFLOW);
+  if (!signer) throw new Error("site-deployer: ATTESTATION_SIGNER_WORKFLOW must be <owner>/<repo>/.github/workflows/<file>.yml");
+  const [, signerRepo, signerPath] = signer as unknown as [string, string, string];
+  if (signerRepo.toLowerCase() !== e.PLATFORM_REPO.toLowerCase()) throw new Error(`site-deployer: ATTESTATION_SIGNER_WORKFLOW repo ${signerRepo} is not PLATFORM_REPO ${e.PLATFORM_REPO}`);
+  const workflowPath = e.WORKFLOW_PATH ?? signerPath;
+  if (!WORKFLOW_RE.test(workflowPath)) throw new Error("site-deployer: WORKFLOW_PATH must be .github/workflows/<file>.yml");
+  if (workflowPath !== signerPath) throw new Error(`site-deployer: WORKFLOW_PATH ${workflowPath} disagrees with ATTESTATION_SIGNER_WORKFLOW ${signerPath}`);
+  const ref = e.ATTESTATION_REF ?? DEFAULTS.ATTESTATION_REF;
+  if (ref !== DEFAULTS.ATTESTATION_REF) throw new Error("site-deployer: ATTESTATION_REF must be refs/heads/main (03 §2.3 A)");
+  const minSha = e.MIN_SITE_SHA;
+  if (minSha !== undefined && !/^[0-9a-f]{40}$/.test(minSha)) throw new Error("site-deployer: MIN_SITE_SHA must be a 40-hex commit");
+  return {
+    bucket: e.SITE_BUCKET,
+    distributionId: e.DISTRIBUTION_ID,
+    brokerFunctionName: e.BROKER_FUNCTION_NAME,
+    region: e.AWS_REGION,
+    repo: e.PLATFORM_REPO,
+    sitePrefix: validatePrefix(e.SITE_PREFIX ?? DEFAULTS.SITE_PREFIX),
+    releaseTag: e.RELEASE_TAG ?? DEFAULTS.RELEASE_TAG,
+    workflowPath,
+    ref,
+    minSha,
+    githubApiBase: e.GITHUB_API_BASE,
+    // Release lookup + 3 downloads (+ redirects) + up to 2 compares, with room for retries.
+    callBudget: intEnv(e.GITHUB_CALL_BUDGET, 30, 5, 200),
+  };
+}
+
+/**
+ * Pinned Sigstore trust roots, bundled into the zip. The owner fills `trusted-roots.json` from
+ * `gh attestation trusted-root` (ADR 5050); with no certificate authority pinned every deploy is rejected.
+ */
+export function loadBundledRoots(file: { roots?: unknown[] } = trustedRootsFile as { roots?: unknown[] }): LoadedRoots {
+  return loadTrustedRoots((file.roots ?? []) as TrustedRoot[]);
+}
+
+// ---------------------------------------------------------------- adapters from lib to the handler's ports
+
+/** Read a stream into memory, refusing more than `maxBytes`. */
+export async function readCapped(body: ReadableStream<Uint8Array>, declared: number | undefined, maxBytes: number): Promise<Uint8Array> {
+  if (declared !== undefined && declared > maxBytes) {
+    await body.cancel().catch(() => {});
+    throw new Error(`download: ${declared} bytes exceeds the ${maxBytes}-byte cap`);
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`download: more than the ${maxBytes}-byte cap`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
+}
+
+/**
+ * The pointer through the release's public download link on github.com, which is not a REST API call and so does
+ * not count against the API rate limit. Any failure (network, status, size, timeout) gives undefined, and the
+ * caller falls back to the API. Only used to decide that nothing changed (see GithubPort.peekPointer).
+ */
+export async function peekPointerPublic(fetchFn: FetchLike, repo: string, tag: string, timeoutMs = 5000): Promise<Uint8Array | undefined> {
+  try {
+    const url = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${POINTER_ASSET}`;
+    const res = await fetchFn(url, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/octet-stream" } });
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const len = Number(res.headers.get("content-length"));
+    return await readCapped(res.body, Number.isFinite(len) && len > 0 ? len : undefined, MAX_POINTER_BYTES);
+  } catch {
+    return undefined;
+  }
+}
+
+export function githubPort(gh: GitHubClient, peek?: () => Promise<Uint8Array | undefined>): GithubPort {
+  return {
+    ...(peek ? { peekPointer: peek } : {}),
+    async getRelease(tag) {
+      const r = await gh.getReleaseByTag(tag);
+      if (!r || r.draft) return undefined;
+      return { assets: r.assets.map((a) => ({ id: a.id, name: a.name, size: a.size, uploader: a.uploader?.login })) };
+    },
+    async downloadAsset(asset, maxBytes) {
+      if (asset.size > maxBytes) throw new Error(`download: ${asset.name} is ${asset.size} bytes, cap ${maxBytes}`);
+      const d = await gh.downloadReleaseAsset(asset.id);
+      return readCapped(d.body, d.length, maxBytes);
+    },
+    async compare(base, head) {
+      const s = (await gh.compareCommits(base, head)).status;
+      if (s === "ahead" || s === "behind" || s === "identical" || s === "diverged") return s;
+      throw new Error(`github: unexpected compare status ${JSON.stringify(s)}`);
+    },
+  };
+}
+
+export function storePort(store: VersionedObjectStore, bucket: string): StorePort {
+  return {
+    get: (key) => store.getVersioned(bucket, key),
+    async putState(key, body, ifMatch) {
+      const ok = ifMatch === undefined ? await store.putIfAbsent(bucket, key, body, { contentType: "application/json" }) : await store.putIfMatch(bucket, key, body, ifMatch, { contentType: "application/json", cacheControl: "no-cache" });
+      // Another deploy wrote the state in between: fail loudly; the next run starts from the new state.
+      if (!ok) throw new Error(`site-deployer: ${key} changed during the deploy (concurrent run?)`);
+    },
+    list: async (prefix) => (await store.list(bucket, prefix, 100_000)).map((o) => o.key),
+    put: (o) => store.put(bucket, o.key, Buffer.from(o.body.buffer, o.body.byteOffset, o.body.byteLength), { contentType: o.contentType, cacheControl: o.cacheControl }),
+    async delete(keys) {
+      for (const k of keys) await store.delete(bucket, k);
+    },
+  };
+}
+
+export function cdnPort(cdn: Cdn, distributionId: string): CdnPort {
+  return { invalidate: async (paths, ref) => void (await cdn.invalidate(distributionId, paths, ref)) };
+}
+
+// ---------------------------------------------------------------- handler
+
+export interface SiteDeployerPorts {
+  invoker: FunctionInvoker;
+  store: VersionedObjectStore;
+  cdn: Cdn;
+  /** Override the broker token source (tests). */
+  tokens?: TokenSource;
+  fetch?: FetchLike;
+  sleep?: Sleep;
+  roots?: LoadedRoots;
+  logger?: Logger;
+  now?: () => Date;
+}
+
+export function makeSiteDeployer(cfg: SiteDeployerConfig, ports: SiteDeployerPorts) {
+  const log = ports.logger ?? makeLogger({ fn: "site-deployer" });
+  // BROKER_FUNCTION_NAME=none after the public flip (enable_prelaunch_brokers = false) unless enable_deployer_broker
+  // is set: read the public repo anonymously (60 API calls an hour, shared by every caller on the same IP address).
+  const tokens = ports.tokens ?? (cfg.brokerFunctionName === "none" ? new AnonymousTokenSource() : new BrokerTokenSource(ports.invoker, cfg.brokerFunctionName));
+  const roots = ports.roots ?? loadBundledRoots();
+  const store = storePort(ports.store, cfg.bucket);
+  const cdn = cdnPort(ports.cdn, cfg.distributionId);
+  return async (event?: unknown): Promise<DeployResult> => {
+    const delivery = typeof (event as { delivery?: unknown } | null)?.delivery === "string" ? (event as { delivery: string }).delivery : undefined;
+    const gh = new GitHubClient({ tokens, repo: cfg.repo, baseUrl: cfg.githubApiBase, fetch: ports.fetch, sleep: ports.sleep, budget: cfg.callBudget });
+    // A run started by a push (it carries a webhook delivery) means something may be new: it takes the full API
+    // path. A scheduled or manual run first reads the pointer through the public link, and stops there if nothing
+    // changed. Only against github.com; a GITHUB_API_BASE override (tests, another host) always uses the API.
+    const fetchFn: FetchLike = ports.fetch ?? ((input, init) => fetch(input, init));
+    const peek = delivery === undefined && !cfg.githubApiBase ? () => peekPointerPublic(fetchFn, cfg.repo, cfg.releaseTag) : undefined;
+    // One structured line per outcome. Rejections are `{"level":"warn","msg":"site-deployer.rejected","code":...}`
+    // (CloudWatch metric filter: { $.msg = "site-deployer.rejected" }); they are returned, not thrown, because an
+    // async retry would fail the same way.
+    const deps = {
+      github: githubPort(gh, peek),
+      store,
+      cdn,
+      roots,
+      log: (msg: string, fields?: Record<string, unknown>) => (msg === "rejected" ? log.warn("site-deployer.rejected", { delivery, ...fields }) : log.info(`site-deployer.${msg.replace(/\s+/g, "-")}`, { delivery, ...fields })),
+    };
+    try {
+      return await deploy(cfg, deps, ports.now);
+    } catch (e) {
+      // GitHub's rate limit is not a fault of this function and a retry seconds later fails the same way: one warn
+      // line (metric filter { $.msg = "site-deployer.rate-limited" }), no throw, so no async retries and no error
+      // alarm. The next push or the schedule deploys once the limit resets.
+      if (e instanceof RateLimitedError) {
+        log.warn("site-deployer.rate-limited", { delivery, wait_ms: e.waitMs });
+        return { outcome: "rate-limited", wait_ms: e.waitMs };
+      }
+      throw e;
+    }
+  };
+}
+
+let h: ReturnType<typeof makeSiteDeployer> | undefined;
+export async function handler(event?: unknown): Promise<DeployResult> {
+  h ??= makeSiteDeployer(loadConfig(), { invoker: new LambdaInvoker(), store: new S3ObjectStore(), cdn: new CloudFrontCdn() });
+  return h(event);
+}
