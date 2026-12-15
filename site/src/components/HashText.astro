@@ -1,0 +1,10 @@
+---
+// A full hash as text. A 64-character hash (SHA-256) or a 40-character one (a git commit) may break once, exactly in
+// the middle, so a narrow column shows two even lines instead of pushing its table wide; other values are printed
+// as they are. Copying or searching the page still gives the whole value: the break point is a <wbr>, not a
+// character.
+interface Props { value: string }
+const { value } = Astro.props;
+const half = value.length === 64 || value.length === 40 ? value.length / 2 : 0;
+---
+{half > 0 ? <>{value.slice(0, half)}<wbr />{value.slice(half)}</> : value}
