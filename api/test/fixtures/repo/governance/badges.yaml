@@ -1,0 +1,2 @@
+badges:
+  - { id: 2, login: expert, path: 4, reason: fixture, granted_by: maint, date: "2026-12-01" }

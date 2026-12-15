@@ -1,0 +1,276 @@
+---
+// "Elliptic curve signatures and SHRINCS, side by side": pictures first (what a key and a signature are made of in
+// each family), then public keys and signatures drawn to scale, then thirteen short rows, the same question asked of
+// both. Each row is a headline value and a few words; the full sentences and their sources are folded away under
+// the table. Both columns have the same width, type and weight; nothing is ranked. The column heads stay pinned
+// under the site header while the table scrolls.
+// Size bars, one meaning per colour across the primer: an elliptic curve size is a neutral outline, a stateful (or
+// either-path) SHRINCS size is an accent fill, a stateless size is an accent outline. Grey fill is a spent leaf only.
+// SHRINCS facts (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   relies solely on its hash function, SHA-256; all functions are built from SHA-256 .. "Motivation", 31-32; "Hash and Pseudorandom Functions", 854
+//   48-byte random seed; 82-byte secret key; the key does not contain the state counter . "Key Generation Inputs", 465; `shrincs_keygen`, 3033; "FXMSS", 2193
+//   public key 48 bytes = pk_seed + sl_root + sf_root, 16 bytes each ................... "Overview", 72-77
+//   stateful signature 548 to 4,619 bytes; stateless 5,777 bytes ...................... "Overview", 87-88; formulas in "Stateful Constants", 434-437, and "Stateless Constants", 453-455
+//   a signature is mostly 16-byte hash values (chain values, path nodes, randomizer) .. "Stateful Constants", 432; `fxmss_sign`, 2437-2445; "Stateless Constants", 448-453
+//   verification recomputes one root, mostly by hashing, and compares it with the key . "Overview", 78-79
+//   255 to 509 (stateful) and 467 to 2,792 (stateless) SHA-256 compressions ........... "Verification", 114-115
+//   one benchmark: BIP 340 verification took the time of 127 compression calls ........ "Verification", 122-123
+//   a work-in-progress security proof ................................................. "Abstract", 24
+//   stateful signing: the signer must track how often each key pair has signed ........ "Why combine stateful and stateless signatures?", 289-290
+//   a counter value is never reused; reuse lets anyone who observes the signatures forge . "Isn't statefulness unsafe?", 314-315
+//   the stateless component needs no state; its budget is 2^40 ........................ "Overview", 63-65
+//   stateful budgets: depth + 1 (unbalanced), 2^depth (balanced) ...................... `FXMSS_SHAPE_UNBALANCED`, 2241; `FXMSS_SHAPE_BALANCED`, 2270
+//   NIST security category 1, chosen to match BIP 340's level; the best known classical attacks on the discrete
+//   logarithm problem in secp256k1 take about 2^128 group operations .................. "Why NIST security category 1?", 267; "Footnotes", 3436-3437
+//   BIP 340 already relies on SHA-256 for security .................................... "Why not a hybrid scheme?", 259
+//   can be combined with another scheme, for example BIP 340, by concatenation (paraphrase; line 246 is never quoted) . 245-246, 263
+//   Draft, version 0.2.0, no BIP number ............................................... header, 2, 10, 15
+//   one prototype runs on a custom signet ............................................. AGENTS.md, section 2
+//   key generation: 309,054 (UXMSS depth 31) / 425,982 (UXMSS depth 255) / 547,649,022 (BXMSS depth 20)
+//   SHA-256 compressions, both components included; the table is "several examples", so these are shown as the
+//   examples' smallest and largest values and never as a floor or a ceiling ........... "Key Generation", 133-145
+//   key generation cost "can be reduced by decreasing the UXMSS tree depth" ........... "What about hardware wallets?", 383
+//   each level of a balanced tree doubles the work of key generation and of signing; balanced trees may be up to
+//   64 levels deep; only depth 0 is refused ........................................... `FXMSS_SHAPE_BALANCED`, 2270-2274; "Caveats", 2312-2316
+//   signing, on average: 1,707,229 stateless; 16,510 (UXMSS depth 31) to 547,356,475 (BXMSS depth 20) stateful;
+//   caching tree nodes speeds stateful signing up by orders of magnitude .............. "Signing", 158-174
+//   the stateless 2^40 is the number of signatures up to which the targeted security level holds . "Overview", 64-66
+//   the prototype's output: no internal key, no tweak, no key path ..................... AGENTS.md, section 2.1
+//   SHRINCS keys cannot be derived from an xpub, so a wallet has a single address ...... AGENTS.md, section 2.8
+// Elliptic curve facts, from the proposals themselves (cited on the page by number and title, under Publications):
+//   BIP 340, "Schnorr Signatures for secp256k1". "Motivation": Bitcoin has traditionally used ECDSA over secp256k1 with
+//   SHA-256; DER-encoded ECDSA signatures are variable in size, up to 72 bytes; 33-byte compressed public keys; proofs
+//   that assume the hardness of the elliptic curve discrete logarithm problem. "Specification": the curve
+//   y^2 = x^3 + 7 over the integers modulo a prime; tagged hashes are SHA-256. "Public Key Generation": a 32-byte secret
+//   key, uniformly random; the public key is the 32-byte x coordinate of (secret)·G. "Default Signing": a 64-byte
+//   signature (the x coordinate of R, then s); the nonce is derived by hashing the masked secret key, the public key and
+//   the message. "Alternative Signing": a nonce must never repeat or be predictable; an example where reuse leaks the
+//   key. "Verification": e is a tagged hash of the first half, the public key and the message; R = s·G - e·P. The
+//   proposal defines no limit on signatures per key. "Motivation", Linearity: collaborating parties can produce a
+//   signature valid for the sum of their public keys. Provable security: for Schnorr signatures, in the random oracle
+//   model, assuming the elliptic curve discrete logarithm problem is hard; the best known results for ECDSA rely on
+//   stronger assumptions.
+//   BIP 341, "Script validation rules": the output key is the internal key plus a tweak computed from it and the
+//   script tree's root.
+//   BIP 341, "Taproot: SegWit version 1 spending rules", "Deployment": active from block 709,632.
+// Not shown, on purpose: any verdict, any reason for leaving elliptic curves, the second figure of the Abstract's
+// security sentence, a ratio between the two families' sizes, and the words faster or slower.
+import Figure from "../Figure.astro";
+import { agents, spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the stepped figure that draws both signatures being made, if the page has one. */
+  stepsFig?: number | string;
+}
+const { n, id = "fig-ecc-vs-hash", stepsFig } = Astro.props;
+
+const EC = "Elliptic curve signatures";
+const SH = "SHRINCS";
+const num = (v: number) => v.toLocaleString("en-US");
+
+// Sizes in bytes. The SHRINCS ones are rebuilt from the specification's formulas, so a typo fails the build.
+const HASH = 16;
+const PK = 3 * HASH;
+const SK = 4 * HASH + 2 + HASH;
+const SEED = 3 * HASH;
+const SF_MIN = 1 + HASH + 1 + (2 + 32 * HASH + HASH);
+const SF_MAX = 1 + HASH + 8 + (2 + 32 * HASH + HASH * 255);
+const SL = 1 + (HASH + HASH * 10 * (13 + 1) + 5 * (35 * HASH + HASH * 9));
+const EC_SK = 32, EC_PK = 32, EC_PK_ECDSA = 33, EC_SIG = 64, EC_SIG_ECDSA = 72;
+if (PK !== 48 || SK !== 82 || SEED !== 48 || SF_MIN !== 548 || SF_MAX !== 4619 || SL !== 5777) throw new Error("FigEccVsHash: a size does not match the specification's formula");
+// Costs in SHA-256 compressions, as printed in the specification's tables ("Key Generation", "Signing", "Verification").
+const COST = { keygenMin: 309054, keygen255: 425982, keygenMax: 547649022, signSl: 1707229, signSfMin: 16510, signSfMax: 547356475, verifyMin: 255, verifyMax: 2792, ecVerify: 127 };
+// The key generation and signing tables are "several examples", not a range: depth 1 is allowed and costs less than
+// the smallest row, and balanced trees may go to depth 64 (sources in the header above).
+const EXAMPLES = "These are the specification's examples, not limits: a shallower tree costs less, a deeper balanced tree more.";
+
+interface Bar { kind: "ec" | "sf" | "sl"; fam: string; label: string; bytes: number }
+const keyBars: Bar[] = [
+  { kind: "ec", fam: "Elliptic curve", label: "BIP 340", bytes: EC_PK },
+  { kind: "ec", fam: "Elliptic curve", label: "ECDSA, compressed", bytes: EC_PK_ECDSA },
+  { kind: "sf", fam: SH, label: "either path", bytes: PK },
+];
+const sigBars: Bar[] = [
+  { kind: "ec", fam: "Elliptic curve", label: "BIP 340", bytes: EC_SIG },
+  { kind: "ec", fam: "Elliptic curve", label: "ECDSA, at most", bytes: EC_SIG_ECDSA },
+  { kind: "sf", fam: SH, label: "stateful, smallest", bytes: SF_MIN },
+  { kind: "sf", fam: SH, label: "stateful, largest", bytes: SF_MAX },
+  { kind: "sl", fam: SH, label: "stateless", bytes: SL },
+];
+// Each strip is scaled to its largest bar; the bars are drawn in an SVG whose units are bytes, with no minimum
+// width, so they are to scale by construction.
+const strips = [
+  { key: "keys", title: "Public keys, to scale", bars: keyBars, full: PK },
+  { key: "sigs", title: "Signatures, to scale", bars: sigBars, full: SL },
+];
+for (const st of strips) {
+  if (Math.max(...st.bars.map((b) => b.bytes)) !== st.full) throw new Error(`FigEccVsHash: the ${st.key} strip is not scaled to its largest bar`);
+  if (st.bars.some((b, i) => i > 0 && b.bytes < st.bars[i - 1]!.bytes)) throw new Error(`FigEccVsHash: the ${st.key} bars are not in order of size`);
+}
+
+// ---- The rows. `big` is the headline, `few` at most ten words; `full` and `src` go into the folded table.
+type Src = [string, string?, boolean?]; // text, href (none: a publication cited by title), code
+interface Cell { big: string; few: string; full: string; src: Src[]; tag?: string }
+interface Row { k: string; ec: Cell; sh: Cell }
+const B340: Src = ["BIP 340"];
+const B341: Src = ["BIP 341"];
+const rows: Row[] = [
+  { k: "Built from",
+    ec: { big: "secp256k1 and SHA-256", few: "Arithmetic on an elliptic curve, with SHA-256 for hashing.", full: "Arithmetic on an elliptic curve, secp256k1 (y² = x³ + 7 over the integers modulo a prime), with SHA-256 for hashing.", src: [B340] },
+    sh: { big: "SHA-256", few: "One hash function and nothing else.", full: "One hash function, SHA-256, and nothing else.", src: [["Motivation", spec("motivation")], ["Hash and Pseudorandom Functions", spec("hash-and-pseudorandom-functions")]] } },
+  { k: "Secret key",
+    ec: { big: `${EC_SK} bytes`, few: "One secret number.", full: `One secret number, ${EC_SK} bytes long, chosen uniformly at random.`, src: [B340] },
+    sh: { big: `${SK} bytes`, few: `From a ${SEED}-byte seed; the counter is kept outside it.`, full: `A ${SEED}-byte random seed, stored as an ${SK}-byte secret key. The stateful path also needs a counter, kept outside the key.`, src: [["SHRINCS Keys", spec("shrincs-keys")], ["FXMSS", spec("fxmss")]] } },
+  { k: "Public key",
+    ec: { big: `${EC_PK} bytes`, few: `The x coordinate of a curve point; ECDSA commonly ${EC_PK_ECDSA}.`, full: `A point on the curve, encoded as its x coordinate (BIP 340). With ECDSA, commonly a ${EC_PK_ECDSA}-byte compressed point.`, src: [B340] },
+    sh: { big: `${PK} bytes`, few: `A seed and two tree roots, ${HASH} bytes each.`, full: `A ${HASH}-byte seed and the ${HASH}-byte roots of two hash trees.`, src: [["Overview", spec("overview")]] } },
+  { k: "Signature",
+    ec: { big: `${EC_SIG} bytes`, few: `A point's x coordinate, then a number; ECDSA to ${EC_SIG_ECDSA}.`, full: `The x coordinate of a point, and a number (BIP 340). ECDSA: variable size, up to ${EC_SIG_ECDSA} bytes in DER encoding.`, src: [B340] },
+    sh: { big: `${num(SF_MIN)} to ${num(SL)} bytes`, few: `Mostly a list of ${HASH}-byte hash values.`, full: `Mostly a list of ${HASH}-byte hash values: ${num(SF_MIN)} to ${num(SF_MAX)} bytes on the stateful path, ${num(SL)} on the stateless path.`, src: [["Overview", spec("overview")]] } },
+  { k: "To make a key",
+    ec: { big: "One curve multiplication", few: "The secret number times the curve's base point.", full: "A curve multiplication of the base point by the secret number. The sources give no count of SHA-256 compressions for it.", src: [B340] },
+    sh: { big: `${num(COST.keygenMin)} to ${num(COST.keygenMax)} compressions`, few: "In the specification's examples; set by the tree chosen.", full: `${num(COST.keygenMin)} SHA-256 compressions with an unbalanced tree of depth 31, ${num(COST.keygen255)} at depth 255, and ${num(COST.keygenMax)} with a balanced tree of depth 20. The cost covers both paths. ${EXAMPLES}`, src: [["Key Generation", spec("key-generation")], ["What about hardware wallets?", spec("what-about-hardware-wallets")], ["FXMSS_SHAPE_BALANCED", spec("fxmss_shape_balanced")]] } },
+  { k: "To sign",
+    ec: { big: "Curve multiplications", few: "By secret numbers, with hashes for nonce and challenge.", full: "Curve multiplications of the base point by secret numbers, and tagged SHA-256 hashes for the nonce and the challenge. The sources give no count of compressions for signing, only for verification.", src: [B340] },
+    sh: { big: `${num(COST.signSfMin)} to ${num(COST.signSfMax)} compressions`, few: `Stateful averages in the specification's examples; stateless ${num(COST.signSl)}.`, full: `On average ${num(COST.signSl)} SHA-256 compressions on the stateless path. Stateful, on average and without caching: from ${num(COST.signSfMin)} (unbalanced, depth 31) to ${num(COST.signSfMax)} (balanced, depth 20); caching tree nodes can cut this by orders of magnitude. ${EXAMPLES}`, src: [["Signing", spec("signing")], ["FXMSS_SHAPE_BALANCED", spec("fxmss_shape_balanced")]] } },
+  { k: "To verify",
+    ec: { big: "Curve arithmetic", few: `One benchmark: the time of ${COST.ecVerify} SHA-256 compressions.`, full: `Compute R = s·G − e·P and check that its x coordinate is the first half of the signature; e is a SHA-256 hash of that first half, the public key and the message. One benchmark cited by the specification, run on one system, puts this, public key parsing included, at the time of ${COST.ecVerify} SHA-256 compressions.`, src: [B340, ["Verification", spec("verification")]] },
+    sh: { big: "Hashing", few: `Recompute one root: ${COST.verifyMin} to ${num(COST.verifyMax)} compressions.`, full: `Recompute one of the two roots from the signature and compare it with the public key: ${COST.verifyMin} to ${num(COST.verifyMax)} SHA-256 compressions.`, src: [["Overview", spec("overview")], ["Verification", spec("verification")]] } },
+  { k: "Security rests on",
+    ec: { big: "A discrete logarithm problem, and SHA-256", few: "Proofs are cited for Schnorr signatures.", full: "The hardness of the elliptic curve discrete logarithm problem on secp256k1, and SHA-256. For Schnorr signatures BIP 340 cites proofs that assume this problem is hard and treat the hash function as ideal; for ECDSA it says the known proofs need stronger assumptions.", src: [B340, ["Why not a hybrid scheme?", spec("why-not-a-hybrid-scheme")]] },
+    sh: { big: "SHA-256 alone", few: "A security proof is in progress, not finished.", full: "The security of SHA-256 alone. A security proof is in progress; it is not finished.", src: [["Motivation", spec("motivation")], ["Abstract", spec("abstract")]] } },
+  { k: "Must never repeat",
+    ec: { big: "The secret nonce", few: "Derived by hashing; nothing is stored between signatures.", full: "The secret nonce of a signature. BIP 340's default signing derives it by hashing the secret key, the public key, the message and fresh randomness, so the signer stores nothing between signatures. It warns that nonce reuse can leak the secret key.", src: [B340] },
+    sh: { big: "The counter value, stateful path", few: "The signer stores it; the stateless path stores nothing.", full: "The signer must store the counter and never reuse a value: two messages under one value let anyone who sees both signatures forge. Stateless path: nothing to store.", src: [["Isn't statefulness unsafe?", spec("isnt-statefulness-unsafe")], ["Overview", spec("overview")]] } },
+  { k: "Signatures per key",
+    ec: { big: "No limit is defined", few: "BIP 340 sets none.", full: "BIP 340 sets no limit on the number of signatures under one key.", src: [B340] },
+    sh: { big: "A hard count, and a security bound", few: "Stateful: depth + 1 or 2^depth keys. Stateless: 2^40.", full: "Stateful: a hard count, depth + 1 or 2^depth one-time keys; then that path is used up. Stateless: a security bound of 2^40 signatures; no counter is kept.", src: [["Tree Shapes", spec("tree-shapes")], ["Overview", spec("overview")]] } },
+  { k: "Combining and deriving keys",
+    ec: { big: "Keys add, tweak and derive", few: "Signatures for summed keys; Taproot tweaks; BIP 32 derivation works.", full: "Keys can be added and tweaked: several signers can produce one signature for the sum of their keys (BIP 340), and a Taproot output key is an internal key tweaked by its script tree (BIP 341). BIP 340 also says that BIP 32 key derivation, and schemes built on it, remain usable.", src: [B340, B341] },
+    sh: { big: "A script tree only; one address", few: "No internal key or tweak; no derivation from extended keys.", tag: "SHRINCSNET, one prototype", full: "On SHRINCSNET, one prototype and not normative: the output commits to a script tree only, with no internal key and no tweak, and keys cannot be derived from an extended public key, so a wallet has a single address.", src: [["AGENTS.md, section 2.1", agents("21-p2mr-output-and-spend")], ["AGENTS.md, section 2.8", agents("28-descriptors-and-wallets")]] } },
+  { k: "Security target",
+    ec: { big: "About 128 bits, classical", few: "Best known attacks: about 2^128 group operations.", full: "About 128 bits against classical attacks: the best known take about 2^128 group operations.", src: [["Why NIST security category 1?", spec("why-nist-security-category-1")]] },
+    sh: { big: "NIST security category 1", few: "128 bits against classical attacks, matched to BIP 340.", full: "NIST security category 1: 128 bits against classical attacks, chosen to match BIP 340's level.", src: [["Why NIST security category 1?", spec("why-nist-security-category-1")], ["Abstract", spec("abstract")]] } },
+  { k: "In Bitcoin",
+    ec: { big: "In use", few: "ECDSA traditionally; BIP 340 since block 709,632.", full: "ECDSA traditionally; BIP 340 signatures since block 709,632.", src: [B340, B341] },
+    sh: { big: "Not in Bitcoin", few: "A draft; one prototype runs on a test network.", full: "A draft with no BIP number; one prototype runs on a test network.", src: [["The specification", spec()], ["AGENTS.md, section 2", agents("2-what-shrincsnet-is")]] } },
+];
+const wordsOf = (t: string) => t.trim().split(/\s+/).length;
+for (const r of rows) for (const c of [r.ec, r.sh]) if (wordsOf(c.few) > 10) throw new Error(`FigEccVsHash: "${c.few}" is over ten words`);
+// 2^40 and 2^128 are written with a real superscript.
+const sup = (t: string) => t.split(/(\^(?:depth|\d+))/).map((part) => (part.startsWith("^") ? { sup: part.slice(1) } : { text: part }));
+
+const alt = "Two drawings side by side. Elliptic curve: a 32-byte secret number is multiplied by the curve's base point G to give a point, whose 32-byte x coordinate is the public key; "
+  + "a signature is 64 bytes, the x coordinate of a point R and a number s. "
+  + `SHRINCS: a ${SEED}-byte seed is run through hash chains and two hash trees to give a ${PK}-byte public key, a seed and two roots of ${HASH} bytes each; `
+  + `a signature is ${num(SF_MIN)} to ${num(SL)} bytes, mostly ${HASH}-byte hash values.`;
+---
+<Figure id={id} n={n} title="Elliptic curve signatures and SHRINCS, side by side" class="fc fev">
+  <div class="fc-draw">
+    <div class="fev-pics" role="img" aria-label={alt}>
+      <div class="fev-pic">
+        <p class="fx-h">{EC}</p>
+        <div class="fev-flow">
+          <span class="fev-box fev-box--secret"><b>secret number</b><span>{EC_SK} bytes</span></span>
+          <span class="fev-op"><span class="fc-wire fc-wire--to"></span><span class="fev-op-t">× G, one way</span></span>
+          <span class="fev-box"><b>a point on the curve</b><span>P = d·G</span></span>
+          <span class="fev-op"><span class="fc-wire fc-wire--to"></span><span class="fev-op-t">its x</span></span>
+          <span class="fev-box fev-box--pub"><b>public key</b><span>{EC_PK} bytes</span></span>
+        </div>
+        <div class="fev-sig">
+          <span class="fev-sig-l">signature, {EC_SIG} bytes</span>
+          <span class="fev-halves"><span class="fev-half">x of a point R<small>32 bytes</small></span><span class="fev-half">a number s<small>32 bytes</small></span></span>
+        </div>
+      </div>
+      <div class="fev-pic">
+        <p class="fx-h">{SH}</p>
+        <div class="fev-flow">
+          <span class="fev-box fev-box--secret"><b>random seed</b><span>{SEED} bytes</span></span>
+          <span class="fev-op"><span class="fc-wire fc-wire--to"></span><span class="fev-op-t">hash, one way</span></span>
+          <span class="fev-box"><b>hash chains and two trees</b><span class="fev-mini" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+          <span class="fev-op"><span class="fc-wire fc-wire--to"></span><span class="fev-op-t">their roots</span></span>
+          <span class="fev-box fev-box--pub"><b>public key</b><span>{PK} bytes</span></span>
+        </div>
+        <div class="fev-sig">
+          <span class="fev-sig-l">signature, {num(SF_MIN)} to {num(SL)} bytes</span>
+          <span class="fev-vals" aria-hidden="true">{[...Array(24).keys()].map(() => <i></i>)}<span>…</span></span>
+          <span class="fev-sig-n">mostly a list of {HASH}-byte hash values</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="fev-strips">
+      {strips.map((st) => (
+        <div class="fev-strip">
+          <p class="fev-strip-h"><span class="fx-h">{st.title}</span><span class="fev-scale">full width = {num(st.full)} bytes</span></p>
+          <ul class="fev-bars" role="list">
+            {st.bars.map((b) => (
+              <li class:list={["fev-bar", `fev-bar--${b.kind}`]}>
+                <span class="fev-bar-l"><span class="fev-bar-f">{b.fam}</span>: {b.label}</span>
+                <span class="fev-bar-v">{num(b.bytes)} bytes</span>
+                <svg class="fev-bar-g" viewBox={`0 0 ${st.full} 10`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <rect class="fev-bar-track" width={st.full} height="10" />
+                  <rect class="fev-bar-fill" width={b.bytes} height="10" />
+                </svg>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+    <p class="fev-note">Each strip has its own scale; inside a strip the bars are to scale.</p>
+
+    <div class="fev-grid">
+      <div class="fev-heads">
+        <span class="fev-corner"></span>
+        <p class="fev-fam">{EC}<span>ECDSA and BIP&nbsp;340 Schnorr, on secp256k1</span></p>
+        <p class="fev-fam">{SH}<span>a draft hash-based scheme</span></p>
+      </div>
+      <ul class="fev-rows" role="list">
+        {rows.map((r) => (
+          <li class="fev-row">
+            <p class="fev-k">{r.k}</p>
+            {[{ who: EC, c: r.ec }, { who: SH, c: r.sh }].map(({ who, c }) => (
+              <div class="fev-cell">
+                <span class="fev-who">{who}</span>
+                <p class="fev-big">{c.big}{c.tag && <span class="fev-tag">{c.tag}</span>}</p>
+                <p class="fev-t">{sup(c.few).map((x) => ("sup" in x ? <sup>{x.sup}</sup> : x.text))}</p>
+              </div>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+
+    <details class="fx-more fev-more">
+      <summary>Each row in full, with its sources</summary>
+      <dl class="fev-full">
+        {rows.map((r) => (
+          <div class="fev-full-row">
+            <dt>{r.k}</dt>
+            {[{ who: "Elliptic curve", c: r.ec }, { who: SH, c: r.sh }].map(({ who, c }) => (
+              <dd><b>{who}.</b> {sup(c.full).map((x) => ("sup" in x ? <sup>{x.sup}</sup> : x.text))}
+                <span class="fev-ref">{c.src.map(([text, href], i) => <>{i > 0 && " · "}{href ? <a href={href}>{text}</a> : text}</>)}</span></dd>
+            ))}
+          </div>
+        ))}
+      </dl>
+      <p class="fx-note">Not either-or: the specification notes that SHRINCS can be used together with BIP&nbsp;340 by sending both signatures (<a href={spec("why-not-a-hybrid-scheme")}>Why not a hybrid scheme?</a>).</p>
+    </details>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fev-sw--ec" aria-hidden="true"></span>Bar: an elliptic curve size</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Bar: a SHRINCS key or stateful signature</span>
+    <span><span class="fig-sw fev-sw--sl" aria-hidden="true"></span>Bar: a SHRINCS stateless signature</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The same three procedures, built from different things: this figure compares what each scheme is, and does not rank them{stepsFig !== undefined && <> (Fig. {stepsFig} draws both at work)</>}.
+    Source: elliptic curve facts from BIP&nbsp;340 and BIP&nbsp;341, listed under <a href="#publications">Publications</a>; SHRINCS facts from the
+    specification's <a href={spec("overview")}>Overview</a>, <a href={spec("key-generation")}>Key Generation</a>,
+    <a href={spec("signing")}>Signing</a> and <a href={spec("verification")}>Verification</a>.
+  </Fragment>
+</Figure>
