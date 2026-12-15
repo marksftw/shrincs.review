@@ -1,0 +1,68 @@
+// Theme: dark unless the reader chose light. One button in the header switches and stores the choice.
+// Loaded synchronously from <head>, so the stored theme is applied before the first paint (the CSP allows no
+// inline script). Without JavaScript the page stays dark and the button stays hidden.
+(function () {
+  var KEY = "shrincs-theme";
+  var root = document.documentElement;
+
+  // "dark" or "light". The old three-way control could store "system": that now means dark, unless the
+  // operating system asks for light.
+  function readTheme() {
+    var v = null;
+    try {
+      v = window.localStorage.getItem(KEY);
+    } catch {
+      // Storage unavailable (for example private browsing restrictions): fall through to the default.
+    }
+    if (v === "light") return "light";
+    if (v === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) return "light";
+    return "dark";
+  }
+
+  function apply(theme) {
+    root.setAttribute("data-theme", theme);
+  }
+
+  function save(theme) {
+    try {
+      window.localStorage.setItem(KEY, theme);
+    } catch {
+      // Storage unavailable: the choice holds for this page only.
+    }
+  }
+
+  // Apply before first paint.
+  var current = readTheme();
+  apply(current);
+
+  function init() {
+    var btn = document.querySelector("[data-theme-toggle]");
+    if (!btn) return;
+
+    // The button names what it does: "Light theme" while the page is dark, "Dark theme" while it is light.
+    function label() {
+      btn.textContent = current === "dark" ? "Light theme" : "Dark theme";
+    }
+
+    label();
+    btn.hidden = false;
+
+    btn.addEventListener("click", function () {
+      current = current === "dark" ? "light" : "dark";
+      apply(current);
+      save(current);
+      label();
+    });
+
+    // Another tab changed the theme: follow it.
+    window.addEventListener("storage", function (e) {
+      if (e.key !== null && e.key !== KEY) return;
+      current = readTheme();
+      apply(current);
+      label();
+    });
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
