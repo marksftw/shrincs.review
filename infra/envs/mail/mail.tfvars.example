@@ -1,0 +1,12 @@
+# Mail root (infra/docs/runbooks/mail.md). Copy to mail.tfvars (gitignored) and fill it in. Never commit forward_to.
+
+forward_to = "<owner address>" # the owner's own mailbox, outside shrincs.review; no default on purpose
+
+# Check these against the operator-created receipt rule (`aws ses describe-active-receipt-rule-set`):
+receipt_rule_set_name = "shrincs-review-inbound"
+inbound_topic_name    = "shrincs-review-mail-inbound"
+mail_object_prefix    = "" # the S3 action's ObjectKeyPrefix, e.g. "inbound/"
+mail_kms_key_arn      = "" # the S3 action's KmsKeyArn, if set
+
+# Optional: alarm on forwarder errors through the envs/prod alerts topic.
+alarm_topic_arn = "" # arn:aws:sns:us-east-1:097610387654:shrincs-review-alerts
