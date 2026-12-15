@@ -1,0 +1,30 @@
+---
+// Shared figure frame, from the approved mockup: a panel with a "FIG. n · TITLE" header strip, the drawing, and
+// optional readout, legend and caption strips, each separated by a 1px rule. Every diagram on the site uses this
+// frame so figures look like one set. Drawings use the .fg-* classes from styles/figure.css (tokens only, so both
+// themes work without per-figure colours).
+// Slots: default = the drawing (an <svg>); "controls" = a .fig-btn in the header; "readout" = one or two lines of
+// live text; "legend" = one element per key, each starting with a .fig-sw swatch; "caption" = the caption text.
+// Other attributes (data-*, aria-*) pass through to the <figure>.
+import "../styles/figure.css";
+interface Props {
+  /** Unique id; the caption gets `${id}-cap` and labels the figure. */
+  id: string;
+  /** Figure number shown as "Fig. n". Omit for an unnumbered figure. */
+  n?: number | string;
+  title: string;
+  class?: string;
+  [attr: `data-${string}`]: string | number | boolean | undefined;
+}
+const { id, n, title, class: cls, ...rest } = Astro.props;
+---
+<figure id={id} class:list={["fig", cls]} aria-labelledby={`${id}-cap`} {...rest}>
+  <div class="fig-head">
+    <span class="fig-title">{n !== undefined && <>Fig. {n} · </>}{title}</span>
+    <slot name="controls" />
+  </div>
+  <div class="fig-body"><slot /></div>
+  {Astro.slots.has("readout") && <div class="fig-strip fig-readout" data-readout aria-live="off"><slot name="readout" /></div>}
+  {Astro.slots.has("legend") && <div class="fig-strip fig-legend"><slot name="legend" /></div>}
+  <figcaption id={`${id}-cap`} class="fig-strip fig-cap"><slot name="caption" /></figcaption>
+</figure>
