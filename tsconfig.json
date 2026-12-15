@@ -1,0 +1,4 @@
+{
+  "files": [],
+  "references": [{ "path": "./checker" }, { "path": "./api" }]
+}
