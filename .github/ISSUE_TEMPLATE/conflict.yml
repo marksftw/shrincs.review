@@ -1,0 +1,30 @@
+name: Conflict-of-interest report
+description: Report a conflict of interest for the maintainer-curated register, or someone reviewing their own work (CONFLICTS.md).
+title: "conflict: <person>"
+labels: ["kind:conflict"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report facts that can be checked. Do not post private information. Maintainers handle reports under CONFLICTS.md.
+  - type: input
+    id: person
+    attributes:
+      label: Person
+      description: GitHub login of the person concerned.
+    validations:
+      required: true
+  - type: textarea
+    id: relationship
+    attributes:
+      label: Relationship
+      description: The relationship (SHRINCS author or co-author, author of a pinned review input, reviewer of their own work, and so on) and the records it affects.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Source
+      description: Where this can be verified (public links).
+    validations:
+      required: true
