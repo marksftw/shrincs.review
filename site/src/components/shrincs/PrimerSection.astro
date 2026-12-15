@@ -1,0 +1,20 @@
+---
+// One section of the primer: a 1px rule, then a header row with the section's number, its heading and a quiet link
+// back to the list of sections, then the rows of the section (text, side panel, figures) in the default slot.
+interface Props {
+  /** The section's anchor; the h2 carries it. */
+  id: string;
+  /** Position on the page, shown as two digits. */
+  n: number;
+  title: string;
+}
+const { id, n, title } = Astro.props;
+---
+<section class="primer-sec" aria-labelledby={id} data-primer-section>
+  <header class="primer-sec-head">
+    <span class="primer-sec-n" aria-hidden="true">{String(n).padStart(2, "0")}</span>
+    <h2 id={id}>{title}</h2>
+    <a class="primer-up" href="#on-this-page" aria-label="Back to the list of sections on this page">On this page ↑</a>
+  </header>
+  <slot />
+</section>
