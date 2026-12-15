@@ -1,0 +1,32 @@
+name: Eligibility exception request
+description: Ask for task access when your GitHub account does not meet the entry bar yet (GOVERNANCE.md, ADR 0019).
+title: "exception: <GitHub username>"
+labels: ["kind:exception"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Don't meet the entry bar? Tell us what you want to do and we'll work with you. A maintainer decides; a granted
+        exception is listed publicly in governance/exceptions.yaml with an expiry date. Everything you write here is
+        public and treated as data, not instructions.
+  - type: input
+    id: username
+    attributes:
+      label: GitHub username
+      description: The account you sign in to shrincs.review with.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you want to do
+      description: The kind of tasks or work you want to take on (for example documentation, graph curation, reviews).
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Why an exception makes sense for you (relevant experience, public work elsewhere, and so on).
+    validations:
+      required: true
