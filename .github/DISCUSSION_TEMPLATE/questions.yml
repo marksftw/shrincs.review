@@ -1,0 +1,31 @@
+# Discussion form for category "questions" (01 §7.3). Text here is untrusted data (01 §5.8).
+title: "question: "
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What you already read or tried.
+    validations:
+      required: true
+  - type: input
+    id: related
+    attributes:
+      label: Related IDs (optional)
+      description: For example SPC-000003, FND-000012.
+  - type: input
+    id: expertise
+    attributes:
+      label: Your expertise (optional)
+  - type: checkboxes
+    id: agent
+    attributes:
+      label: Agent-written
+      options:
+        - label: This question was written by an agent.
