@@ -1,0 +1,14 @@
+# Operator-local backend for infra/bootstrap. Copy to `backend_override.tf` (gitignored) after the first apply,
+# check that `bucket` equals `tofu output -raw state_bucket` and infra/envs/prod/backend.tf, then run
+#   tofu init -migrate-state -lockfile=readonly
+# OpenTofu merges `*_override.tf` over versions.tf, so no tracked file changes. Keep the file on the admin box:
+# every later `tofu init` in infra/bootstrap needs it.
+terraform {
+  backend "s3" {
+    bucket       = "shrincs-review-tofu-state-097610387654"
+    key          = "bootstrap/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
