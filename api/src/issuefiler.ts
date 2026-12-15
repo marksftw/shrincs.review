@@ -1,0 +1,185 @@
+// IssueFiler backed by `broker-reporter` (infra/modules/github-app-broker): an installation token of the bot App
+// with the fixed scope {issues: write} on the content repository. The API sends no scope; the broker's own
+// configuration fixes it. Duplicate search uses the same token (issues: write includes issues: read).
+// Any broker or GitHub failure throws; fileBug turns that into the manual-filing fallback.
+import { Effect, Schema } from "effect";
+import { FetchHttpClient, HttpBody, HttpClient, HttpClientResponse } from "effect/http";
+import type { IssueFiler } from "./bugreport.ts";
+
+export interface BrokerToken {
+  token: string;
+  expires_at: string;
+  permissions: Record<string, string>;
+}
+
+/** Invokes one Lambda function synchronously (JSON in, JSON out). */
+export interface Invoker {
+  invoke(functionName: string, payload: unknown, signal?: AbortSignal): Promise<unknown>;
+}
+
+export const ISSUE_FILER_TIMEOUT_MS = 10_000;
+/** Hard budget for the whole filing path (broker invoke, duplicate search, create or comment); CloudFront's origin timeout is 30 s. */
+export const ISSUE_FILING_BUDGET_MS = 8_000;
+
+const TokenResponse = Schema.Struct({
+  token: Schema.NonEmptyString,
+  expires_at: Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value)))),
+  permissions: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+const IssueResponse = Schema.Struct({ number: Schema.Number, html_url: Schema.String });
+const CommentResponse = Schema.Struct({ html_url: Schema.String });
+const OpenIssues = Schema.Array(Schema.Struct({
+  ...IssueResponse.fields,
+  title: Schema.String,
+  labels: Schema.Array(Schema.Union([Schema.String, Schema.Struct({ name: Schema.optionalKey(Schema.String) })])),
+  pull_request: Schema.optionalKey(Schema.Unknown),
+}));
+
+// Share only the pending fetch. Absolute broker expiry (including the five-minute margin)
+// and 401 invalidation decide whether a completed credential can be reused.
+function brokerCredential(invoker: Invoker, functionName: string, now: () => number = Date.now, timeoutMs = ISSUE_FILER_TIMEOUT_MS) {
+  let cached: BrokerToken | undefined;
+  const refresh = Effect.gen(function* () {
+    const raw = yield* Effect.tryPromise({
+      try: (signal) => invoker.invoke(functionName, { action: "token" }, signal),
+      catch: (cause) => cause instanceof Error ? cause : new Error("broker-reporter: invoke failed"),
+    });
+    const result = yield* Schema.decodeUnknownEffect(TokenResponse)(raw).pipe(
+      Effect.mapError(() => new Error("broker-reporter: malformed token response")),
+    );
+    cached = { ...result, permissions: result.permissions ?? {} };
+    return cached;
+  }).pipe(Effect.timeout(timeoutMs), Effect.cachedWithTTL(0), Effect.runSync);
+  return {
+    get: Effect.suspend(() => cached && Date.parse(cached.expires_at) - 5 * 60_000 > now() ? Effect.succeed(cached) : refresh),
+    invalidate: (used: BrokerToken) => { if (cached === used) cached = undefined; },
+  };
+}
+
+export class BrokerIssueFiler implements IssueFiler {
+  private readonly credential: ReturnType<typeof brokerCredential>;
+
+  constructor(
+    invoker: Invoker,
+    functionName: string,
+    private readonly repo: string,
+    private readonly opts: { fetch?: typeof fetch; now?: () => number; apiBase?: string; timeoutMs?: number } = {},
+  ) {
+    this.credential = brokerCredential(invoker, functionName, opts.now, opts.timeoutMs);
+  }
+
+  private gh<A>(schema: Schema.Decoder<A>, path: string, signal?: AbortSignal, body?: unknown): Promise<A> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const url = `${this.opts.apiBase ?? "https://api.github.com"}${path}`;
+    const transport = this.opts.fetch;
+    const method = body === undefined ? "GET" : "POST";
+    return Effect.gen({ self: this }, function* () {
+      const credential = yield* this.credential.get;
+      const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+      const headers = { Authorization: `Bearer ${credential.token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "shrincs-review-api" };
+      const res = yield* (method === "GET" ? client.get(url, { headers }) :
+        client.post(url, { headers, body: HttpBody.raw(JSON.stringify(body), { contentType: "application/json" }) }));
+      if (res.status === 401) this.credential.invalidate(credential);
+      if (res.status < 200 || res.status >= 300) return yield* Effect.fail(new Error(`github: ${method} ${path.split("?")[0]} -> ${res.status}`));
+      return yield* HttpClientResponse.schemaBodyJson(schema)(res);
+    }).pipe(
+      Effect.scoped,
+      Effect.timeout(this.opts.timeoutMs ?? ISSUE_FILER_TIMEOUT_MS),
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, transport ? (url, init) => transport(String(url), init) : fetch),
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      (request) => Effect.runPromise(request, { signal }),
+    );
+  }
+
+  async hasIssuesWrite(signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
+    return (await Effect.runPromise(this.credential.get, { signal })).permissions.issues === "write";
+  }
+
+  async searchOpenBugs(signal?: AbortSignal) {
+    const rows = await this.gh(OpenIssues, `/repos/${this.repo}/issues?state=open&labels=bug&per_page=100`, signal);
+    return rows.filter((i) => !i.pull_request).map((i) => ({ number: i.number, url: i.html_url, title: i.title, labels: i.labels.map((l) => (typeof l === "string" ? l : (l.name ?? ""))) }));
+  }
+
+  async create(title: string, body: string, labels: string[], signal?: AbortSignal) {
+    const r = await this.gh(IssueResponse, `/repos/${this.repo}/issues`, signal, { title, body, labels });
+    return { number: r.number, url: r.html_url };
+  }
+
+  async comment(issue: number, body: string, signal?: AbortSignal) {
+    const r = await this.gh(CommentResponse, `/repos/${this.repo}/issues/${issue}/comments`, signal, { body });
+    return { url: r.html_url };
+  }
+}
+
+/**
+ * Proxy for `url` from HTTPS_PROXY / https_proxy, unless NO_PROXY / no_proxy matches the host (exact, `.suffix`
+ * or `suffix` domain match, `*` for all). The API host has no direct egress (ADR 0034): every outbound call must
+ * name the proxy. Returns undefined for a direct connection.
+ */
+export function proxyFor(url: string, env: Record<string, string | undefined>): string | undefined {
+  const proxy = env.HTTPS_PROXY || env.https_proxy;
+  if (!proxy) return undefined;
+  const host = new URL(url).hostname.toLowerCase();
+  const no = (env.NO_PROXY || env.no_proxy || "").split(",").map((e) => e.trim().toLowerCase().replace(/:\d+$/, "")).filter(Boolean);
+  for (const e of no) {
+    if (e === "*") return undefined;
+    const d = e.replace(/^\*?\./, "");
+    if (host === d || host.endsWith(`.${d}`)) return undefined;
+  }
+  return proxy;
+}
+
+/**
+ * Request handler for the AWS SDK. The default NodeHttpHandler ignores HTTPS_PROXY, so on the API host the invoke
+ * tried a direct connection and hung (production, 2026-12-11). FetchHttpHandler with a customFetch hands Bun's
+ * fetch an explicit `proxy` chosen per request from the env.
+ */
+export async function awsRequestHandler(env: Record<string, string | undefined>, requestTimeout = ISSUE_FILER_TIMEOUT_MS) {
+  const { FetchHttpHandler } = await import("@smithy/fetch-http-handler");
+  const customFetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const proxy = proxyFor(url, env);
+    return fetch(input, proxy ? ({ ...init, proxy } as RequestInit) : init);
+  }) as typeof fetch;
+  return new FetchHttpHandler({ requestTimeout, customFetch });
+}
+
+/** Lambda invoker for the API host (instance role; reaches lambda.<region>.amazonaws.com through the egress proxy). */
+export async function lambdaInvoker(env: Record<string, string | undefined> = process.env): Promise<Invoker> {
+  const { LambdaClient, InvokeCommand } = await import("@aws-sdk/client-lambda");
+  const client = new LambdaClient({ requestHandler: await awsRequestHandler(env), maxAttempts: 1 });
+  return {
+    async invoke(functionName, payload, signal) {
+      const r = await client.send(new InvokeCommand({ FunctionName: functionName, InvocationType: "RequestResponse", Payload: Buffer.from(JSON.stringify(payload ?? {})) }), { abortSignal: signal });
+      const text = r.Payload ? Buffer.from(r.Payload).toString("utf8") : "";
+      if (r.FunctionError) throw new Error(`${functionName}: ${r.FunctionError}`);
+      return text ? JSON.parse(text) : undefined;
+    },
+  };
+}
+
+/**
+ * Read credential for public GitHub queries by login (Recheck tier, ADR 4004 amendment): the installation token of
+ * `broker-reporter`, cached until 5 minutes before it expires. The API host already may invoke that broker and
+ * holds no App key and no long-lived GitHub token (03 §2.1 principle 2). The query reads public data only; the
+ * token's `issues: write` scope on the content repository is not used. Throws when the broker gives no token.
+ */
+export function brokerReadToken(invoker: Invoker, functionName: string, now: () => number = Date.now) {
+  const token = Effect.map(brokerCredential(invoker, functionName, now).get, (credential) => credential.token);
+  return async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    try {
+      return await Effect.runPromise(token, { signal });
+    } finally {
+      signal?.throwIfAborted();
+    }
+  };
+}
+
+/** On unless ISSUE_FILER=0; needs BROKER_REPORTER_FUNCTION_NAME. Tests build the app without it (createApp). */
+export function issueFilerEnabled(env: Record<string, string | undefined>): string | null {
+  if (env.ISSUE_FILER === "0") return null;
+  return env.BROKER_REPORTER_FUNCTION_NAME || null;
+}
