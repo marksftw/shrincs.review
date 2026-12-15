@@ -1,0 +1,26 @@
+Arithmetic for FND-000020 (reading and arithmetic only; nothing executed).
+
+Stateful path, SHRINCS.md at R0:
+  H_msg_sf (L1169-1182) -> 32-byte digest d
+  H_grind(pk_seed, WotsCGrind(leaf), d, counter) -> 16 bytes (L988-989)
+  wots_c_map_digest (L1617-1629): 32 chains x 4 bits = 128 bits of that output, accepted only if
+  the digits sum to WOTS_C_CONSTANT_SUM = 240.
+  Verification recomputes the same index vector from (R, leaf, counter, message), so two messages
+  with the same index vector under the same (R, leaf, counter) accept the same signature.
+
+  P(32 base-16 digits sum to 240) = 2^-6.04   (exact count by dynamic programming)
+  valid index vectors              = 2^121.96
+  evaluations for one collision whose common value is valid:
+     N ~ sqrt(2 * 2^128 / p) = 2^67.5        (classical, parallel collision search)
+  quantum (BHT-style cube root, rough) ~ 2^45
+
+Stateless path:
+  H_msg_sl (L1140-1141); m = 24 bytes consumed; bits that select the signature:
+  FORS k*a = 10*13 = 130, tree index 36, leaf index 9 -> 175 bits
+  birthday ~ 2^87.5 classical, ~ 2^58 quantum (rough)
+
+BIP 340 for comparison: challenge e = H(R || P || m), 256-bit; message binding ~ 2^128.
+
+Steps for a malicious signer (stateful): fix key, leaf, R and counter; search messages m for a
+collision of the 128-bit index vector with a valid (constant-sum) value; sign m1 once at that leaf;
+the signature also verifies for m2. One leaf is used once, so no state rule is broken.

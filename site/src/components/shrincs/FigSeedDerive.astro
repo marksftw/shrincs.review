@@ -1,0 +1,294 @@
+---
+// "One seed, everything derived": key generation in seven steps, for a key whose stateful tree is unbalanced with
+// depth 255. This is the real procedure, not a toy; nothing here is a hex value.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   inputs: a 48-byte random seed from a CSRNG and a 2-byte structure (shape, depth) .. `shrincs_keygen`, 3025-3033; "Key Generation Inputs", 465-466
+//   sk_seed = seed[0:16], sk_prf = seed[16:32], pk_seed = seed[32:48] .................. `shrincs_keygen`, 3058-3060
+//   sk_seed is the core of the secret key; sk_prf gives per-message randomness; pk_seed is public . "Key Generation Inputs", 469-471
+//   PRF: a secret 16-byte value from sk_seed, the public seed and an address; keyed by sk_seed . `PRF`, 1053-1069; "Pseudorandom Functions", 1027
+//   one stateful leaf: 32 PRF calls (the address carries the node's height and index, the tree's shape and depth,
+//   and the chain), each result iterated 15 times, then one hash (T_sf) over the 32 tips . `wots_c_pubkey_gen`, 1735-1745; "Parameters", 403-404
+//   an unbalanced tree: a left spine whose right children are leaves; the leaf of counter 0 is at height 254,
+//   index 1, that is depth 1 ........................................................... `fxmss_node`, 2359-2367; `shrincs_sf_leaf_select`, 3123-3127
+//   nodes: one hash over two 16-byte children .......................................... `fxmss_node`, 2380
+//   signing budget of an unbalanced tree of depth 255: 256 ............................. "Key Generation", 139; `FXMSS_SHAPE_UNBALANCED`, 2241
+//   sl_root = the top tree of the stateless side (layer 4, tree 0, height 9: 512 leaves, 35 chains each) . `shrincs_keygen`, 3062; "Parameters", 418; "Stateless Constants", 448
+//   sf_root = the root of the stateful tree. The function computes sl_root first, then sf_root . `shrincs_keygen`, 3062-3063
+//   key generation builds the stateless top tree and the stateful tree ................. "Key Generation", 128
+//   lower trees are generated just in time for a signature and then discarded .......... "Hypertree Signing", 2073-2074
+//   public key = pk_seed + sl_root + sf_root, 48 bytes; secret key = sk_seed + sk_prf + pk_seed + sl_root + structure
+//   + sf_root, 82 bytes; the secret key holds both roots so they need not be recomputed . `shrincs_keygen`, 3065-3066; "SHRINCS Keys", 2945, 2953, 2960
+//   the serialized key does not contain the state counter .............................. "FXMSS", 2193
+//   a static seed backup cannot hold the state ......................................... "Why combine stateful and stateless signatures?", 300
+//   the per-message randomizer comes from a function keyed by sk_prf ................... "Pseudorandom Functions", 1027-1028
+//   costs: 425,982 compressions for this structure; about 133,631 of them for the stateful tree; 547,649,022 with a
+//   balanced tree of depth 20 .......................................................... "Key Generation", 139, 145; "What about hardware wallets?", 383
+// Drawn in the order that is easiest to follow (the stateful leaf and tree first); the function itself computes
+// sl_root before sf_root, and the caption says so.
+// Not shown, on purpose: how a wallet gets its 48 bytes, any hex value, the whole stateless structure as built at key
+// generation (only its top tree is), a backup of the counter, the counter inside the secret key.
+import Stepper from "./Stepper.astro";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-seed-derive" } = Astro.props;
+const num = (v: number) => v.toLocaleString("en-US");
+
+// The specification's parameters, and the counts that follow from them.
+const HASH = 16;
+const SEED = 3 * HASH;
+const STRUCT = 2;
+const W = 16;
+const CHAIN_STEPS = W - 1;
+const SF_CHAINS = 32;
+const SL_CHAINS = 35;
+const DEPTH = 255;
+const SF_LEAVES = DEPTH + 1;
+const TOP_HEIGHT = 9;
+const TOP_LEAVES = 2 ** TOP_HEIGHT;
+const PK = 3 * HASH;
+const SK = 5 * HASH + STRUCT;
+// Costs as printed in the specification. The check below rebuilds them from the counts above (per leaf: one keyed
+// hash and 15 chain hashes per chain, then 9 or 10 compressions for the hash over the tips; per tree: one hash per
+// inner node), so a wrong count in this file fails the build. The per-leaf split is this file's arithmetic.
+const COST_SF = 133631;
+const COST_ALL = 425982;
+const COST_BALANCED_20 = 547649022;
+const sfCost = SF_LEAVES * (SF_CHAINS * (1 + CHAIN_STEPS) + 9) + (SF_LEAVES - 1);
+const topCost = TOP_LEAVES * (SL_CHAINS * (1 + CHAIN_STEPS) + 10) + (TOP_LEAVES - 1);
+if (SEED !== 48 || PK !== 48 || SK !== 82 || SF_LEAVES !== 256 || TOP_LEAVES !== 512 || CHAIN_STEPS !== 15) throw new Error("FigSeedDerive: a size or count does not match the specification");
+if (sfCost !== COST_SF || sfCost + topCost !== COST_ALL) throw new Error("FigSeedDerive: the key generation costs do not add up to the specification's totals");
+
+const steps = [
+  { title: "Start with 48 random bytes", text: "Key generation takes 48 random bytes, plus two bytes that fix the shape and depth of the stateful tree." },
+  { title: "Cut the seed in three", text: "The 48 bytes are cut into three 16-byte values: sk_seed and sk_prf are secret, pk_seed is public." },
+  { title: "Derive every secret value", text: "Every chain's secret starting value is one keyed hash of sk_seed and that chain's address, so none needs to be stored." },
+  { title: "Build a one-time key", text: "For one leaf, 32 starting values are each hashed 15 times, and one more hash compresses the tips into a 16-byte key." },
+  { title: "Hash the leaves to roots", text: "The stateful tree's leaves are hashed, two nodes at a time, up to sf_root; the stateless side's top tree gives sl_root." },
+  { title: "Assemble the two keys", text: "The public key is pk_seed and the two roots, 48 bytes; the secret key is all three seeds, both roots and two structure bytes." },
+  { title: "What the seed cannot restore", text: "All of this can be recomputed from the seed and the two structure bytes; the state counter cannot: no key holds it." },
+];
+if (steps.length !== 7) throw new Error("FigSeedDerive: seven steps");
+
+// Column C: six of the 32 chains are drawn; every chain has one tick per hash.
+const DRAWN = 6;
+const ticks = Array.from({ length: CHAIN_STEPS }, (_, i) => (i + 1) * 10);
+const chains = Array.from({ length: DRAWN }, (_, i) => i);
+if (ticks.length !== 15) throw new Error("FigSeedDerive: a chain is 15 hashes");
+
+// Column D, upper tree: a left spine whose right children are leaves. Depths 1 to 3, then the last pair at depth 255.
+const S = 10; // node size
+const ub = {
+  w: 250, h: 168,
+  root: { x: 150, y: 25 },
+  spine: [{ x: 120, y: 49 }, { x: 90, y: 73 }, { x: 60, y: 97 }],
+  leaves: [{ x: 180, y: 49 }, { x: 150, y: 73 }, { x: 120, y: 97 }],
+  dots: [{ x: 47, y: 109 }, { x: 41, y: 114 }, { x: 35, y: 119 }],
+  last: { x: 24, y: 132 },
+  pair: [{ x: 9, y: 158 }, { x: 39, y: 158 }],
+};
+const ubEdges: { a: { x: number; y: number }; b: { x: number; y: number } }[] = [];
+[ub.root, ...ub.spine].forEach((p, i) => {
+  if (ub.spine[i]) ubEdges.push({ a: p, b: ub.spine[i]! });
+  if (ub.leaves[i]) ubEdges.push({ a: p, b: ub.leaves[i]! });
+});
+ub.pair.forEach((p) => ubEdges.push({ a: ub.last, b: p }));
+// Lower tree: three levels of the top tree, then (after a gap) eight of its 512 leaves and the layers below, not built.
+const bt = { w: 250, h: 134 };
+const btLevels = [0, 1, 2].map((l) => Array.from({ length: 2 ** l }, (_, i) => ({ x: (bt.w / 2 ** l) * (i + 0.5), y: 25 + l * 22 })));
+const btEdges = [1, 2].flatMap((l) => btLevels[l]!.map((c, i) => ({ a: btLevels[l - 1]![Math.floor(i / 2)]!, b: c })));
+const btLeaves = Array.from({ length: 8 }, (_, i) => ({ x: (bt.w / 8) * (i + 0.5), y: 102 }));
+const btDots = [-8, 0, 8].map((dx) => ({ x: bt.w / 2 + dx, y: 86 }));
+
+// Column E.
+const pkCells = [
+  { off: 0, name: "pk_seed", secret: false },
+  { off: 16, name: "sl_root", secret: false },
+  { off: 32, name: "sf_root", secret: false },
+];
+const skCells = [
+  { off: 0, name: "sk_seed", secret: true },
+  { off: 16, name: "sk_prf", secret: true },
+  { off: 32, name: "pk_seed", secret: false },
+  { off: 48, name: "sl_root", secret: false },
+  { off: 64, name: "structure", secret: false },
+  { off: 66, name: "sf_root", secret: false },
+];
+if (pkCells.length * HASH !== PK || skCells.at(-1)!.off + HASH !== SK) throw new Error("FigSeedDerive: the key layouts do not end at 48 and 82 bytes");
+
+const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} random bytes, cut into three ${HASH}-byte values, sk_seed (secret), sk_prf (secret) and pk_seed (public); `
+  + `beside them, ${STRUCT} structure bytes: shape 0 (unbalanced), depth ${DEPTH}. Secret values: a keyed hash of sk_seed and an address gives the ${SF_CHAINS} secret starting values of one leaf; `
+  + `the address holds the tree's shape and depth, the leaf's position and the chain, 0 to ${SF_CHAINS - 1}. One one-time key: each starting value is hashed ${CHAIN_STEPS} times, `
+  + `and one hash over the ${SF_CHAINS} tips gives the leaf, a ${HASH}-byte one-time public key. Two trees: the stateful tree, ${SF_LEAVES} leaves hashed up to sf_root, with that leaf at depth 1; `
+  + `and the top tree of the stateless side, ${TOP_LEAVES} leaves of ${SL_CHAINS} chains each, hashed up to sl_root. The layers below the top tree are not built now. `
+  + `The two keys: the public key is pk_seed, sl_root and sf_root, ${PK} bytes; the secret key is sk_seed, sk_prf, pk_seed, sl_root, the ${STRUCT} structure bytes and sf_root, ${SK} bytes. `
+  + "All of this, from the secret values to the two keys, is recomputed from the seed whenever needed. Not derived from the seed: the state counter, which starts at 0 and is kept by the signer outside the key. "
+  + "sk_prf is used later, to make the randomizer of each signature.";
+---
+<Stepper id={id} n={n} title="One seed, everything derived" steps={steps} class="fc fsd">
+  <div class="fc-draw">
+    <div class="fsd-flow" role="img" aria-label={alt}>
+      {/* A · steps 1 and 2 */}
+      <div class="fsd-col fsd-a">
+        <p class="fsd-h" data-on="1-2" data-on-keep>Seed</p>
+        <div class="fsd-body">
+          <div class="fsd-seedcol">
+            <p class="fsd-cap" data-on="1"><span class="fc-num">{SEED}</span> random bytes</p>
+            <div class="fsd-seedwrap">
+              <div class="fsd-seed steps-box" data-on="1"></div>
+              <ul class="fsd-cut" data-on="2" data-on-hide>
+                <li><span class="fc-sq fc-sq--secret"></span><code>sk_seed</code><span class="fsd-sub">{HASH} bytes, secret</span></li>
+                <li><span class="fc-sq fc-sq--secret"></span><code>sk_prf</code><span class="fsd-sub">{HASH} bytes, secret</span></li>
+                <li><span class="fc-sq"></span><code>pk_seed</code><span class="fsd-sub">{HASH} bytes, public</span></li>
+              </ul>
+            </div>
+          </div>
+          <p class="fsd-struct steps-box" data-on="1"><span><span class="fc-num">{STRUCT}</span> structure bytes</span><span class="fsd-sub">shape 0 (unbalanced), depth {DEPTH}</span></p>
+        </div>
+      </div>
+
+      {/* The bracket over B to E · step 7 */}
+      <p class="fsd-recomp" data-on="7" data-on-hide><span>recomputed from the seed whenever needed</span></p>
+
+      {/* B · step 3 */}
+      <div class="fsd-col fsd-b" data-on="3">
+        <span class="fsd-arr"></span>
+        <p class="fsd-h">Secret values</p>
+        <div class="fsd-body">
+          <p class="fsd-fn">keyed hash of <code>sk_seed</code> and an address</p>
+          <span class="fc-stub fc-stub--down fsd-stub"></span>
+          <div class="fsd-vals">
+            <span class="fsd-sqs">{chains.map(() => <span class="fc-sq fc-sq--secret"></span>)}<span class="fsd-more">… {SF_CHAINS}</span></span>
+            <span class="fsd-brace"></span>
+            <span class="fsd-sub">{SF_CHAINS} secret starting values for one leaf</span>
+          </div>
+        </div>
+        <p class="fsd-note">The address: the tree's shape and depth, the leaf's position, and the chain, 0 to {SF_CHAINS - 1}.</p>
+      </div>
+
+      {/* C · step 4 */}
+      <div class="fsd-col fsd-c" data-on="4">
+        <span class="fsd-arr"></span>
+        <p class="fsd-h">One one-time key</p>
+        <div class="fsd-body fsd-otk">
+          <ul class="fsd-chains">
+            {chains.map(() => (
+              <li>
+                <span class="fc-sq fc-sq--secret"></span>
+                <svg class="fsd-chain" viewBox="0 0 160 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <line class="fsd-chain-l" x1="0" y1="5" x2="160" y2="5" />
+                  {ticks.map((x) => <line class="fsd-chain-t" x1={x} y1="1" x2={x} y2="9" />)}
+                </svg>
+                <span class="fc-sq"></span>
+              </li>
+            ))}
+            <li class="fsd-chains-more">… {SF_CHAINS} chains</li>
+          </ul>
+          <span class="fsd-join"></span>
+          <div class="fsd-tip">
+            <p class="fsd-fn">one hash over the {SF_CHAINS} tips</p>
+            <span class="fc-stub fc-stub--down fsd-stub"></span>
+            <span class="fsd-leaf"><span class="fc-sq fc-sq--key"></span>leaf</span>
+          </div>
+        </div>
+        <p class="fsd-note">Every chain is {CHAIN_STEPS} hashes long. The leaf is a {HASH}-byte one-time public key.</p>
+      </div>
+
+      {/* D · step 5 */}
+      <div class="fsd-col fsd-d" data-on="5">
+        <span class="fsd-arr"></span>
+        <p class="fsd-h">Two trees</p>
+        <div class="fsd-body fsd-trees">
+          <div class="fsd-tree">
+            <p class="fsd-tree-h">The stateful tree</p>
+            <svg class="fsd-tsvg" width={ub.w} height={ub.h} viewBox={`0 0 ${ub.w} ${ub.h}`} aria-hidden="true" focusable="false">
+              {ubEdges.map((e) => <line class="fg-edge" x1={e.a.x} y1={e.a.y} x2={e.b.x} y2={e.b.y} />)}
+              {ub.dots.map((d) => <rect class="fsd-dot" x={d.x - 1} y={d.y - 1} width="2.5" height="2.5" />)}
+              <rect class="fg-node fsd-rootn" x={ub.root.x - S / 2} y={ub.root.y - S / 2} width={S} height={S} />
+              {[...ub.spine, ub.last, ...ub.pair].map((p) => <rect class="fg-node" x={p.x - S / 2} y={p.y - S / 2} width={S} height={S} />)}
+              {ub.leaves.map((p, i) => <rect class:list={["fg-node", i === 0 && "fg-node--key"]} x={p.x - S / 2} y={p.y - S / 2} width={S} height={S} />)}
+              <text class="fsd-ttext fsd-ttext--name" x={ub.root.x} y={ub.root.y - 12}>sf_root</text>
+              <text class="fsd-ttext" x={ub.leaves[0]!.x + 11} y={ub.leaves[0]!.y + 4.5}>depth 1</text>
+              <text class="fsd-ttext" x={ub.pair[1]!.x + 11} y={ub.pair[1]!.y + 4.5}>depth {DEPTH}</text>
+            </svg>
+            <p class="fsd-sub">{SF_LEAVES} leaves under <code>sf_root</code>; the leaf just built is at depth 1.</p>
+          </div>
+          <div class="fsd-tree">
+            <p class="fsd-tree-h">The top tree of the stateless side</p>
+            <svg class="fsd-tsvg" width={bt.w} height={bt.h} viewBox={`0 0 ${bt.w} ${bt.h}`} aria-hidden="true" focusable="false">
+              {btEdges.map((e) => <line class="fg-edge" x1={e.a.x} y1={e.a.y} x2={e.b.x} y2={e.b.y} />)}
+              {btDots.map((d) => <rect class="fsd-dot" x={d.x - 1} y={d.y - 1} width="2.5" height="2.5" />)}
+              {btLeaves.map((p) => <line class="fsd-ghost-l" x1={p.x} y1={p.y + S / 2} x2={p.x} y2={p.y + 17} />)}
+              {btLeaves.map((p) => <rect class="fsd-ghost-n" x={p.x - 4} y={p.y + 17} width="8" height="8" />)}
+              {btLevels.flat().map((p, i) => <rect class:list={["fg-node", i === 0 && "fsd-rootn"]} x={p.x - S / 2} y={p.y - S / 2} width={S} height={S} />)}
+              {btLeaves.map((p) => <rect class="fg-node" x={p.x - S / 2} y={p.y - S / 2} width={S} height={S} />)}
+              <text class="fsd-ttext fsd-ttext--name" x={btLevels[0]![0]!.x} y={btLevels[0]![0]!.y - 12}>sl_root</text>
+            </svg>
+            <p class="fsd-sub">{TOP_LEAVES} leaves under <code>sl_root</code>, each a one-time key of {SL_CHAINS} chains from the same <code>sk_seed</code>.</p>
+            <p class="fsd-sub fsd-ghost"><span class="fc-sq fc-sq--ghost"></span><span>Lower layers: rebuilt from the seed when a signature needs them.</span></p>
+          </div>
+        </div>
+      </div>
+
+      {/* E · step 6 */}
+      <div class="fsd-col fsd-e" data-on="6">
+        <span class="fsd-arr"></span>
+        <p class="fsd-h">The two keys</p>
+        <div class="fsd-body fsd-keys">
+          <div class="fsd-key">
+            <p class="fsd-key-h">Public key<span class="fc-num">{PK} bytes</span></p>
+            <ol class="fsd-bytes">
+              {pkCells.map((c) => <li><span class="fsd-off">{c.off}</span><span class="fsd-cell"><span class="fc-sq"></span><code>{c.name}</code></span></li>)}
+              <li class="fsd-end"><span class="fsd-off">{PK}</span></li>
+            </ol>
+          </div>
+          <div class="fsd-key">
+            <p class="fsd-key-h">Secret key<span class="fc-num">{SK} bytes</span></p>
+            <ol class="fsd-bytes">
+              {skCells.map((c) => <li><span class="fsd-off">{c.off}</span><span class="fsd-cell"><span class:list={["fc-sq", c.secret && "fc-sq--secret"]}></span><code>{c.name}</code></span></li>)}
+              <li class="fsd-end"><span class="fsd-off">{SK}</span></li>
+            </ol>
+          </div>
+        </div>
+        <p class="fsd-note">Numbers on the left are byte offsets.</p>
+      </div>
+
+      {/* The lane · step 7 */}
+      <div class="fsd-lane" data-on="7">
+        <p class="fsd-lane-c"><span class="fsd-lane-h"><span class="fc-sq fc-sq--secret"></span><code>sk_prf</code></span><span>Used later, to make the randomizer of each signature.</span></p>
+        <p class="fsd-lane-c fsd-ctr"><span class="fsd-lane-h">State counter</span><span>Starts at 0, kept by the signer outside the key. Not derived from the seed.</span></p>
+      </div>
+    </div>
+
+    <details class="fx-more fsd-costs">
+      <summary>Counts and cost of key generation, with sources</summary>
+      <dl>
+        <div><dt>The seed</dt><dd><span class="fc-num">{SEED} bytes</span>; must come from a cryptographically secure random number generator. <a href={spec("shrincs_keygen")}><code>shrincs_keygen</code></a></dd></div>
+        <div><dt><code>sk_seed</code></dt><dd>The core of the secret key: exposing it compromises the key pair. <a href={spec("key-generation-inputs")}>Key Generation Inputs</a></dd></div>
+        <div><dt>One stateful leaf</dt><dd><span class="fc-num">{SF_CHAINS}</span> chains of <span class="fc-num">{CHAIN_STEPS}</span> hashes, then one hash over the tips. <a href={spec("wots_c_pubkey_gen")}><code>wots_c_pubkey_gen</code></a></dd></div>
+        <div><dt>The stateful tree here</dt><dd><span class="fc-num">{SF_LEAVES}</span> leaves (unbalanced, depth {DEPTH}). <a href={spec("key-generation")}>Key Generation</a></dd></div>
+        <div><dt>The stateless top tree</dt><dd><span class="fc-num">{TOP_LEAVES}</span> leaves (height {TOP_HEIGHT}); <span class="fc-num">{SL_CHAINS}</span> chains per leaf. <a href={spec("stateless-constants")}>Stateless Constants</a></dd></div>
+        <div><dt>Key generation for this structure</dt><dd><span class="fc-num">{num(COST_ALL)}</span> SHA-256 compressions, about <span class="fc-num">{num(COST_SF)}</span> of them for the stateful tree. <a href={spec("key-generation")}>Key Generation</a> · <a href={spec("what-about-hardware-wallets")}>What about hardware wallets?</a></dd></div>
+        <div><dt>With a balanced tree of depth 20 instead</dt><dd><span class="fc-num">{num(COST_BALANCED_20)}</span> compressions. <a href={spec("key-generation")}>Key Generation</a></dd></div>
+      </dl>
+    </details>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fc-sw--secret" aria-hidden="true"></span>Secret value</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Public value</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>The one-time public key built in step 4</span>
+    <span><span class="fsd-sw-tick" aria-hidden="true"></span>One tick: one hash</span>
+    <span><span class="fig-sw fc-sw--ghost" aria-hidden="true"></span>Not built at key generation</span>
+  </Fragment>
+  <Fragment slot="caption">
+    Everything in a SHRINCS key is recomputed from 48 random bytes and two structure bytes; the state counter is the one thing that is not.
+    Source: <a href={spec("shrincs_keygen")}><code>shrincs_keygen</code></a>, drawn for an unbalanced tree of depth 255, stateful side first; the keyed hash is
+    <a href={spec("pseudorandom-functions")}><code>PRF</code></a>, the <a href={spec("adrs")}>addresses</a> are drawn as one label, and the key layout is
+    <a href={spec("shrincs-keys")}>SHRINCS Keys</a>.
+  </Fragment>
+</Stepper>

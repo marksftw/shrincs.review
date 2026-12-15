@@ -1,0 +1,200 @@
+---
+// "Checking one signature against the root": an eight-leaf balanced tree, stepped through as the
+// verifier works: recompute the leaf, read the sibling hashes, hash up one level at a time, compare with the public
+// key. This is the worked example for the step kit (Stepper.astro, public/js/shrincs-steps.js): copy its pattern.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   the tree, its root and leaves; the verifier recomputes the one-time public key and follows the proof . "XMSS", 1850-1853
+//   the signature carries the leaf's height and index ................. `shrincs_verify`, 3249-3251, 3306-3309
+//   leaf = one 16-byte hash recomputed from the one-time signature and the message digest .
+//                                `fxmss_pubkey_from_sig`, 2492-2496; `wots_c_pubkey_from_sig`, 1818-1840
+//   the rest of the signature is one 16-byte sibling hash per level ... `fxmss_sign`, 2436-2445; `fxmss_pubkey_from_sig`, 2485-2490
+//   each level: H(node + sibling) when the node's index is even, H(sibling + node) when odd . `fxmss_pubkey_from_sig`, 2498-2507
+//   H joins two 16-byte children into a 16-byte parent; it also takes the public seed and the address of the node
+//   being computed (not drawn; said in the caption) ................... `H(...)`, 975-989; "On Merkle Tree Positions", 1909
+//   accept only if the recomputed root equals sf_root ................. `shrincs_verify`, 3253-3254, 3326-3330
+//   sf_root is 16 bytes of the 48-byte public key ..................... "Overview", 73-78
+// "8 of 15 nodes are never sent or computed" is counted here from the inputs of `fxmss_pubkey_from_sig`, not printed
+// in the specification. Drawn in HTML and CSS (the only SVG is the edges). Complete without JavaScript: the final step.
+import Stepper from "./Stepper.astro";
+import FullSize from "./FullSize.astro";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Numbers of the figures that draw a one-time key and a stateful signature's bytes, if the page has them. */
+  chainFig?: number | string;
+  bytesFig?: number | string;
+}
+const { n, id = "fig-merkle-steps", chainFig, bytesFig } = Astro.props;
+
+const DEPTH = 3; // 2**3 = 8 leaves
+const LEAVES = 2 ** DEPTH;
+const LEAF = 2; // the leaf that signed
+const HASH_BYTES = 16;
+const NAMES = "abcdefg"; // the nodes the verifier computes, bottom up; the last one is the root
+
+// Level 0 is the root, level DEPTH the leaves. Node i at a level has children 2i and 2i+1 one level down.
+const onPath = (level: number, index: number) => LEAF >> (DEPTH - level) === index;
+const isSibling = (level: number, index: number) => level > 0 && (LEAF >> (DEPTH - level)) === (index ^ 1);
+// Steps: 1 the leaf, 2 the sibling hashes, then one hash per level (the node at `level` appears at stepOf(level)),
+// and a last step for the comparison.
+const stepOf = (level: number) => 2 + (DEPTH - level);
+const LAST = 3 + DEPTH;
+
+type Kind = "unseen" | "key" | "auth" | "path" | "root";
+interface Node { level: number; index: number; kind: Kind; text?: string; on?: string }
+const nodes: Node[] = [];
+for (let level = 0; level <= DEPTH; level++) {
+  for (let index = 0; index < 2 ** level; index++) {
+    if (level === 0) nodes.push({ level, index, kind: "root", on: `${stepOf(0)}-` });
+    else if (onPath(level, index)) nodes.push(level === DEPTH ? { level, index, kind: "key", on: "1-" } : { level, index, kind: "path", text: NAMES[DEPTH - level - 1], on: `${stepOf(level)}-` });
+    else if (isSibling(level, index)) nodes.push({ level, index, kind: "auth", text: String(DEPTH - level + 1), on: "2-" }); // numbered in signature order: leaf level first
+    else nodes.push({ level, index, kind: "unseen" });
+  }
+}
+// Edges in half-column units. The two edges into a computed node light up at that node's step: the
+// one from the path stays lit, the one from the sibling hash only for that step.
+const cx = (level: number, index: number) => (16 / 2 ** level) * (index + 0.5);
+const cy = (level: number) => 2 * level + 1;
+const edges = nodes.filter((nd) => nd.level > 0).map((nd) => {
+  const used = onPath(nd.level - 1, nd.index >> 1);
+  const s = stepOf(nd.level - 1);
+  return { x1: cx(nd.level - 1, nd.index >> 1), y1: cy(nd.level - 1), x2: cx(nd.level, nd.index), y2: cy(nd.level), on: used ? (onPath(nd.level, nd.index) ? `${s}-` : `${s}`) : undefined };
+});
+
+// The hashes, bottom up, in the order `fxmss_pubkey_from_sig` fixes: the node goes first when its index is even.
+const hashes = [...Array(DEPTH).keys()].map((j) => ({
+  step: 3 + j,
+  sibling: String(j + 1),
+  node: j === 0 ? `leaf #${LEAF}` : NAMES[j - 1]!,
+  out: j === DEPTH - 1 ? "root" : NAMES[j]!,
+  nodeFirst: (LEAF >> j) % 2 === 0,
+}));
+
+// Self-checks: the drawing and the words must agree.
+const seen = nodes.filter((nd) => nd.kind !== "unseen").length;
+const unseen = nodes.length - seen;
+if (nodes.length !== 2 ** (DEPTH + 1) - 1 || seen !== 2 * DEPTH + 1) throw new Error("FigMerkleSteps: node count is inconsistent");
+for (const [j, h] of hashes.entries()) {
+  const level = DEPTH - j; // tree level of the two children being hashed
+  const sib = nodes.find((nd) => nd.kind === "auth" && nd.level === level)!;
+  const leftIsSibling = sib.index < (LEAF >> j);
+  if (sib.text !== h.sibling || leftIsSibling === h.nodeFirst || h.step !== stepOf(level - 1)) throw new Error("FigMerkleSteps: hash order does not match the tree");
+}
+if (LEAF !== 2 || DEPTH !== 3) throw new Error("FigMerkleSteps: the text alternative below is written for leaf 2 of 8");
+
+const call = (h: (typeof hashes)[number]) => (h.nodeFirst ? `H(${h.node}, sibling ${h.sibling})` : `H(sibling ${h.sibling}, ${h.node})`);
+const steps = [
+  { title: "Recompute the leaf",
+    text: `The signature names its leaf, #${LEAF}, and carries that leaf's one-time signature; from it the verifier recomputes the leaf.` },
+  { title: "Read the sibling hashes",
+    text: `The signature also carries ${DEPTH} sibling hashes, one for each level between the leaf and the root.` },
+  ...hashes.map((h) => ({
+    title: `Hash with sibling ${h.sibling}`,
+    text: `${h.node === `leaf #${LEAF}` ? `Leaf #${LEAF}` : `Node ${h.node}`} is a ${h.nodeFirst ? "left" : "right"} child, so ${h.nodeFirst ? "it" : "the sibling"} goes first: ${h.out} = ${call(h)}.`
+      + (h.out === "root" ? " That is the root, recomputed." : ""),
+  })),
+  { title: "Compare with the public key",
+    text: `The verifier accepts only if the recomputed root equals sf_root; ${unseen} of the tree's ${nodes.length} nodes were never sent or computed.` },
+];
+if (steps.length !== LAST) throw new Error("FigMerkleSteps: step count is inconsistent");
+
+const alt = `A balanced Merkle tree with ${LEAVES} leaves under one root, as a verifier sees it. Leaf ${LEAF} is filled: it is recomputed from the one-time signature. `
+  + "Three dashed squares numbered 1, 2 and 3 are the sibling hashes from the signature: leaf 3, the node above leaves 0 and 1, and the node above leaves 4 to 7. "
+  + `Two squares lettered a and b, on the path from leaf ${LEAF} to the root, are hashes the verifier computes, and the root is marked as equal to the public key. `
+  + `The other ${unseen} nodes are faint: the verifier never receives or computes them.`;
+// The folded table: the drawing against the stateful tree at full size.
+//   depth at most 255; a balanced tree at most 64 ...... "Does FXMSS have a big enough signature budget?", 351-352
+//   unbalanced, depth 255: 256 leaves, 1 to 255 sibling hashes ............ `FXMSS_SHAPE_UNBALANCED`, 2236-2243
+//   balanced: 16 bytes per level; typical depths 8 to 20 .................. `FXMSS_SHAPE_BALANCED`, 2264-2273
+//   the first byte is the leaf's height; then the leaf index ............... `shrincs_sign`, 3233-3237
+const full: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
+  { drawn: `Depth ${DEPTH}`, real: "1 to 255 levels deep; a balanced tree at most 64", src: [["Does FXMSS have a big enough signature budget?", spec("does-fxmss-have-a-big-enough-signature-budget")]] },
+  { drawn: `${LEAVES} leaves, ${DEPTH} sibling hashes`, real: "An unbalanced tree of the recommended depth, 255, has 256 leaves, and its signatures carry 1 to 255 sibling hashes: 16 to 4,080 bytes", src: [["FXMSS_SHAPE_UNBALANCED", spec("fxmss_shape_unbalanced"), true]] },
+  { drawn: "A balanced tree", real: "A balanced tree of depth 20 carries 20 sibling hashes in every signature, 320 bytes", src: [["FXMSS_SHAPE_BALANCED", spec("fxmss_shape_balanced"), true]] },
+  { drawn: "A leaf", real: `A one-time public key: 32 chain tips compressed to ${HASH_BYTES} bytes${chainFig !== undefined ? `, as in Fig. ${chainFig}` : ""}`, src: [["wots_c_pubkey_gen", spec("wots_c_pubkey_gen"), true]] },
+  { drawn: "How the signature names its leaf", real: `One byte for the leaf's height (255 minus its depth), then its index within the level${bytesFig !== undefined ? ` (byte by byte in Fig. ${bytesFig})` : ""}`, src: [["shrincs_sign", spec("shrincs_sign"), true]] },
+];
+---
+<Stepper id={id} n={n} title="Checking one signature against the root" steps={steps} class="mks">
+  <div class="fa">
+    <div class="mkt">
+      <div class="mkt-draw" role="img" aria-label={alt}>
+        <div class="mkt-tree">
+          <svg class="mkt-edges" viewBox={`0 0 16 ${2 * (DEPTH + 1)}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            {edges.filter((e) => !e.on).map((e) => <line class="fg-edge mks-unseen" x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+            {edges.filter((e) => e.on).map((e) => <line class="fg-edge steps-draw" data-on={e.on} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+          </svg>
+          {nodes.map((nd) => (
+            <span class:list={["mkt-n", `mkt-l${nd.level}`]}>
+              {nd.kind === "unseen" && <span class="fa-node mks-unseen"></span>}
+              {nd.kind === "root" && (
+                <span class="fa-node fa-node--path mkt-root mks-root" data-on={nd.on}>
+                  {/* The comparison: a green cover that the last step draws over the recomputed root. */}
+                  <span class="mks-ok" data-on={`${LAST}-`} data-on-hide></span>
+                </span>
+              )}
+              {nd.kind !== "unseen" && nd.kind !== "root" && <span class:list={["fa-node", `fa-node--${nd.kind}`]} data-on={nd.on}>{nd.text}</span>}
+              {nd.kind === "root" && (
+                <span class="mkt-rl"><span data-on={nd.on}>root</span><span class="mkt-rs mks-eq" data-on={`${LAST}-`} data-on-hide>= public key</span></span>
+              )}
+            </span>
+          ))}
+        </div>
+        <div class="mkt-leaves">
+          {[...Array(LEAVES).keys()].map((i) => <span class:list={["mkt-ll", i === LEAF && "mks-signer"]}>#{i}</span>)}
+        </div>
+        <p class="mkt-brace">{LEAVES} leaves, each a one-time public key</p>
+      </div>
+
+      <div class="mks-work">
+        <p class="mkt-nh">The verifier is given</p>
+        <ul class="mks-rows" role="list">
+          <li class="mks-row steps-box" data-on={`${LAST}-`} data-on-keep><span class="mks-k">Public key</span><span class="mks-v"><code>sf_root</code>, {HASH_BYTES} bytes</span></li>
+          <li class="mks-row steps-box" data-on="1" data-on-keep><span class="mks-k">One-time signature</span><span class="mks-v">made with leaf #{LEAF}</span></li>
+          <li class="mks-row steps-box" data-on="2" data-on-keep><span class="mks-k">Sibling hashes</span>
+            <span class="mks-v">{hashes.map((h) => <span class="mkt-k">{h.sibling}</span>)} {HASH_BYTES} bytes each</span></li>
+        </ul>
+        <p class="mkt-nh">The verifier computes</p>
+        <ol class="mks-calc" role="list">
+          <li class="mks-line" data-on="1-">
+            <span class="mks-lhs"><span class="mks-chip mks-chip--key"></span>leaf #{LEAF}</span>
+            <span class="mks-rhs">from the one-time signature and the message digest</span>
+          </li>
+          {hashes.map((h) => {
+            const node = h.node.startsWith("leaf") ? <span class="mks-chip mks-chip--key"></span> : <span class="mks-chip mks-chip--path">{h.node}</span>;
+            const sib = <span class="mkt-k">{h.sibling}</span>;
+            return (
+              <li class="mks-line" data-on={`${h.step}-`}>
+                <span class="mks-lhs">{h.out === "root" ? "root" : <span class="mks-chip mks-chip--path">{h.out}</span>}</span>
+                <span class="mks-rhs">= H({h.nodeFirst ? node : sib}, {h.nodeFirst ? sib : node})</span>
+              </li>
+            );
+          })}
+          <li class="mks-line mks-verdict" data-on={`${LAST}-`}>
+            <span class="mks-lhs">root</span>
+            <span class="mks-rhs">= <code>sf_root</code> <span class="mks-accept">accepted</span></span>
+          </li>
+        </ol>
+      </div>
+    </div>
+    <p class="fx-small"><b>Drawn small:</b> a balanced tree of depth {DEPTH}: {LEAVES} leaves, {DEPTH} sibling hashes, {DEPTH * HASH_BYTES} bytes. For the unbalanced shape the specification recommends a tree 255 levels deep, with 256 leaves.</p>
+    <FullSize summary="At full size: the stateful tree in SHRINCS" rows={full} />
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Leaf, recomputed from the one-time signature</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hash carried in the signature</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Hash the verifier computes</span>
+    <span><span class="fig-sw fig-sw--ok" aria-hidden="true"></span>Root, equal to the public key</span>
+    <span><span class="fig-sw fig-sw--plain mks-unseen" aria-hidden="true"></span>Never sent, never computed</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The verifier never rebuilds the tree: it recomputes one leaf, hashes it with one sibling hash per level, and compares the result with <code>sf_root</code> in the public key.
+    Source: <a href={spec("fxmss_pubkey_from_sig")}><code>fxmss_pubkey_from_sig</code></a> and <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>;
+    the tree is redrawn from <a href={spec("xmss")}>XMSS</a>; every call to H also takes the public seed and the node's position
+    (<a href={spec("hash-and-pseudorandom-functions")}>Hash and Pseudorandom Functions</a>), not drawn.
+  </Fragment>
+</Stepper>
