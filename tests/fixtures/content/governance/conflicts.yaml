@@ -1,0 +1,6 @@
+conflicts:
+  - id: 9000007
+    login: grace-fixture
+    relationship: Affiliated with a SHRINCS author (fixture).
+    source: self-declared
+    date: 2026-12-02
