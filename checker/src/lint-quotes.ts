@@ -1,0 +1,155 @@
+// Quotation limits (REQ-314, REQ-1106, 02 §3.3, policy/quotes.yaml).
+// A quote is a Markdown blockquote (or fenced code block) followed immediately by a Template A or B attribution.
+import { err, flag, type Issue } from "./issues.ts";
+import type { PinFrontMatter } from "./model.ts";
+
+export interface QuoteClass {
+  per_quote: number;
+  per_node: number;
+  licenses: string[];
+}
+
+export interface QuotesPolicy {
+  version: string;
+  classes: Record<string, QuoteClass>;
+}
+
+export interface Quote {
+  line: number; // 1-based line where the quote starts
+  words: number;
+  template: "A" | "B";
+  license: string; // as resolved: pin license, or the license named in Template A, or CC-BY-4.0
+  pin?: string;
+  className: string;
+}
+
+const TEMPLATE_A = /^\s*Quoted from\b/i;
+const TEMPLATE_B = /licensed under CC BY 4\.0/i;
+const HEXISH = /^(?:0x)?[0-9a-fA-F]{8,}[,.;:]?$/;
+
+/** Prose words: whitespace-separated tokens containing a letter or digit; long hex strings do not count (REQ-314). */
+export function countWords(text: string): number {
+  let n = 0;
+  for (const tok of text.split(/\s+/)) if (/[\p{L}\p{N}]/u.test(tok) && !HEXISH.test(tok.replace(/[`*_]/g, ""))) n++;
+  return n;
+}
+
+function attributionTemplate(text: string): "A" | "B" | undefined {
+  if (TEMPLATE_B.test(text)) return "B";
+  if (TEMPLATE_A.test(text)) return "A";
+  return undefined;
+}
+
+function resolveLicense(attr: string, template: "A" | "B", pins: PinFrontMatter[]): { license: string; pin?: string } {
+  if (template === "B") return { license: "CC-BY-4.0" };
+  const sha = /\b([0-9a-f]{7,64})\b/.exec(attr.replace(/`/g, " "))?.[1];
+  const pin = sha ? pins.find((p) => typeof p.commit === "string" && p.commit.startsWith(sha)) : undefined;
+  if (pin) return { license: String(pin.license), pin: pin.id };
+  const stated = /Licensed as stated in that document:\s*`?([^`.]+?)`?\s*(?:\.|$)/i.exec(attr)?.[1]?.trim();
+  if (!stated || /no license/i.test(stated)) return { license: "none" };
+  return { license: stated };
+}
+
+/** Class for a license. Licenses the policy does not list fall into the strictest class (ADR-1004). */
+export function classFor(license: string, policy: QuotesPolicy): string {
+  for (const [name, c] of Object.entries(policy.classes)) if (c.licenses.includes(license)) return name;
+  let strictest = "";
+  let min = Infinity;
+  for (const [name, c] of Object.entries(policy.classes)) if (c.per_quote < min) [min, strictest] = [c.per_quote, name];
+  return strictest;
+}
+
+interface Block {
+  start: number;
+  end: number; // exclusive line index
+  text: string[];
+  kind: "quote" | "code";
+}
+
+function blocks(lines: string[]): Block[] {
+  const out: Block[] = [];
+  for (let i = 0; i < lines.length; ) {
+    const ln = lines[i] ?? "";
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(ln);
+    if (fence) {
+      let j = i + 1;
+      while (j < lines.length && !(lines[j] ?? "").trimStart().startsWith(fence[1] ?? "```")) j++;
+      out.push({ start: i, end: Math.min(j + 1, lines.length), text: lines.slice(i + 1, j), kind: "code" });
+      i = j + 1;
+      continue;
+    }
+    if (/^ {0,3}>/.test(ln)) {
+      let j = i;
+      while (j < lines.length && /^ {0,3}>/.test(lines[j] ?? "")) j++;
+      out.push({ start: i, end: j, text: lines.slice(i, j).map((l) => l.replace(/^ {0,3}> ?/, "")), kind: "quote" });
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+/** Find attributed quotes in a Markdown body. */
+export function findQuotes(body: string, pins: PinFrontMatter[], policy: QuotesPolicy): { quotes: Quote[]; unattributed: { line: number; words: number }[] } {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const quotes: Quote[] = [];
+  const unattributed: { line: number; words: number }[] = [];
+  for (const b of blocks(lines)) {
+    let content = b.text;
+    let attr: string | undefined;
+    if (b.kind === "quote") {
+      // Attribution as the last paragraph inside the blockquote.
+      let k = content.length - 1;
+      while (k >= 0 && content[k]?.trim() === "") k--;
+      let p = k;
+      while (p > 0 && content[p - 1]?.trim() !== "") p--;
+      const lastPara = content.slice(p, k + 1).join(" ");
+      if (p > 0 && attributionTemplate(lastPara)) {
+        attr = lastPara;
+        content = content.slice(0, p);
+      }
+    }
+    if (!attr) {
+      // Attribution immediately after the block (next non-blank line, at most one blank line between).
+      let n = b.end;
+      if ((lines[n] ?? "").trim() === "") n++;
+      const next = (lines[n] ?? "").replace(/^ {0,3}> ?/, "");
+      if (attributionTemplate(next)) attr = next;
+    }
+    const words = countWords(content.join("\n"));
+    if (!attr) {
+      if (b.kind === "quote") unattributed.push({ line: b.start + 1, words });
+      continue;
+    }
+    const template = attributionTemplate(attr) ?? "A";
+    const { license, pin } = resolveLicense(attr, template, pins);
+    quotes.push({ line: b.start + 1, words, template, license, pin, className: classFor(license, policy) });
+  }
+  return { quotes, unattributed };
+}
+
+/** Check per-quote and per-node limits by license class. Errors for over-limit and wrong template. */
+export function lintQuotes(body: string, path: string, pins: PinFrontMatter[], policy: QuotesPolicy): Issue[] {
+  const out: Issue[] = [];
+  const { quotes, unattributed } = findQuotes(body, pins, policy);
+  const totals = new Map<string, number>();
+  for (const q of quotes) {
+    const c = policy.classes[q.className];
+    if (!c) continue;
+    if (q.words > c.per_quote) {
+      out.push(err(path, "quote.too-long", `line ${q.line}: quotation of ${q.words} words exceeds ${c.per_quote} for ${q.license} material (REQ-314)`));
+    }
+    if (q.license === "CC-BY-4.0" && q.template !== "B") out.push(err(path, "quote.template", `line ${q.line}: CC BY 4.0 material needs Template B`));
+    totals.set(q.className, (totals.get(q.className) ?? 0) + q.words);
+  }
+  for (const [name, total] of totals) {
+    const c = policy.classes[name];
+    if (c && total > c.per_node) out.push(err(path, "quote.node-limit", `${total} quoted words of ${name} material exceed ${c.per_node} per node (REQ-314, REQ-1106)`));
+  }
+  const strict = Math.min(...Object.values(policy.classes).map((c) => c.per_quote));
+  for (const u of unattributed) {
+    if (u.words > strict) out.push(flag(path, "quote.unattributed", `line ${u.line}: blockquote of ${u.words} words has no Template A/B attribution`));
+  }
+  return out;
+}

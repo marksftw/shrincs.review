@@ -1,0 +1,84 @@
+---
+// "The other way to close the hole: checksum chains": the stateless path's one-time key (WOTS-TW) on the same toy as
+// FigChainSteps.astro. Four message chains and two checksum chains, drawn twice: as signed (digits 3 1 0 2, checksum
+// 6 written as 1 2), and with one message digit raised (3 2 0 2, checksum 5 written as 1 1), where the last
+// checksum chain would need a value below the one revealed. Static.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
+//   a forger looks for a message that maps to higher digits; a checksum prevents it ... "Informal Description", 1276-1277
+//   the checksum is the maximum possible sum of the message digits minus their actual sum, encoded into further
+//   chain indexes that are appended before signing and verification ................... "WOTS-TW", 1375-1392
+//   checksum digits are written most significant first ................................. `wots_tw_message_to_indexes`
+//   in SHRINCS: 32 message chains and 3 checksum chains, 35 in all, digits 0 to 15 ..... "Stateless Constants", 445-448
+// The arithmetic on the toy digits (4 x 3 = 12; 12 - 6 = 6 = "1 2" in base 4; 12 - 7 = 5 = "1 1") is this page's
+// own, and the figure says so. The digits 3 1 0 2 and the raised 3 2 0 2 are those of FigChainSteps.astro.
+import Figure from "../Figure.astro";
+import { spec } from "./links.ts";
+import { CHAINS, FIRST, HIGHER, ROWS_DOWN, TOP, sum } from "./chain-toy.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the figure that draws the fixed-total variant (FigChainSteps). */
+  chainFig?: number | string;
+}
+const { n, id = "fig-checksum", chainFig } = Astro.props;
+
+const BASE = TOP + 1; // 4
+const maxSum = CHAINS.length * TOP; // 12
+const check = (digits: readonly number[]) => { const c = maxSum - sum(digits); return [Math.floor(c / BASE), c % BASE]; };
+const signed = [...FIRST, ...check(FIRST)]; // 3 1 0 2 | 1 2
+const raised = [...HIGHER, ...check(HIGHER)]; // 3 2 0 2 | 1 1
+if (signed.join("") !== "310212" || raised.join("") !== "320211" || maxSum >= BASE ** 2) throw new Error("FigChecksum: the checksum arithmetic is not the one the text describes");
+const lower = raised.map((d, c) => d < signed[c]!); // chains where the raised message needs a value below the revealed one
+const higher = raised.map((d, c) => d > signed[c]!);
+if (lower.filter(Boolean).length !== 1 || !lower[5] || higher.filter(Boolean).length !== 1 || !higher[1]) throw new Error("FigChecksum: exactly one checksum digit must fall and one message digit rise");
+const COLS = [0, 1, 2, 3, 4, 5];
+const S = { chains: 32, checksumChains: 3, all: 35, top: 15 };
+
+type Look = "plain" | "secret" | "key" | "path" | "need";
+const lookA = (c: number, r: number): Look => (r === signed[c] ? "key" : r === 0 ? "secret" : "plain");
+const lookB = (c: number, r: number): Look =>
+  r === raised[c] && lower[c] ? "need" : r === signed[c] ? "key" : r === raised[c] && higher[c] ? "path" : r === 0 ? "secret" : "plain";
+const cls = (l: Look) => ["fa-node", l === "secret" ? "chg-sq--secret" : l === "need" ? "chk-need" : l !== "plain" && `fa-node--${l}`];
+const alt = `Two drawings of six hash chains, four for the message digits and two for a checksum. Left, as signed: the digits ${FIRST.join(", ")} total ${sum(FIRST)}; the checksum is ${maxSum} minus ${sum(FIRST)}, which is ${maxSum - sum(FIRST)}, written as the two digits ${check(FIRST).join(" and ")}; one square is revealed in each of the six chains. `
+  + `Right, with the second digit raised to ${HIGHER[1]}: the digits total ${sum(HIGHER)}, the checksum falls to ${maxSum - sum(HIGHER)}, written ${check(HIGHER).join(" and ")}, and the last checksum chain needs the square one row below the revealed one, which nobody but the key holder can compute.`;
+---
+<Figure id={id} n={n} title="The other way to close the hole: checksum chains" class="fck">
+  <div class="chk" role="img" aria-label={alt}>
+    {[{ key: "a", head: "As signed", digits: signed, look: lookA }, { key: "b", head: "With one message digit raised", digits: raised, look: lookB }].map((p) => (
+      <div class="chk-panel">
+        <p class="fx-h">{p.head}</p>
+        <div class="chk-grid">
+          <span class="chk-l">chain</span>
+          {COLS.map((c) => <>{c === 4 && <span class="chk-sep"></span>}<span class="chk-c">{c + 1}</span></>)}
+          {ROWS_DOWN.map((r) => (
+            <>
+              <span class="chk-l">row {r}</span>
+              {COLS.map((c) => <>{c === 4 && <span class="chk-sep"></span>}<span class:list={cls(p.look(c, r))}>{p.look(c, r) === "key" || p.look(c, r) === "need" || p.look(c, r) === "path" ? r : ""}</span></>)}
+            </>
+          ))}
+          <span class="chk-l">digits</span>
+          {COLS.map((c) => <>{c === 4 && <span class="chk-sep"></span>}<span class:list={["chk-d", p.key === "b" && (lower[c] || higher[c]) && "is-up"]}>{p.digits[c]}</span></>)}
+        </div>
+        <p class="chk-sum">message {p.digits.slice(0, 4).join(" + ")} = <b>{sum(p.digits.slice(0, 4))}</b>; checksum {maxSum} − {sum(p.digits.slice(0, 4))} = <b>{maxSum - sum(p.digits.slice(0, 4))}</b>, written <b>{p.digits.slice(4).join(" ")}</b></p>
+        {p.key === "a"
+          ? <p class="chk-say">Chains 1 to 4 sign the message digits; chains 5 and 6 sign the checksum, the largest possible total minus the actual one.</p>
+          : <p class="chk-say"><b>Raise a digit and the checksum falls.</b> Chain 2 can be hashed one row up, but chain 6 then needs row 1, below the value that was revealed: a hash does not run backwards.</p>}
+      </div>
+    ))}
+  </div>
+  <p class="fx-small chk-small"><b>Drawn small:</b> 4 message chains and 2 checksum chains, digits 0 to {TOP}. The stateless path of SHRINCS uses {S.chains} and {S.checksumChains}, {S.all} chains in all, with digits 0 to {S.top}. The arithmetic is this page's own, on the specification's example digits.</p>
+  <Fragment slot="legend">
+    <span><span class="fig-sw chg-sw--secret" aria-hidden="true"></span>Secret value</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Revealed by the signer</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Anyone can compute it from a revealed value</span>
+    <span><span class="fig-sw fig-sw--plain fa-sw--ring" aria-hidden="true"></span>Needed, and below what was revealed</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The stateless path's one-time key keeps every message digit free and signs a checksum beside them, so that raising any digit forces another one down{chainFig !== undefined && <> (Fig. {chainFig} draws the stateful path's fixed total)</>}.
+    Source: <a href={spec("wots-tw")}>WOTS-TW</a> and <a href={spec("stateless-constants")}>Stateless Constants</a>; the hole it closes is in
+    <a href={spec("informal-description")}>the specification's example</a>.
+  </Fragment>
+</Figure>
