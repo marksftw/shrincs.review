@@ -1,0 +1,8 @@
+---
+// The one back link of a drill-down page, above its h1 ("← Findings"). Rendered by layouts/Base.astro on every
+// page; it prints nothing on the home page and on the six navigation pages. The section comes from lib/nav.ts.
+import { backLinkFor } from "../lib/nav.ts";
+interface Props { path?: string }
+const entry = backLinkFor(Astro.props.path ?? Astro.url.pathname);
+---
+{entry && <p class="back-link"><a href={entry.href} data-back-link={entry.id}>{`← ${entry.label}`}</a></p>}
