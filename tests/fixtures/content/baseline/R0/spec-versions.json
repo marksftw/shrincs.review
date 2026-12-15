@@ -1,0 +1,9 @@
+{
+  "baseline": "R0",
+  "source": "Fixture.",
+  "repo": "SHRINCS/shrincs-bip",
+  "chain": [
+    { "commit": "f6ec72bce4835a4b881a759c464c34c1aeb6d7a8", "date": "2026-12-07", "label": "fixture node", "used_by": ["PIN-R0-impl-yuvadm"], "commits_to_next": 27, "commits_behind_r1": 27 },
+    { "commit": "5a6878a03bb9e7be713b310f3d7ca31d8a05ec14", "date": "2026-12-10", "label": "fixture canonical", "used_by": ["PIN-R0-bip"], "commits_to_next": null, "commits_behind_r1": 0, "signatures_valid_fp": "d63891b6bbc7076b8e7b2b7e8c8e6a8ed346d45f1b2f77c2d37f49a9e21c364a" }
+  ]
+}
