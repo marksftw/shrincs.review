@@ -1,0 +1,9 @@
+{
+  "fixture": true,
+  "vectors": [
+    {
+      "index": 3,
+      "msg": "00"
+    }
+  ]
+}

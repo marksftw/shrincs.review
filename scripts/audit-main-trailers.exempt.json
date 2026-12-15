@@ -1,0 +1,23 @@
+[
+  {
+    "sha": "732ef5622a3e98f54ad91cb7b24843697281d5d1",
+    "pr": 543,
+    "reason": "Admin-bypass squash merge whose message lost the Agent, Task and Signed-off-by trailers.",
+    "accepted_by": "Rob1Ham",
+    "accepted_at": "2026-12-12"
+  },
+  {
+    "sha": "1571fddd8f0ddb5b2d61ff150eae26c9f3424e32",
+    "pr": 552,
+    "reason": "Admin-bypass squash merge whose message lost the Agent, Task and Signed-off-by trailers.",
+    "accepted_by": "Rob1Ham",
+    "accepted_at": "2026-12-12"
+  },
+  {
+    "sha": "563cfd0ca5ae75401c7d4b3af957bbb512cec3b9",
+    "pr": 561,
+    "reason": "Admin-bypass squash merge whose message lost the Agent, Task and Signed-off-by trailers.",
+    "accepted_by": "Rob1Ham",
+    "accepted_at": "2026-12-12"
+  }
+]
