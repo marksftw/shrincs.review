@@ -1,0 +1,47 @@
+# 15-minute public data export: api-manifest.json + content-addressed audit/ledger/lease segments, written with the
+# API's own exportData() and uploaded to s3://<SITE_BUCKET>/data/ (03 §2.3 A Data export; REQ-612, REQ-1303).
+# Triggered by shrincs-export.timer; runs app/hostctl.js with the shipped Bun binary.
+[Unit]
+Description=shrincs.review Task API data export
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=shrincs
+Group=shrincs
+WorkingDirectory=/var/lib/shrincs
+Environment=CONTENT_ROOT=/opt/shrincs/current/content
+Environment=DB_PATH=/var/lib/shrincs/api.sqlite
+Environment=EXPORT_DIR=/var/lib/shrincs/export
+EnvironmentFile=/etc/shrincs/api.env
+ExecStart=/opt/shrincs/current/bin/bun /opt/shrincs/current/app/hostctl.js export
+TimeoutStartSec=600
+MemoryMax=1G
+TasksMax=256
+UMask=0027
+Nice=10
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/shrincs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
