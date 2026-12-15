@@ -1,0 +1,174 @@
+FND-000178 evidence: local regtest runs of tripwire_crash_replay.py
+====================================================================
+
+Test network: local regtest only. No signet, no public network, no other node.
+
+Node under test
+- Repository shrincsnet/bitcoin-dev, commit d8b78453361927175ce9c3c4465bd9294659f26a (PIN-R1-net-node).
+- Built from source at that commit with CMake and Ninja, build type RelWithDebInfo; GUI, bench, fuzz binary,
+  ZMQ and IPC off; wallet and tests on (values read from the build's CMakeCache.txt).
+- debug.log of every node reports "Bitcoin Core version v32.1.0 (release build)".
+
+Script
+- tripwire_crash_replay.py in this directory (201 lines, SHA-256
+  9e4c9987d95e0cf9d4a9f749176d788ce25548016e079a94c669a5b6cd10335e). It uses the node's own functional test
+  framework (test/functional/test_framework at the same commit) and expects the source tree at the path in its
+  line 16. It records results and asserts only its preconditions.
+- Invocation. The exact command lines were not stored in the run files; this form is reconstructed from the
+  script's options and from the options each run recorded:
+    python3 tripwire_crash_replay.py --configfile=<build>/test/config.ini --tmpdir=<run directory>
+        [--dbbatchsize=N] [--dbcrashratio=N] [--extrablocks=N]
+  run6-coordinator:          defaults (dbbatchsize 1, dbcrashratio 1, extrablocks 0)
+  run5-early-crash-4blocks:  dbbatchsize 1, dbcrashratio 1, extrablocks 3
+  run4-late-crash:           dbbatchsize 300, dbcrashratio 1, extrablocks 3
+
+Node options (recorded by each run under "options")
+- all three nodes: -testactivationheight=p2mr@120
+                   -testp2mrtripwirekey=000d2e133ac234610f808fcd608c8906e5ed3caa40b68fa862373c28622dbb4041e6eea1c03c58abe58bce60031ca4b341ce18ef79f88f9bd71dddc51cfb47785825
+                   -acceptnonstdtxn=0
+  (the Tripwire key is a test public key whose secret the script derives from the fixed seed "tripwire";
+  it replaces the consensus key on this regtest network only)
+- node 0, victim, from its restart before the tripping block until the crash: -dbbatchsize=N -dbcrashratio=1
+- node 1, control: no further options, never restarted
+- node 2, negative control, same period as the victim: -dbbatchsize=N only (clean flush, clean stop)
+- after the crash the victim and the negative control are started again with the three base options only
+
+Sequence (script steps a to d)
+a. Mine to height 121: P2MR active from 120, two Tripwire outputs and four outputs of a two-leaf 0xc4 tree
+   funded and confirmed. Disconnect the nodes; restart victim and negative control so that this state is
+   flushed and the options above apply.
+b. The control mines a block that spends one Tripwire output with a valid signature (height 122); victim
+   and negative control receive it with submitblock. gettxoutsetinfo then forces a coins flush.
+c. Victim and negative control are started again; state of all three nodes is read.
+d. A valid spend through leaf version 0xc4 is offered to every node (testmempoolaccept, generateblock);
+   a block mined by the victim is offered to the other two with submitblock.
+
+
+run6-coordinator (results.json SHA-256 375514aadf78d46e428c0707c84378972a584d3f0cc77a20809903987527433e)
+--------------------------------------------------------------------------------------------------------
+
+Tripping block: 17903a2676d0fb40cf8b7ed259522d2cbe725c56a19c637a74c1c2cf889567e4, height 122.
+
+Before the flush (all three nodes, state in memory):
+  getp2mrtripwireinfo: tripped true, height 122
+  testmempoolaccept of the 0xc4 spend: allowed false,
+    "mempool-script-verify-flag-failed (The ECC leaf version of P2MR is disabled)"
+
+Flush:
+  victim gettxoutsetinfo:           RemoteDisconnected (the node exited in the simulated crash)
+  negative control gettxoutsetinfo: height 122, txouts 129,
+    hash_serialized_3 6cf8d43404f201d77df11c9e426f0aa8b802500cd0c1413ff4978c090ae4de3a
+
+Victim debug.log (node0), in order:
+  10:22:00.885107Z [ConnectBlock] The P2MR Tripwire is tripped by block 17903a26...67e4 at height 122: the ECC leaf version of P2MR is disabled in later blocks
+  10:22:00.887737Z [UpdateTipLog] UpdateTip: new best=17903a26...67e4 height=122 ... cache=0.3MiB(4txo)
+  10:22:00.908521Z [BatchWrite] [coindb] Writing partial batch of 0.00 MiB
+  10:22:00.908630Z [BatchWrite] [error] Simulating a crash. Goodbye.
+  (restart)
+  10:22:01.253836Z [ReplayBlocks] Replaying blocks
+  10:22:01.253849Z [ReplayBlocks] Rolling forward to 17903a26...67e4 (121 to 122)
+  10:22:01.253920Z [ReplayBlocks] Rolled forward to 17903a26...67e4
+  10:22:01.254053Z [BatchWrite] [coindb] Committed 3 changed transaction outputs (out of 3) to coin database...
+
+Negative control debug.log (node2), same flush without the crash option:
+  four lines "Writing partial batch of 0.00 MiB", then
+  10:22:00.921758Z [BatchWrite] [coindb] Committed 4 changed transaction outputs (out of 4) to coin database...
+  no "Replaying blocks" line after its restart
+
+State after the restart (all three on best block 17903a26...67e4, height 122):
+  node              tripped  height  txouts  hash_serialized_3
+  victim            false    -       128     ba5ba089b922c2b2ae2fad784c760c01ccb98da69ae529f19a5c118c39fb03d1
+  control           true     122     129     6cf8d43404f201d77df11c9e426f0aa8b802500cd0c1413ff4978c090ae4de3a
+  negative control  true     122     129     6cf8d43404f201d77df11c9e426f0aa8b802500cd0c1413ff4978c090ae4de3a
+
+The 0xc4 spend (txid a90fbf5e6194a1799bc561e9ee1fd61be6f24de99ce15ed4ed87d4d271ee7a4a, input 0) after the restart:
+  testmempoolaccept  victim:            allowed true
+                     control:           allowed false, "mempool-script-verify-flag-failed (The ECC leaf version of P2MR is disabled)"
+                     negative control:  allowed false, same reason
+  generateblock      control:           "TestBlockValidity failed: block-script-verify-flag-failed (The ECC leaf version of P2MR is disabled)"
+                     negative control:  same error
+                     victim:            mined 5131ee35f1d3d694160b009dd07b9f119a5e99b0f32a383ef821bba5f77052df (height 123)
+  submitblock of the victim's block
+                     control:           "block-script-verify-flag-failed (The ECC leaf version of P2MR is disabled)"
+                     negative control:  same result
+
+Control debug.log (node1):
+  10:22:01.678660Z [ConnectBlock] Block validation error: block-script-verify-flag-failed (The ECC leaf version of P2MR is disabled), input 0 of a90fbf5e...7a4a ...
+  10:22:01.678683Z [InvalidChainFound] InvalidChainFound: invalid block=5131ee35...52df height=123 ...
+
+The victim then spends the second Tripwire output:
+  victim generateblock: mined 5c8553dd04fa5432117a81b82e0e17930c7981e1a9a645f13f192640d5e3fd00 (height 124)
+  victim debug.log 10:22:01.753887Z [ConnectBlock] The P2MR Tripwire is tripped by block 5c8553dd...fd00 at height 124 ...
+
+Final state:
+  victim:            height 124, tripped true at height 124, txouts 131; getchaintips: 124 active
+  control:           height 122, tripped true at height 122, txouts 129; getchaintips: 123 (5131ee35...) invalid, 122 active
+  negative control:  same as the control
+
+
+run5-early-crash-4blocks (results.json SHA-256 81d358a1ad898931f8c6a6b9eb547953b4663a50ae11bfd2ed2fb5215ad2a0a9)
+----------------------------------------------------------------------------------------------------------------
+
+Options: -dbbatchsize=1 -dbcrashratio=1, three more blocks mined on top of the tripping block before the flush.
+Tripping block 05b61088d67819ddf4171c6b586c2d9dd09464c44ff38a6eee33108238fd9e27 at height 122;
+tip 7774b6ea6c46fda84cc6e416aa4f635829a096ddefff13b7fc7a1d40d4253ffe at height 125.
+
+Victim debug.log (node0):
+  10:21:34.951946Z [BatchWrite] [coindb] Writing partial batch of 0.00 MiB
+  10:21:34.952085Z [BatchWrite] [error] Simulating a crash. Goodbye.
+  10:21:35.311989Z [ReplayBlocks] Replaying blocks
+  10:21:35.312012Z [ReplayBlocks] Rolling forward to 7774b6ea...3ffe (121 to 125)
+  10:21:35.312796Z [BatchWrite] [coindb] Committed 6 changed transaction outputs (out of 6) to coin database...
+
+State after the restart (all three on best block 7774b6ea...3ffe, height 125):
+  victim            tripped false          txouts 131  hash_serialized_3 9532a702e54b72c2f542b359797ef2fd4e2f140d3144ea2dff8a538c60120258
+  control           tripped true at 122    txouts 132  hash_serialized_3 0f6ec96548845c1eccd8045341bd0cc68a07dd0aa82f9a0de30b8ee18d757dd5
+  negative control  tripped true at 122    txouts 132  same hash as the control
+
+0xc4 spend after the restart: allowed on the victim, refused on both others with the ECC-disabled reason.
+The victim mined it in 1f8f160670ab2a6c1a10dd8546edb33c35e023f5a976edf18a4dd17936f51e07 (height 126); both
+others returned "block-script-verify-flag-failed (The ECC leaf version of P2MR is disabled)" on submitblock and
+list that block as invalid in getchaintips. The victim then mined a second Tripwire spend at height 127 and
+reports tripped true at height 127.
+
+
+run4-late-crash (results.json SHA-256 daed29b3ae936e41db638284be87bed882a43aacb2d924ccf8b2b9cf06bc163b)
+-------------------------------------------------------------------------------------------------------
+
+Boundary: -dbbatchsize=300 -dbcrashratio=1, three more blocks on top of the tripping block. With 300 bytes the
+first partial batch is larger, so the crash comes after more entries have been written.
+Tripping block 47ce1e3a268c0d140398f1b75796e3e7a7c44a24b7ee02860781e93d0e29f891 at height 122;
+tip 79b336d2e365e482fb366270b3bd9585caf0db881a506c5f7b46ed27268b9446 at height 125.
+
+Victim debug.log (node0):
+  10:21:20.425123Z [BatchWrite] [coindb] Writing partial batch of 0.00 MiB
+  10:21:20.425255Z [BatchWrite] [error] Simulating a crash. Goodbye.
+  10:21:20.749183Z [ReplayBlocks] Replaying blocks
+  10:21:20.749195Z [ReplayBlocks] Rolling forward to 79b336d2...9446 (121 to 125)
+  10:21:20.749405Z [BatchWrite] [coindb] Committed 5 changed transaction outputs (out of 5) to coin database...
+
+State after the restart: no divergence. All three nodes: height 125, tripped true at height 122, txouts 132,
+hash_serialized_3 0f6ec96548845c1eccd8045341bd0cc68a07dd0aa82f9a0de30b8ee18d757dd5.
+0xc4 spend: refused by all three in testmempoolaccept and in generateblock.
+Reading: the marker reached the database in the batch written before the crash, and the replay left it alone.
+
+
+Other runs (same script directory, not copied here)
+- run2, run3: same options as run6-coordinator; same divergence (victim tripped false with 128 txouts, others
+  tripped true with 129).
+- run1: made with an earlier version of the script whose mining step failed with a Python TypeError (a missing
+  keyword argument); the state divergence after the restart is the same, the mining results are absent.
+
+run7-default-batch (run by the coordinating session, 2026-12-12)
+- same script with --dbbatchsize=33554432 (the default, 32 MiB), victim still with -dbcrashratio=1
+- victim debug.log: "The P2MR Tripwire is tripped by block ..." then only "Writing final batch of 0.00 MiB";
+  no "Writing partial batch" line, no "Simulating a crash" line, no "Replaying blocks" line
+- the victim kept running, so the script stopped with an AssertionError at the step that waits for the
+  simulated crash; no restart, no divergence
+- reading: at the default batch size this small chain flushes in one atomic batch, and the window is not open
+
+Not tested
+- a flush large enough to split at the default batch size (32 MiB)
+- a real kill or power loss instead of the node's own -dbcrashratio exit
+- a crash during a reorganization (the equal-height variant described in the finding)
+- any network other than this local regtest
