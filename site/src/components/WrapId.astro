@@ -1,0 +1,10 @@
+---
+// An identifier in mono, as a link when `href` is given. A long generated one ("LEAD-auto-FND-000001-1") may break
+// once, after its "-auto-" prefix; nothing else breaks, so an identifier never ends up in slivers.
+import { idParts } from "../lib/work.ts";
+interface Props { id: string; href?: string | null }
+const { id, href } = Astro.props;
+const parts = idParts(id);
+const Tag = href ? "a" : "span";
+---
+<Tag href={href ?? undefined} class="mono id-wrap">{parts.map((p, i) => <>{i > 0 && <wbr />}<span>{p}</span></>)}</Tag>

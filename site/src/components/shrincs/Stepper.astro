@@ -1,0 +1,77 @@
+---
+// A stepped figure: the shared frame (components/Figure.astro) driven by public/js/shrincs-steps.js.
+// THE CONTRACT (the script's header says the same from the script's side):
+//  1 <Stepper id n title steps={[{ title, text }, ...]} class="my-fig"> drawing </Stepper>, slots "legend" and
+//    "caption". Under the figure's header it renders ONE strip that holds the current step's title and sentence and
+//    the controls (First step, Back, Play, Next, Last step, a counter). While the figure is on screen the strip stays
+//    pinned under the site header, so the sentence and the buttons are always beside the part that changed. Until
+//    the figure has played or the reader has touched it, Play is the one filled button and names the number of steps.
+//  2 In the drawing, put data-on on every part that changes: "3" (step 3 only), "2-5", "3-" (3 to the end), "-2",
+//    "1,4-5". At each step the script gives it one class: is-wait (before), is-on (during), is-past (after).
+//  3 is-wait is dimmed and inert. With data-on-hide it is hidden instead (it keeps its place); with data-on-keep it
+//    is left alone (a part that is always drawn and only lights up, or reference text that is not a step).
+//  4 Emphasis while on: your own .is-on rule, or class steps-draw (connector, SVG stroke or HTML border) or
+//    steps-box (a box), which turn accent. Transitions (0.25s) come with data-on: write none.
+//  5 JavaScript off: no state classes, every part shows as written, the steps are a numbered list. So base styles
+//    are the FINAL picture; steps-draw and steps-box count an open range ("3-") as on.
+//  6 The frame carries data-step (the last step until the script runs): .my-fig[data-step="6"] .x works in CSS.
+//  7 Do not nest data-on parts unless the inner one has data-on-keep (dimming multiplies). Positions never change
+//    between steps, only classes. A role="img" drawing needs an aria-label for the final picture.
+//  8 Pace: every step is timed by the length of its own sentence (data-steps-ms on its text). Keep a sentence to one
+//    clause, about twenty words; numbers belong in the drawing.
+//  9 The page loads the script once: <Base scripts={["/js/shrincs-steps.js"]}>. Autoplay, keys, scrolling a lit
+//    part into view and reduced motion are the script's job. Worked example: FigMerkleSteps.astro.
+import Figure from "../Figure.astro";
+import "../../styles/steps.css";
+
+interface Props {
+  /** Unique id on the page; the caption gets `${id}-cap`. */
+  id: string;
+  /** Figure number shown as "Fig. n". */
+  n?: number | string;
+  title: string;
+  /** One entry per step, in order: a short title and one sentence. Plain text. */
+  steps: { title: string; text: string }[];
+  class?: string;
+}
+const { id, n, title, steps, class: cls } = Astro.props;
+if (steps.length < 2) throw new Error(`Stepper ${id}: a stepped figure needs at least two steps`);
+const count = steps.length;
+
+// Reading time of one step: a base for looking at what changed, plus time per word of its title and sentence.
+const BASE_MS = 2500, WORD_MS = 300, MIN_MS = 5000, MAX_MS = 12000;
+const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+const msOf = (s: { title: string; text: string }) => Math.min(MAX_MS, Math.max(MIN_MS, BASE_MS + WORD_MS * (words(s.title) + words(s.text))));
+// One clause a step: a sentence that runs long is a figure doing the drawing's job in words.
+const MAX_WORDS = 24;
+for (const [i, s] of steps.entries()) {
+  if (words(s.text) > MAX_WORDS) throw new Error(`Stepper ${id}: step ${i + 1} has ${words(s.text)} words; keep a step to ${MAX_WORDS} at most and move numbers into the drawing`);
+}
+---
+<Figure id={id} n={n} title={title} class={["stp", cls].filter(Boolean).join(" ")} data-steps data-steps-count={count} data-step={count}>
+  <slot />
+  <Fragment slot="readout">
+    <ol class="steps-list">
+      {steps.map((s, i) => (
+        <li data-steps-text={i + 1} data-steps-ms={msOf(s)}>
+          {/* Phones: the counter sits here, beside the title, so the five buttons share the row above (steps.css). */}
+          <span class="steps-k" aria-hidden="true">{i + 1} / {count}</span>
+          <span class="steps-title">{s.title}</span>
+          <span class="steps-text">{s.text}</span>
+        </li>
+      ))}
+    </ol>
+    {/* Hidden until the script runs: without it there is nothing to step through, only the list above. */}
+    <div class="steps-ctl" data-steps-controls hidden>
+      <button type="button" class="fig-btn steps-end" data-steps-restart aria-label="Go to the first step">First<span class="steps-w"> step</span></button>
+      <button type="button" class="fig-btn" data-steps-prev aria-label="Back one step">Back</button>
+      <button type="button" class="fig-btn" data-steps-play aria-label="Play the steps">Play</button>
+      <button type="button" class="fig-btn" data-steps-next aria-label="Next step">Next</button>
+      <button type="button" class="fig-btn steps-end" data-steps-last aria-label="Go to the last step: the complete picture">Last<span class="steps-w"> step</span></button>
+      <span class="steps-count" data-steps-counter aria-hidden="true">{count} / {count}</span>
+      <span class="steps-live sr-only" data-steps-live aria-live="polite"></span>
+    </div>
+  </Fragment>
+  {Astro.slots.has("legend") && <Fragment slot="legend"><slot name="legend" /></Fragment>}
+  <Fragment slot="caption"><slot name="caption" /></Fragment>
+</Figure>
