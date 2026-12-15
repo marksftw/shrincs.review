@@ -1,0 +1,158 @@
+---
+// "One 48-byte public key, two roots": the specification's key-format figure, redrawn in the site's figure language.
+// Every name, offset and size is from the pinned specification (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md
+// at the pin has the same text):
+//   PK = pk_seed + sl_root + sf_root, 48 bytes, 16 each ........ Overview, lines 67-73; SHRINCS Keys, 2943-2947
+//   shrincs_verify slices [0:16], [16:32], [32:48] .............. shrincs_verify, 3284-3286
+//   stateful checked against sf_root, stateless against sl_root . Overview, 74-75; shrincs_verify, 3253-3254
+//   pk_seed: public seed, a parameter of every tweakable hash ... Key Generation Inputs, 469; Tweakable Hash Functions, 881;
+//     H combines two child nodes into their parent on both paths . H, 975-989
+//   first 32 bytes are an SLH-DSA public key ..................... SHRINCS Keys, 2949
+//   sl_root is the root of the top XMSS layer of the hypertree ... shrincs_keygen, 3055
+//   sf_root is the root of the FXMSS tree; the signer picks its shape . shrincs_keygen, 3056; Overview, 53-55
+//   secret key = sk_seed + sk_prf + pk_seed + sl_root + sf_structure + sf_root, 82 bytes . SHRINCS Keys, 2953-2955;
+//     slices [0:16] [16:32] [32:48] [48:64] [64:66] [66:82] ...... shrincs_sign, 3196-3201
+//   public key = secret key bytes 32-64 and 66-82 ................ shrincs_pubkey_from_seckey, 3086
+//   sf_structure: a shape byte, then a depth byte ................. FXMSS, 2182-2190
+//   the serialized key does not contain the state counter ........ FXMSS, 2193
+import Figure from "../Figure.astro";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Also draw the 82-byte secret key layout under the public key. */
+  secret?: boolean;
+}
+const { n, id = "fig-keys", secret = true } = Astro.props;
+
+type Pt = { x: number; y: number };
+const edge = (a: Pt, b: Pt) => ({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+
+// pk_seed: one parent node hashed from its two children; the seed is an input to that hash (H, line 989).
+const seedNode = { x: 96, y: 30 };
+const seedKids = [{ x: 66, y: 66 }, { x: 126, y: 66 }];
+const seedEdges = seedKids.map((k) => edge(seedNode, k));
+
+// Stateless: the top XMSS tree of the hypertree (balanced), with stubs for the trees its leaves certify.
+const slRoot = { x: 96, y: 26 };
+const slInner = [{ x: 60, y: 56 }, { x: 132, y: 56 }];
+const slLeaves = [{ x: 42, y: 86 }, { x: 78, y: 86 }, { x: 114, y: 86 }, { x: 150, y: 86 }];
+const slEdges = [edge(slRoot, slInner[0]!), edge(slRoot, slInner[1]!), ...slLeaves.map((l, i) => edge(slInner[i < 2 ? 0 : 1]!, l))];
+
+// Stateful: an unbalanced FXMSS tree, drawn as the specification draws it: the spine runs down the left and the
+// one-time keys are its right children (FXMSS_SHAPE_UNBALANCED, lines 2219-2233).
+const sfRoot = { x: 96, y: 26 };
+const sfSpine = [sfRoot, { x: 69, y: 54 }, { x: 42, y: 82 }];
+const sfLeaves = [{ x: 123, y: 54 }, { x: 96, y: 82 }, { x: 69, y: 110 }, { x: 15, y: 110 }];
+const sfEdges = [edge(sfSpine[0]!, sfSpine[1]!), edge(sfSpine[1]!, sfSpine[2]!), edge(sfSpine[0]!, sfLeaves[0]!),
+  edge(sfSpine[1]!, sfLeaves[1]!), edge(sfSpine[2]!, sfLeaves[2]!), edge(sfSpine[2]!, sfLeaves[3]!)];
+
+const secretFields = [
+  { off: 0, name: "sk_seed", size: "16 bytes", note: "secret", kind: "sk" },
+  { off: 16, name: "sk_prf", size: "16 bytes", note: "secret", kind: "sk" },
+  { off: 32, name: "pk_seed", size: "16 bytes", note: "public", kind: "pk" },
+  { off: 48, name: "sl_root", size: "16 bytes", note: "public", kind: "pk" },
+  { off: 64, name: "sf_structure", size: "2 bytes", note: "tree shape, depth", kind: "st" },
+  { off: 66, name: "sf_root", size: "16 bytes", note: "public", kind: "pk" },
+];
+
+const alt = "Byte layout of the 48-byte SHRINCS public key, three 16-byte fields. Bytes 0 to 16: pk_seed, a public seed "
+  + "that is an input to every tree hash on both signing paths. Bytes 16 to 32: sl_root, the root of the stateless component's hypertree; a stateless "
+  + "signature is checked against it. Bytes 32 to 48: sf_root, the root of the stateful tree of one-time keys; a "
+  + "stateful signature is checked against it. The first 32 bytes alone are the stateless component's SLH-DSA public key."
+  + (secret ? " Below it, the 82-byte secret key: sk_seed at bytes 0 to 16 and sk_prf at 16 to 32, both secret; then "
+    + "pk_seed at 32 to 48, sl_root at 48 to 64, sf_structure, two bytes holding the stateful tree's shape and depth, "
+    + "at 64 to 66, and sf_root at 66 to 82. The public key is bytes 32 to 64 and 66 to 82 of the secret key. "
+    + "The state counter is not part of the key." : "");
+---
+<Figure id={id} n={n} title="One 48-byte public key, two roots" class="sfig fb fbk">
+  <div class="fb-draw" role="img" aria-label={alt}>
+    <div class:list={["fbk-in", { "fbk-in--both": secret }]}>
+      <div class="fbk-key"><div class="fbk-key-in">
+        <p class="fb-label">Public key · 48 bytes</p>
+        <div class="fbk-bar">
+          <div class="fbk-field">
+            <span class="fbk-off">0</span>
+            <div class="fbk-seg"><span class="fb-name">pk_seed</span><span class="fb-size">16 bytes</span></div>
+            <div class="fbk-body">
+              <svg class="fb-svg fbk-tree" viewBox="0 0 192 78" width="192" height="78" aria-hidden="true">
+                <path class="fg-edge fbk-stem" d="M96 0V19M91.5 13.5 96 19.5l4.5-6" />
+                {seedEdges.map((e) => <line class="fg-edge" {...e} />)}
+                {seedKids.map((p) => <rect class="fg-node" x={p.x - 6} y={p.y - 6} width="12" height="12" />)}
+                <rect class="fg-node" x={seedNode.x - 7} y={seedNode.y - 7} width="14" height="14" />
+              </svg>
+              <p class="fbk-role">Both paths</p>
+              <p class="fbk-note">A public seed. It is an input to every hash that builds a tree node, on either path.</p>
+            </div>
+          </div>
+          <div class="fbk-field fbk-field--root">
+            <span class="fbk-off">16</span>
+            <div class="fbk-seg"><span class="fb-name">sl_root</span><span class="fb-size">16 bytes</span></div>
+            <div class="fbk-body">
+              <svg class="fb-svg fbk-tree" viewBox="0 0 192 122" width="192" height="122" aria-hidden="true">
+                <line class="fg-edge fg-edge--on fbk-stem" x1="96" y1="0" x2="96" y2="19" />
+                {slEdges.map((e) => <line class="fg-edge" {...e} />)}
+                {slLeaves.map((l) => <line class="fg-edge fg-edge--dash" x1={l.x} y1={l.y + 6} x2={l.x} y2={l.y + 22} />)}
+                {slLeaves.map((l) => <rect class="fb-ghost" x={l.x - 4} y={l.y + 22} width="8" height="8" />)}
+                {slInner.map((p) => <rect class="fg-node" x={p.x - 6} y={p.y - 6} width="12" height="12" />)}
+                {slLeaves.map((p) => <rect class="fg-node" x={p.x - 6} y={p.y - 6} width="12" height="12" />)}
+                <rect class="fg-node fg-node--path" x={slRoot.x - 7} y={slRoot.y - 7} width="14" height="14" />
+              </svg>
+              <p class="fbk-role">Stateless path</p>
+              <p class="fbk-note">Root of the SLH-DSA hypertree, a tree of trees. A stateless signature is checked against these 16 bytes.</p>
+            </div>
+          </div>
+          <div class="fbk-field fbk-field--root">
+            <span class="fbk-off">32</span>
+            <div class="fbk-seg"><span class="fb-name">sf_root</span><span class="fb-size">16 bytes</span></div>
+            <div class="fbk-body">
+              <svg class="fb-svg fbk-tree" viewBox="0 0 192 122" width="192" height="122" aria-hidden="true">
+                <line class="fg-edge fg-edge--on fbk-stem" x1="96" y1="0" x2="96" y2="19" />
+                {sfEdges.map((e) => <line class="fg-edge" {...e} />)}
+                {sfSpine.slice(1).map((p) => <rect class="fg-node" x={p.x - 6} y={p.y - 6} width="12" height="12" />)}
+                {sfLeaves.map((p) => <rect class="fg-node" x={p.x - 6} y={p.y - 6} width="12" height="12" />)}
+                <rect class="fg-node fg-node--path" x={sfRoot.x - 7} y={sfRoot.y - 7} width="14" height="14" />
+              </svg>
+              <p class="fbk-role">Stateful path</p>
+              <p class="fbk-note">Root of one tree of one-time keys, in a shape the signer picks. A stateful signature is checked against these 16 bytes.</p>
+            </div>
+            <span class="fbk-off fbk-off--end">48</span>
+          </div>
+        </div>
+        <p class="fbk-aside"><span class="fb-range">Bytes 0 to 32</span> pk_seed and sl_root are, by themselves, the stateless component's SLH-DSA public key.</p>
+      </div></div>
+
+      {secret && (
+        <div class="fbk-key"><div class="fbk-key-in">
+          <p class="fb-label">Secret key · 82 bytes</p>
+          <div class="fbk-sbar">
+            {secretFields.map((f, i) => (
+              <div class:list={["fbk-sfield", `fbk-sfield--${f.kind}`]}>
+                <span class="fbk-off">{f.off}</span>
+                <div class="fbk-sseg">
+                  <span class="fb-name">{f.name}</span>
+                  <span class="fbk-smeta"><span class="fb-size">{f.size}</span><span class="fb-size fbk-snote">{f.note}</span></span>
+                </div>
+                {i === secretFields.length - 1 && <span class="fbk-off fbk-off--end">82</span>}
+              </div>
+            ))}
+          </div>
+          <p class="fbk-aside"><span class="fb-range">Bytes 32 to 64, 66 to 82</span> The public key is cut from the secret key. The state counter is not part of the key.</p>
+        </div></div>
+      )}
+    </div>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Root held in the public key</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Tree node</span>
+    <span><span class="fig-sw fb-sw--ghost" aria-hidden="true"></span>More trees below, not drawn</span>
+  </Fragment>
+  <Fragment slot="caption">
+    A SHRINCS public key is a shared seed and two 16-byte roots, one for each signing path; the secret key adds two secret values and the shape of the
+    stateful tree. Source: redrawn from the figure in <a href={spec("shrincs-keys")}>SHRINCS Keys</a>; the state counter, kept apart from the key, is in
+    <a href={spec("fxmss")}>FXMSS</a>.
+  </Fragment>
+</Figure>
