@@ -1,0 +1,265 @@
+// Content sync from main (ADR 0031). The release tarball's content/ is fixed at packaging time; this module keeps
+// the API's content current between releases: on a push to main, and on a fallback timer, it fetches the public
+// repo at the pushed (or latest main) commit into a versioned directory outside the release, verifies it, imports
+// it, and only then swaps `current` atomically. Any failure keeps the last good content and is audited and logged
+// with the stable marker "ALERT content-sync-failed". Reads only: GitHub's public commits and tarball endpoints.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { loadPolicy, loadRepo } from "@shrincs/checker";
+import { appendAudit } from "./audit.ts";
+import type { Ctx } from "./context.ts";
+import { importRepo, type ImportResult } from "./tasks.ts";
+import { iso } from "./util.ts";
+
+const SHA40 = /^[0-9a-f]{40}$/;
+const KEEP = 3;
+
+export interface CommitInfo {
+  sha: string;
+  /** Committer date, ISO 8601. */
+  date: string;
+}
+
+/** Read-only access to the public content repo. Injectable for tests. */
+export interface ContentFetcher {
+  /** The head of main; null when unchanged since the last call (conditional request). */
+  latest(): Promise<CommitInfo | null>;
+  commit(sha: string): Promise<CommitInfo>;
+  /** A gzip tarball of the repo at `sha` (GitHub's: one top directory `<owner>-<repo>-<short sha>/`). */
+  tarball(sha: string): Promise<Uint8Array>;
+}
+
+/** GitHub REST, unauthenticated or with a read-only token; ETag on the main lookup so the timer costs no rate limit. */
+export class GitHubContentFetcher implements ContentFetcher {
+  private etag: string | null = null;
+  constructor(private readonly repo: string, private readonly token: string | null = null, private readonly timeoutMs = 30_000) {}
+  private headers(extra: Record<string, string> = {}): Record<string, string> {
+    return { Accept: "application/vnd.github+json", "User-Agent": "shrincs-review-api", ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}), ...extra };
+  }
+  private async commitAt(ref: string, conditional: boolean): Promise<CommitInfo | null> {
+    const h = this.headers(conditional && this.etag ? { "If-None-Match": this.etag } : {});
+    const res = await fetch(`https://api.github.com/repos/${this.repo}/commits/${ref}`, { headers: h, signal: AbortSignal.timeout(this.timeoutMs) });
+    if (res.status === 304) return null;
+    if (!res.ok) throw new Error(`commits/${ref}: HTTP ${res.status}`);
+    if (conditional) this.etag = res.headers.get("etag");
+    const j = (await res.json()) as { sha?: string; commit?: { committer?: { date?: string } } };
+    if (!j.sha || !SHA40.test(j.sha)) throw new Error(`commits/${ref}: no sha`);
+    return { sha: j.sha, date: j.commit?.committer?.date ?? "" };
+  }
+  async latest(): Promise<CommitInfo | null> {
+    return this.commitAt("main", true);
+  }
+  async commit(sha: string): Promise<CommitInfo> {
+    return (await this.commitAt(sha, false)) as CommitInfo;
+  }
+  async tarball(sha: string): Promise<Uint8Array> {
+    // api.github.com redirects to codeload.github.com (both on the egress allow list).
+    const res = await fetch(`https://api.github.com/repos/${this.repo}/tarball/${sha}`, { headers: this.headers(), redirect: "follow", signal: AbortSignal.timeout(4 * this.timeoutMs) });
+    if (!res.ok) throw new Error(`tarball/${sha}: HTTP ${res.status}`);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+}
+
+export interface SyncState extends CommitInfo {
+  at: string;
+}
+
+export type SyncOutcome =
+  | { status: "imported"; sha: string; result: ImportResult }
+  | { status: "unchanged"; sha: string | null }
+  | { status: "older"; sha: string; current: string }
+  | { status: "failed"; sha: string | null; error: string };
+
+export interface ContentSyncOptions {
+  /** Versioned content directories live here: `<stateDir>/<sha>/`, `<stateDir>/current` -> `<sha>`, `state.json`. */
+  stateDir: string;
+  fetcher: ContentFetcher;
+  log?: (line: string) => void;
+}
+
+/** The release's own commit and date (release.json beside content/, written by scripts/package/host.ts). */
+export function releaseInfo(contentRoot: string): Partial<CommitInfo> {
+  const p = join(contentRoot, "..", "release.json");
+  if (!existsSync(p)) return {};
+  try {
+    const j = JSON.parse(readFileSync(p, "utf8")) as { git_commit?: string; git_commit_date?: string };
+    return { ...(j.git_commit ? { sha: j.git_commit } : {}), ...(j.git_commit_date ? { date: j.git_commit_date } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+export function readState(stateDir: string): SyncState | null {
+  const p = join(stateDir, "state.json");
+  if (!existsSync(p)) return null;
+  try {
+    const s = JSON.parse(readFileSync(p, "utf8")) as SyncState;
+    return SHA40.test(s.sha) && existsSync(join(stateDir, s.sha)) ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Boot choice (ADR 0031): the last synced content if it is strictly newer than the release's content, else the
+ * release. A release without a recorded date is treated as newer (installing it is a deliberate act); the immediate
+ * sync after boot then moves to the latest main either way.
+ */
+export function bootContentRoot(releaseRoot: string, stateDir: string): { root: string; source: "release" | "synced"; sha: string | null; date: string | null } {
+  const rel = releaseInfo(releaseRoot);
+  const st = readState(stateDir);
+  if (st && st.sha !== rel.sha && rel.date && st.date && Date.parse(st.date) > Date.parse(rel.date)) {
+    return { root: join(stateDir, st.sha), source: "synced", sha: st.sha, date: st.date };
+  }
+  return { root: releaseRoot, source: "release", sha: rel.sha ?? null, date: rel.date ?? null };
+}
+
+export class ContentSync {
+  private running: Promise<SyncOutcome> | null = null;
+  private queued: string | undefined | null = null; // null: nothing queued; undefined: "latest"
+  private hasQueued = false;
+  private readonly log: (line: string) => void;
+  /** Commit the API's content is at (release commit at boot, then each synced commit). */
+  currentSha: string | null;
+  currentDate: string | null;
+
+  constructor(private readonly ctx: Ctx, private readonly opts: ContentSyncOptions, boot: Partial<CommitInfo> = {}) {
+    this.log = opts.log ?? ((l) => console.log(l));
+    this.currentSha = boot.sha ?? null;
+    this.currentDate = boot.date ?? null;
+  }
+
+  /** Fire and forget (push events, timer). Coalesces: one run at a time, at most one queued behind it. */
+  trigger(sha?: string): { scheduled: true; sha: string | null } {
+    if (this.running) {
+      this.queued = sha;
+      this.hasQueued = true;
+    } else {
+      void this.sync(sha);
+    }
+    return { scheduled: true, sha: sha ?? null };
+  }
+
+  /** Run one sync now; never throws. */
+  sync(sha?: string): Promise<SyncOutcome> {
+    if (this.running) return this.running;
+    this.running = this.syncOnce(sha).finally(() => {
+      this.running = null;
+      if (this.hasQueued) {
+        const next = this.queued ?? undefined;
+        this.hasQueued = false;
+        this.queued = null;
+        void this.sync(next);
+      }
+    });
+    return this.running;
+  }
+
+  private async syncOnce(sha?: string): Promise<SyncOutcome> {
+    let target: CommitInfo | null = null;
+    try {
+      if (sha !== undefined && !SHA40.test(sha)) throw new Error(`not a commit sha: ${sha}`);
+      target = sha ? await this.opts.fetcher.commit(sha) : await this.opts.fetcher.latest();
+      if (!target) return { status: "unchanged", sha: this.currentSha };
+      if (sha && target.sha !== sha) throw new Error(`commit lookup returned ${target.sha}, expected ${sha}`);
+      if (target.sha === this.currentSha) return { status: "unchanged", sha: target.sha };
+      if (this.currentDate && target.date && Date.parse(target.date) < Date.parse(this.currentDate)) {
+        return { status: "older", sha: target.sha, current: this.currentSha ?? "" };
+      }
+      const dir = await this.fetchVerified(target.sha);
+      const result = this.importAndSwap(dir, target);
+      this.log(JSON.stringify({ msg: "content-sync.imported", sha: target.sha, ...result }));
+      return { status: "imported", sha: target.sha, result };
+    } catch (e) {
+      const error = String(e instanceof Error ? e.message : e).slice(0, 500);
+      this.log(`ALERT content-sync-failed ${JSON.stringify({ msg: "content-sync.failed", sha: target?.sha ?? sha ?? null, kept: this.currentSha, error })}`);
+      try {
+        appendAudit(this.ctx.db, { at: iso(this.ctx.now()), actor: "system:content-sync", op: "content.sync", object: target?.sha ?? sha ?? "main", new_state: "failed", reason: error, request_id: "content-sync", data: { kept: this.currentSha } });
+      } catch {
+        // the audit write itself failed; the log line above is the alert
+      }
+      return { status: "failed", sha: target?.sha ?? sha ?? null, error };
+    }
+  }
+
+  /** Download, unpack, check the top directory names the commit, and load it with the repo's own loaders. */
+  private async fetchVerified(sha: string): Promise<string> {
+    const { stateDir } = this.opts;
+    mkdirSync(stateDir, { recursive: true }); // an unwritable state dir fails this sync (alerted), never the API
+    const final = join(stateDir, sha);
+    if (existsSync(final)) {
+      loadPolicy(final);
+      loadRepo(final);
+      return final;
+    }
+    const tmp = join(stateDir, `.tmp-${sha}-${process.pid}`);
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    try {
+      const tgz = await this.opts.fetcher.tarball(sha);
+      const file = join(tmp, "content.tar.gz");
+      writeFileSync(file, tgz);
+      const out = join(tmp, "x");
+      mkdirSync(out);
+      const r = spawnSync("tar", ["-xzf", file, "-C", out, "--no-same-owner", "--no-same-permissions"], { encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`tar: ${(r.stderr || r.error?.message || "failed").slice(0, 200)}`);
+      const tops = readdirSync(out);
+      if (tops.length !== 1 || !statSync(join(out, tops[0] as string)).isDirectory()) throw new Error(`tarball must have one top directory, got ${tops.length}`);
+      const m = /-([0-9a-f]{7,40})$/.exec(tops[0] as string);
+      if (!m || !sha.startsWith(m[1] as string)) throw new Error(`tarball top directory ${tops[0]} does not name commit ${sha}`);
+      const root = join(out, tops[0] as string);
+      if (!existsSync(join(root, "config", "project.json"))) throw new Error("content has no config/project.json");
+      loadPolicy(root);
+      loadRepo(root); // throws on malformed front matter, as CI does
+      renameSync(root, final);
+      return final;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  /** Import first; swap `current` and state.json only after the import succeeded. */
+  private importAndSwap(dir: string, target: CommitInfo): ImportResult {
+    const { ctx } = this;
+    const prev = { root: ctx.repoRoot, policy: ctx.policy, repo: ctx.repo, governance: ctx.governance };
+    let result: ImportResult;
+    try {
+      ctx.policy = loadPolicy(dir);
+      ctx.repoRoot = dir;
+      result = importRepo(ctx, "content-sync", "system:content-sync", loadRepo(dir));
+    } catch (e) {
+      Object.assign(ctx, { repoRoot: prev.root, policy: prev.policy, repo: prev.repo, governance: prev.governance });
+      throw e;
+    }
+    const { stateDir } = this.opts;
+    const link = join(stateDir, "current");
+    const tmpLink = join(stateDir, `.current-${process.pid}`);
+    rmSync(tmpLink, { force: true });
+    symlinkSync(target.sha, tmpLink);
+    renameSync(tmpLink, link);
+    const state: SyncState = { ...target, at: iso(ctx.now()) };
+    writeFileSync(join(stateDir, ".state.json.tmp"), `${JSON.stringify(state)}\n`);
+    renameSync(join(stateDir, ".state.json.tmp"), join(stateDir, "state.json"));
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor: "system:content-sync", op: "content.sync", object: target.sha, prior_state: this.currentSha, new_state: "imported", request_id: "content-sync", data: { ...result, date: target.date } });
+    this.currentSha = target.sha;
+    this.currentDate = target.date || this.currentDate;
+    this.prune();
+    return result;
+  }
+
+  private prune(): void {
+    const { stateDir } = this.opts;
+    let keep = "";
+    try {
+      keep = readlinkSync(join(stateDir, "current"));
+    } catch {
+      return;
+    }
+    const dirs = readdirSync(stateDir).filter((d) => SHA40.test(d) && d !== keep)
+      .map((d) => ({ d, t: statSync(join(stateDir, d)).mtimeMs })).sort((a, b) => b.t - a.t);
+    for (const { d } of dirs.slice(KEEP - 1)) {
+      if (resolve(stateDir, d) !== resolve(this.ctx.repoRoot)) rmSync(join(stateDir, d), { recursive: true, force: true });
+    }
+  }
+}
