@@ -1,0 +1,161 @@
+---
+// "One signature of each kind, step for step": an elliptic curve signature (BIP 340) and a hash-based one-time
+// signature (the four-chain example of FigChainSteps.astro) made and checked in two lanes, with the same four steps
+// in each: make the key, sign, what travels, verify. A fifth step marks the one-way step of each lane. Stepped (5).
+// Drawn as a strip of stations, so the picture is complete without JavaScript and nothing moves between steps.
+// Elliptic curve lane, from BIP 340, "Schnorr Signatures for secp256k1" (cited by title under Publications):
+//   "Public Key Generation": the secret key is 32 bytes, uniformly random, read as a number d; the public key is the
+//   32-byte x coordinate of the point d·G.
+//   "Default Signing": a per-signature secret number k is derived by hashing the (masked) secret key, the public key
+//   and the message; R = k·G; e = hash(bytes(R) || bytes(P) || m); the signature is bytes(R) || bytes((k + e·d) mod n),
+//   64 bytes. (The proposal's adjustments for even y coordinates are not drawn; the caption says so.)
+//   "Verification": e as above from the signature's first half; R = s·G - e·P; fail unless x(R) equals the first half.
+//   "Motivation": security proofs assume the hardness of the elliptic curve discrete logarithm problem.
+// Hash lane (bip-XXXX.md line numbers at 7bfbd444):
+//   secret values hashed into chains, the tips are the public key; reveal the node each digit names; the verifier
+//   finishes the chains and compares ................................ "WOTS Schemes" > "Informal Description", 1262-1274
+//   the specification reasons from an adversary without an efficient way to find preimages, and from a mapping
+//   that is one-way: an assumption, stated as one in both lanes ...... "WOTS+C", 1622-1623; FORS, 2540
+//   SHRINCS relies solely on the security of its hash function ....... "Motivation", 31-32
+//   stateful path at full size: 32 chains, a 514-byte one-time signature . "Stateful Parameters", 404; `wots_c_sign`, 1765
+// The digits 3 1 0 2 are the specification's example (chain-toy.ts).
+import Stepper from "./Stepper.astro";
+import { spec } from "./links.ts";
+import { CHAINS, FIRST, ROWS_DOWN, TOP } from "./chain-toy.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+  /** Number of the figure that plays the hash chains in full (FigChainSteps). */
+  chainFig?: number | string;
+}
+const { n, id = "fig-ecc-steps", chainFig } = Astro.props;
+
+if (FIRST.join("") !== "3102" || TOP !== 3) throw new Error("FigEccSteps: the hash lane is written for the digits 3 1 0 2 on chains of length four");
+
+const steps = [
+  { title: "Make the key", text: "Both start from a secret and compute the public key from it: one multiplies a curve point, the other hashes." },
+  { title: "Sign", text: "The elliptic curve signer does arithmetic with a fresh secret number; the hash-based signer reveals one value from each chain." },
+  { title: "What travels", text: "The signature goes out with the message: two 32-byte numbers in one lane, a list of hash values in the other." },
+  { title: "Verify", text: "Each verifier recomputes a value from the signature and the public key, and accepts only if it matches." },
+  { title: "The one-way step", text: "Each rests on a step assumed hard to reverse: multiplying by G in one lane, hashing in the other." },
+];
+
+// One small drawing of the four chains. `look(c, r)` names the square's role at that station.
+type Look = "plain" | "secret" | "key" | "path" | "ok" | "pub";
+const grids: Record<"key" | "sign" | "verify", (c: number, r: number) => Look> = {
+  key: (_c, r) => (r === 0 ? "secret" : r === TOP ? "pub" : "plain"),
+  sign: (c, r) => (r === FIRST[c] ? "key" : r === 0 ? "secret" : r === TOP ? "pub" : "plain"),
+  verify: (c, r) => (r === TOP ? "ok" : r === FIRST[c] ? "key" : r > FIRST[c]! ? "path" : "plain"),
+};
+const stations = [
+  { k: 1, name: "Make the key" },
+  { k: 2, name: "Sign" },
+  { k: 3, name: "What travels" },
+  { k: 4, name: "Verify" },
+] as const;
+
+const alt = "Two lanes, four stations each. Elliptic curve lane: a secret number d is multiplied by the base point G to give the point P, whose x coordinate is the 32-byte public key. "
+  + "To sign, a fresh secret number k is multiplied by G to give the point R, and the signer computes s = k + e·d, where e is a hash of R, P and the message. "
+  + "The signature is 64 bytes: the x coordinate of R, then s. The verifier computes s·G − e·P and accepts if its x coordinate equals the first half of the signature. "
+  + `Hash lane: four chains of four squares; the bottom squares are secret values and the top squares are the public key. To sign the digits ${FIRST.join(", ")}, the signer reveals the square in that row of each chain. `
+  + "The signature is those four values. The verifier hashes each one up to the top row and accepts if the four results equal the public key. "
+  + "In the last step the multiplication by G and the hash arrows are marked as the one-way steps.";
+---
+<Stepper id={id} n={n} title="One signature of each kind, step for step" steps={steps} class="fc fes">
+  <div class="fc-draw">
+    <div class="fes-grid" role="img" aria-label={alt}>
+      <span class="fes-corner"></span>
+      <p class="fes-lane">Elliptic curve signature <span>BIP 340, on the curve secp256k1</span></p>
+      <p class="fes-lane">Hash-based one-time signature <span>four chains, drawn small{chainFig !== undefined && <>; in full in Fig. {chainFig}</>}</span></p>
+
+      {stations.map((st) => (
+        <>
+          <p class="fes-k" data-on={`${st.k}-`}><span class="fes-kn">{st.k}</span>{st.name}</p>
+
+          <div class="fes-cell fes-cell--ec steps-box" data-on={`${st.k}`} data-on-keep>
+            <div class="fes-in" data-on={`${st.k}-`}>
+              <span class="fes-who">Elliptic curve</span>
+              {st.k === 1 && (
+                <div class="fes-flow">
+                  <span class="fes-box fes-box--secret"><b>d</b><small>secret number, 32 bytes</small></span>
+                  <span class="fes-op steps-box" data-on="5" data-on-keep>× G</span>
+                  <span class="fes-box fes-box--pub"><b>P = d·G</b><small>public key: its x, 32 bytes</small></span>
+                </div>
+              )}
+              {st.k === 2 && (
+                <>
+                  <div class="fes-flow">
+                    <span class="fes-box fes-box--secret"><b>k</b><small>fresh secret number</small></span>
+                    <span class="fes-op steps-box" data-on="5" data-on-keep>× G</span>
+                    <span class="fes-box"><b>R = k·G</b><small>a point</small></span>
+                  </div>
+                  <p class="fes-f"><b>s = k + e·d</b> <span>e is a hash of R, P and the message</span></p>
+                </>
+              )}
+              {st.k === 3 && (
+                <div class="fes-flow">
+                  <span class="fes-halves"><span class="fes-half fes-half--key"><b>x of R</b><small>32 bytes</small></span><span class="fes-half fes-half--key"><b>s</b><small>32 bytes</small></span></span>
+                  <span class="fes-say">the signature: 64 bytes</span>
+                </div>
+              )}
+              {st.k === 4 && (
+                <div class="fes-flow">
+                  <span class="fes-box"><b>s·G − e·P</b><small>from the signature and P</small></span>
+                  <span class="fes-op">its x =</span>
+                  <span class="fes-box fes-box--ok"><b>x of R</b><small>the signature's first half: accepted</small></span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div class="fes-cell fes-cell--hash steps-box" data-on={`${st.k}`} data-on-keep>
+            <div class="fes-in" data-on={`${st.k}-`}>
+              <span class="fes-who">Hash-based</span>
+              {st.k === 3 ? (
+                <div class="fes-flow">
+                  <span class="fes-vals">{FIRST.map((d) => <span class="fa-node fa-node--key fes-sq">{d}</span>)}</span>
+                  <span class="fes-say">the signature: 4 values here; 32 values and a counter, 514 bytes, on SHRINCS's stateful path</span>
+                </div>
+              ) : (
+                <div class="fes-flow">
+                  <span class="fes-chains">
+                    {ROWS_DOWN.map((r) => CHAINS.map((c) => {
+                      const look = grids[st.k === 1 ? "key" : st.k === 2 ? "sign" : "verify"](c, r);
+                      return <span class:list={["fa-node", "fes-sq", look === "secret" ? "chg-sq--secret" : look === "pub" ? "fes-sq--pub" : look !== "plain" && `fa-node--${look}`]}>{(look === "key" || (look === "ok" && FIRST[c] === TOP)) ? FIRST[c] : ""}</span>;
+                    }))}
+                  </span>
+                  <span class="fes-op fes-op--up steps-box" data-on="5" data-on-keep>hash ↑</span>
+                  <span class="fes-say">
+                    {st.k === 1 && <>secret values at the bottom, hashed three times; the four tips are the <b>public key</b></>}
+                    {st.k === 2 && <>digits <b>{FIRST.join(" ")}</b>: reveal the value in that row of each chain</>}
+                    {st.k === 4 && <>hash each value up to the top row; the results equal the public key: <b class="fes-okt">accepted</b></>}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      ))}
+
+      <span class="fes-corner fes-corner--end"></span>
+      <p class="fes-way" data-on="5-" data-on-hide><b>One way:</b> getting d back from P is the discrete logarithm problem, which the proofs BIP&nbsp;340 cites assume is hard.</p>
+      <p class="fes-way" data-on="5-" data-on-hide><b>One way:</b> no efficient way is known to get from a hash output back to an input, and SHRINCS's security assumes there is none.</p>
+    </div>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw chg-sw--secret" aria-hidden="true"></span>Secret</span>
+    <span><span class="fig-sw fes-sw--pub" aria-hidden="true"></span>Public key</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>In the signature</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Computed by the verifier</span>
+    <span><span class="fig-sw fig-sw--ok" aria-hidden="true"></span>Check passed</span>
+  </Fragment>
+  <Fragment slot="caption">
+    The same four steps in both families: a secret, a public key computed from it one way, a signature, and a check anyone can run.
+    Source: BIP&nbsp;340 (Public Key Generation, Default Signing, Verification), listed under <a href="#publications">Publications</a>, without its
+    adjustments for even y coordinates; the hash lane is <a href={spec("informal-description")}>the specification's four-chain example</a>,
+    with the sizes of <a href={spec("stateful-parameters")}>the stateful path</a>.
+  </Fragment>
+</Stepper>
