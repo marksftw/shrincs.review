@@ -1,0 +1,190 @@
+---
+// "One counter value, one message": the specification's state rules as a sequence of eight cards. Cards 1 to 4 are
+// the state guide's order (read, store the next value, sign, release); the specification's own rule is that the new
+// counter is in persistent storage before a signature is returned, which that order satisfies. Cards 5 and 6 show,
+// with example values, the reuse the rules exist to prevent. Cards 7 and 8 are the two cases in which a signer signs
+// statelessly instead. Stepped (8).
+// Every card has the same three slots: what durable storage holds, what the signer does, what leaves the signer.
+// Sources (bip-XXXX.md and bip-state.md line numbers at 7bfbd444; the `bip` pin has the same text):
+//   the counter is the number of signatures issued; +1 per stateful signature; never down . "On Managing State", 2979-2981
+//   managing it carefully is critical for security ........................................... 2985
+//   increment in persistent storage before returning a stateful signature .................... 2992
+//   the guide: commit the update to durable storage before the signing code is invoked ...... state.md "Store-then-Sign", 38
+//   the guide's reason: a signature made before the update could leak even if not released .. state.md, 40
+//   counters must not be backed up and restored by any mechanism ............................. 2988
+//   never the same key, the same counter and different (message, context) pairs .............. `shrincs_sign`, 3170-3172
+//   reuse lets anyone who observes the signatures forge ........ "Isn't statefulness unsafe?", 315; state.md "Problems", 16
+//   if correct state is not available (for example after restoring from a static backup) the implementation
+//   MUST refuse the stateful path and use only the stateless one ............................. 2998; 318
+//   a key pair restored from its seed can always sign statelessly; a seed backup cannot hold the state
+//                                           "Why combine stateful and stateless signatures?", 298-302; 319
+//   at the last usable counter: record exhaustion before signing with it; afterwards sign statelessly . 2993; 3173-3175
+//   a stateless signature is 5,777 bytes and needs no state .................................. "Overview", 64, 88
+//   counter c selects the leaf at depth c + 1 (so counter 3 means leaves 0 to 2 are spent) ... `shrincs_sf_leaf_select`, 3126-3127
+//   a used counter is spent whether or not the signature is ever broadcast: the rule above (3170-3172) with
+//   state.md "Fresh Addresses", 181 (re-signing and replacing a transaction as reuse risks)
+// This page's example, not from the specification: the counter values 3 and 4, messages A and B, the "older copy",
+// and the five-leaf strip. The legend says so.
+// Not shown, on purpose: a reason for "store first" beyond the guide's own; a restore as something a correct signer
+// does; loss of the key (the stateless path always remains); red; any storage product.
+import Stepper from "./Stepper.astro";
+import { spec, stateGuide } from "./links.ts";
+import { SL_SIZE, fmt, unbalancedLeaf } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-state-flow" } = Astro.props;
+
+// The example: three stateful signatures have been made, so the stored counter is 3 and leaf 3 is next.
+const BEFORE = 3;
+const AFTER = BEFORE + 1;
+const STRIP = 5; // leaves 0..4 are drawn
+type Look = "spent" | "unused" | "key";
+interface Strip { looks: Look[]; next?: number; lead?: boolean; alt: string }
+/** The strip when `spent` leaves have signed; `key` is signing now; `next` is the leaf the stored counter points at. */
+const strip = (spent: number, o: { key?: number; next?: number; alt: string }): Strip => ({
+  looks: Array.from({ length: STRIP }, (_, i) => (i === o.key ? "key" : i < spent ? "spent" : "unused")),
+  next: o.next, alt: o.alt,
+});
+const lastStrip: Strip = { looks: ["spent", "spent", "spent", "spent", "key"], lead: true, alt: "The end of the tree: every other leaf is spent and the last leaf signs." };
+
+interface Card {
+  title: string; text: string;
+  store: string; storeNote?: string;
+  strip?: Strip; does: string; paths?: boolean;
+  out: string[]; outNote?: string; ring?: boolean;
+}
+const cards: Card[] = [
+  { title: "Read the stored counter",
+    text: `The stored counter is ${BEFORE}: three stateful signatures have been made, and leaf ${BEFORE} is the next unused one.`,
+    store: `counter: ${BEFORE}`,
+    strip: strip(BEFORE, { next: BEFORE, alt: `Leaves 0, 1 and 2 are spent. Leaf ${BEFORE} is unused and marked next. Leaf 4 is unused.` }),
+    does: `Leaves 0 to 2 are spent. Leaf ${BEFORE} is next.`, out: [] },
+  { title: "Store the next value first",
+    text: `Before signing, the signer writes ${AFTER} to durable storage and makes sure the write is committed.`,
+    store: `counter: ${AFTER}`, storeNote: "written and committed",
+    strip: strip(BEFORE, { next: BEFORE, alt: `Leaves 0, 1 and 2 are spent. Leaf ${BEFORE} is still unused and marked next.` }),
+    does: "Not signed yet.", out: [] },
+  { title: "Sign with the old value",
+    text: `Only then does it sign the message, using leaf ${BEFORE}.`,
+    store: `counter: ${AFTER}`,
+    strip: strip(BEFORE, { key: BEFORE, alt: `Leaves 0, 1 and 2 are spent. Leaf ${BEFORE} is signing now.` }),
+    does: `Leaf ${BEFORE} signs message A.`, out: [] },
+  { title: "Release the signature",
+    text: `The signature leaves the signer, and leaf ${BEFORE} is spent for good, whatever happens to the transaction.`,
+    store: `counter: ${AFTER}`,
+    strip: strip(AFTER, { alt: `Leaves 0, 1, 2 and ${BEFORE} are spent. Leaf 4 is unused.` }),
+    does: `Leaf ${BEFORE} is spent for good.`, out: [`signature: leaf ${BEFORE}, message A`] },
+  { title: "A restored copy rewinds it",
+    text: `Now suppose the stored counter is replaced by an older copy and reads ${BEFORE} again, although leaf ${BEFORE} has already signed.`,
+    store: `counter: ${BEFORE}`, storeNote: "an older copy, put back",
+    strip: strip(AFTER, { next: BEFORE, alt: `Leaves 0, 1, 2 and ${BEFORE} are spent, yet leaf ${BEFORE} is marked next.` }),
+    does: `Leaf ${BEFORE} has signed, yet it is marked next.`, out: [] },
+  { title: "Same leaf, a different message",
+    text: `The signer signs a different message with leaf ${BEFORE}, and anyone who sees both signatures can forge more.`,
+    store: `counter: ${AFTER}`,
+    strip: strip(BEFORE, { key: BEFORE, alt: `Leaves 0, 1 and 2 are spent. Leaf ${BEFORE} is signing for the second time.` }),
+    does: `Leaf ${BEFORE} signs message B.`, out: [`leaf ${BEFORE}, message A`, `leaf ${BEFORE}, message B`], ring: true, outNote: "Anyone who sees both can forge." },
+  { title: "No trusted counter: sign statelessly",
+    text: "A signer that cannot be sure of its counter must refuse the stateful path and sign statelessly, which every key can always do.",
+    store: "counter: ?", storeNote: "lost, or not to be trusted",
+    paths: true, does: "", out: [`stateless signature: ${fmt(SL_SIZE)} bytes, no counter`] },
+  { title: "At the last leaf",
+    text: "Before using its last leaf a signer records that the tree is used up, and from then on it signs statelessly.",
+    store: "used up", storeNote: "recorded before signing",
+    strip: lastStrip, does: "The last leaf signs. Stateless from now on.", out: ["last stateful signature"] },
+];
+const groups = [
+  { key: "order", head: "The order that keeps the rule", note: "", from: 0, to: 4 },
+  { key: "reuse", head: "What the rule prevents", note: "the rules forbid this", from: 4, to: 6 },
+  { key: "stateless", head: "When the signer signs statelessly instead", note: "", from: 6, to: 8 },
+];
+const steps = cards.map((c) => ({ title: c.title, text: c.text }));
+
+// ---- Self-checks: the example must follow the leaf-selection rule and the cards must tell one consistent story.
+if (unbalancedLeaf(BEFORE, 255)!.depth !== BEFORE + 1 || AFTER !== BEFORE + 1) throw new Error("FigStateFlow: the example counter does not select the leaf the cards name");
+const spentIn = (c: Card) => (c.strip ? c.strip.looks.filter((l) => l === "spent").length : -1);
+if (spentIn(cards[0]!) !== BEFORE || spentIn(cards[1]!) !== BEFORE || spentIn(cards[2]!) !== BEFORE || spentIn(cards[3]!) !== AFTER || spentIn(cards[4]!) !== AFTER) throw new Error("FigStateFlow: the spent leaves do not follow the story");
+if (cards[2]!.strip!.looks[BEFORE] !== "key" || cards[5]!.strip!.looks[BEFORE] !== "key" || cards[4]!.strip!.next !== BEFORE || cards[4]!.strip!.looks[BEFORE] !== "spent") throw new Error("FigStateFlow: leaf 3 must sign in cards 3 and 6 and be spent but marked next in card 5");
+// Store before sign: the stored value is already the next one in the card where the leaf signs.
+if (cards[1]!.store !== `counter: ${AFTER}` || cards[2]!.store !== `counter: ${AFTER}` || cards[5]!.store !== `counter: ${AFTER}` || cards[4]!.store !== `counter: ${BEFORE}`) throw new Error("FigStateFlow: the stored values do not follow store-then-sign");
+if (cards.length !== 8 || groups.reduce((sum, g) => sum + g.to - g.from, 0) !== cards.length) throw new Error("FigStateFlow: card count is inconsistent");
+---
+<Stepper id={id} n={n} title="One counter value, one message" steps={steps} class="fsf">
+  <div class="fe">
+    <div class="fsf-groups">
+      {groups.map((g) => (
+        <div class:list={["fsf-group", `fsf-group--${g.key}`]}>
+          <p class="fe-h">{g.head}{g.note && <span class="fsf-tag">{g.note}</span>}</p>
+          <div class="fsf-wrap">
+          <div class="fsf-lanes" aria-hidden="true"><span></span><span class="fe-label">Storage</span><span class="fe-label">Signer</span><span class="fe-label">Out</span></div>
+          <ol class="fsf-cards" role="list">
+            {cards.slice(g.from, g.to).map((c, i) => {
+              const k = g.from + i + 1;
+              return (
+                <li class="fsf-card" data-fsf={k}>
+                  <div class="fsf-in" data-on={`${k}-`}>
+                    <p class="fsf-t"><span class="fsf-num">{k}</span><span>{c.title}</span></p>
+                    <div class="fsf-slot">
+                      <span class="fe-label">Storage</span>
+                      <span class="fsf-body"><span class="fsf-store">{c.store}</span>{c.storeNote && <span class="fsf-sub">{c.storeNote}</span>}</span>
+                    </div>
+                    <div class="fsf-slot">
+                      <span class="fe-label">Signer</span>
+                      <span class="fsf-body">
+                        {c.strip && (
+                          <span class="fsf-strip" role="img" aria-label={c.strip.alt}>
+                            {c.strip.lead && <span class="fsf-lf fsf-lf--lead">…</span>}
+                            {c.strip.looks.map((look, j) => (
+                              <span class="fsf-lf">
+                                <span class:list={["fe-leaf", "fe-leaf--sm", look === "unused" && "fe-leaf--unused", look === "key" && "fe-leaf--key"]}>{c.strip!.lead ? "" : j}</span>
+                                {c.strip!.next === j && <span class="fsf-next">next</span>}
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                        {c.paths && (
+                          <span class="fsf-paths">
+                            <span class="fsf-path fsf-path--no"><span class="fsf-path-n">stateful path</span><span class="fsf-sub">refuse</span></span>
+                            <svg class="fsf-arrow" viewBox="0 0 12 14" width="12" height="14" aria-hidden="true" focusable="false"><path class="fg-edge" d="M6 0v12.5M1.5 8 6 12.5 10.5 8" /></svg>
+                            <span class="fsf-path fsf-path--yes"><span class="fsf-path-n">stateless path</span><span class="fsf-sub">signs</span></span>
+                          </span>
+                        )}
+                        {c.does && <span class="fsf-does">{c.does}</span>}
+                      </span>
+                    </div>
+                    <div class="fsf-slot">
+                      <span class="fe-label">Out</span>
+                      <span class="fsf-body">
+                        {c.out.length === 0 && <span class="fsf-none">nothing yet</span>}
+                        {c.out.length > 0 && <span class:list={["fsf-tokens", c.ring && "is-ring"]}>{c.out.map((t) => <span class="fsf-token">{t}</span>)}</span>}
+                        {c.outNote && <span class="fsf-does fsf-warn">{c.outNote}</span>}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Leaf or path signing now</span>
+    <span><span class="fig-sw fig-sw--spent" aria-hidden="true"></span>Spent leaf</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Unused leaf</span>
+    <span><span class="fig-sw fe-sw--ring" aria-hidden="true"></span>Two signatures from one leaf: enough to forge</span>
+    <span>Example values: counters 3 and 4, messages A and B, the older copy. Cards 5 and 6 show what the rules forbid.</span>
+  </Fragment>
+  <Fragment slot="caption">
+    One counter value signs one message: the next value is stored before signing, and a signer that cannot trust its counter signs statelessly.
+    Source: cards 1 to 4 follow the state guide's order, <a href={stateGuide("store-then-sign")}>store, then sign</a>; cards 5 and 6 show, with example
+    values, <a href={spec("isnt-statefulness-unsafe")}>the reuse the rules exist to prevent</a>; the rules are in <a href={spec("on-managing-state")}>On Managing State</a>.
+  </Fragment>
+</Stepper>
