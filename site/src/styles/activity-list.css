@@ -1,0 +1,29 @@
+/* The activity table on a phone (components/ActivityList.astro: /board/, /activity/ and its per-type pages).
+   From 641px it is the shared table of global.css and pages-board.css; nothing here applies. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* On a phone the five columns do not fit, and a table dragged sideways shows only times and names. Each event
+     becomes a short entry instead, in the order of the columns: the time and the actor on one quiet line, then what
+     happened, then the object it happened to with the detail. Nothing is cut off and nothing scrolls sideways. The
+     table keeps its roles in the markup, so it stays a table for screen readers. */
+  @media (max-width: 640px) {
+    /* The box stays the table's scroll box (it has the keyboard focus and the label); it just has nothing to scroll. */
+    .table-scroll.ac-scroll { border: 0; border-top: 1px solid var(--color-line); border-radius: 0; background: transparent; }
+    .table-scroll.ac-scroll > table.bd-table { display: block; min-width: 0; }
+    .ac-scroll thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .ac-scroll tbody { display: block; }
+    /* Each entry is running text: the cells are inline, the actor is set at the right edge of the first line, and
+       the action is a line of its own. A long detail wraps like a sentence. */
+    .ac-scroll tbody tr { display: flow-root; padding: 11px 0 12px; border-bottom: 1px solid var(--color-line); }
+    .ac-scroll tbody tr > td, .table-scroll.ac-scroll tbody tr:hover > td { display: inline; padding: 0; border: 0; background: transparent; }
+    .ac-scroll td:is(.ac-time, .ac-actor) { font-family: var(--font-mono); font-size: 13px; line-height: 22px; color: var(--color-muted); }
+    .ac-scroll tbody tr > td.ac-actor { float: right; max-width: 100%; margin-left: 12px; white-space: normal; overflow-wrap: anywhere; }
+    .ac-scroll tbody tr > td.ac-action { display: block; clear: both; margin: 1px 0 2px; font-weight: 500; overflow-wrap: anywhere; }
+    .ac-scroll td.ac-object { margin-right: 6px; }
+    .ac-scroll td.ac-detail { color: var(--color-muted); overflow-wrap: anywhere; }
+    /* Both links of an entry are 44px targets; the padding is taken back by the margin, so no line moves. (Stated
+       here with the table's own classes, so no narrower rule for identifier links in tables can make them shorter.) */
+    .table-scroll.ac-scroll > table.bd-table td:is(.ac-object, .ac-actor) > a { display: inline-block; padding: 11px 0; margin: -11px 0; }
+  }
+}

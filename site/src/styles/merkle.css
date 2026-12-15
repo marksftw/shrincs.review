@@ -1,0 +1,39 @@
+/* Fig. 1, the Merkle tree (components/MerkleHero.astro, public/js/merkle-hero.js). The frame and the drawing
+   classes come from figure.css; this file holds only what is particular to this figure. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* The drawing keeps its proportions and never grows past the mockup's size: in a wide column it is centred, not
+     enlarged. The frame may shrink this box (the home hero caps the figure to the viewport); the SVG fills whatever
+     box it gets and stays centred in it. */
+  .mh .fig-body { position: relative; flex: 0 1 auto; width: 100%; aspect-ratio: 540 / 446; max-height: 486px; padding: 0; }
+  .mh .fig-body > svg { position: absolute; left: 0; top: 8px; width: 100%; height: calc(100% - 16px); }
+
+  /* State changes fade over a quarter of a second so nothing jumps. */
+  .mh .fg-node, .mh .fg-edge { transition: fill 0.25s ease, stroke 0.25s ease, stroke-width 0.25s ease, opacity 0.25s ease; }
+  .mh .fg-text { font-size: 13px; transition: fill 0.25s ease, opacity 0.25s ease; }
+  .mh-leaf { dominant-baseline: hanging; }
+  .mh-root--stack { display: none; }
+
+  /* The readout always takes the room of its longest text, so the panel keeps one height through the whole sequence. */
+  .mh-line { display: grid; }
+  .mh-line > * { grid-area: 1 / 1; min-width: 0; }
+  .mh-sizer { visibility: hidden; }
+  .mh .fig-readout > .mh-line:first-child { color: var(--color-accent-text); }
+
+  /* Source links in this caption stay quiet: the caption's own colour, underlined. */
+  .mh .fig-cap a { color: inherit; text-decoration-color: var(--color-graphic); }
+  .mh .fig-cap a:hover { color: var(--color-ink); text-decoration-color: currentColor; }
+
+  /* Narrow screens scale the drawing down, which would shrink 13-unit labels below 11px. Larger labels in SVG
+     units keep the rendered text between about 11px and 15px; on phones the root label also breaks onto two lines
+     so it still fits beside the root. */
+  @media (max-width: 560px) { .mh .fg-text { font-size: 16px; } }
+  @media (max-width: 640px) { .mh .fig-cap a { padding-block: 3px; } }
+  @media (max-width: 440px) {
+    .mh .fg-text { font-size: 19px; }
+    .mh-root--line { display: none; }
+    .mh-root--stack { display: inline; }
+  }
+  @media (prefers-reduced-motion: reduce) { .mh .fg-node, .mh .fg-edge, .mh .fg-text { transition: none; } }
+}
