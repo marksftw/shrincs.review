@@ -1,0 +1,10 @@
+---
+// A finding/task/node state, always as text (REQ-1314). One neutral outlined tag. Colour is a secondary cue and
+// is kept to two cases: green for verified or ok, red for a critical failure of the service or of an integrity check.
+interface Props { state: string; prefix?: string }
+const { state, prefix = "State" } = Astro.props;
+const good = ["accepted", "verified", "ok", "operational", "matched"];
+const bad = ["down", "mismatched"];
+const cls = good.includes(state) ? "tag-good" : bad.includes(state) ? "tag-bad" : "tag-state";
+---
+<span class={`tag ${cls}`} data-state={state}><span class="sr-only">{prefix}: </span>{state}</span>
