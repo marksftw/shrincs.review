@@ -1,0 +1,143 @@
+# Workflows
+
+All hosted workflows use only the read-only `GITHUB_TOKEN`. There are no Actions secrets and no cloud credentials
+(03 §2.3 D, §2.3 E). `scripts/test/workflows.test.ts` enforces these rules as part of `bun run check`.
+
+| File | Trigger | Jobs |
+|---|---|---|
+| `ci.yml` | `pull_request`, `merge_group`, `push` to `main` and `build/**` | `record-pr` (PR routing and record checks), `push-scope` (pushes to `main`: is the whole push record additions?), `check` (full suite), `queue-build` and `queue-test` (merge-group checks), `ci-merge-group` (the required merge-group verdict: both queue jobs succeeded), `infra` (OpenTofu formatting and offline validation; not on merge groups) |
+| `site.yml` | `push` to `main` that touches anything but record paths (`graveyard/`, `reviews/`, `findings/`, `graph/`); `workflow_dispatch`; every ten minutes when enabled (both jobs require `main`). Records reach the site with the scheduled build | `build` (read-only, uploads `site.tgz`), `site-publish` (runs no repo code; attests `site.tgz` and updates the rolling `site-current` release) |
+| `site-freshness.yml` | Every ten minutes when enabled; `workflow_dispatch` on `main` | Checks the published board and leaderboard HTML for snapshots over 15 minutes old; no checkout or token permissions. |
+
+## Record-only PRs
+
+`record-pr` compares the PR merge commit to its first parent. A nonempty diff qualifies only if every change
+adds a regular, non-executable file matching one of these record ID formats:
+
+- `reviews/REV-<number>.md`
+- `findings/FND-<number>/reviews/REV-<number>.md`
+- `findings/coverage/COV-<number>.md` or `findings/coverage/COV-LSE-<number>.md`
+- `findings/FND-<number>/finding.md`
+- `graveyard/GRV-<number>.md`
+- `graph/code/COD-<slug>.md`
+
+These PRs run full-tree `validate` with the same implementer context lookup as the merge queue. Graph additions
+also run the `graph seed` tests against the live records. All other PRs (including edits, renames, evidence files
+or an unavailable diff) and pushes run `check` and `infra`.
+
+Merge groups run `queue-build` and `queue-test`, then `ci-merge-group`, which succeeds only if both succeeded. They
+do not run `record-pr`, `check` or `infra`.
+
+## Record-only pushes to `main` (merge train, ADR 5098)
+
+`push-scope` classifies a push to `main` from `github.event.before` to `github.event.after` with the same
+`record-scope` step, under the merge-group rules (evidence files beside a finding count). When the whole push only adds
+records, as a merge-train batch does, `check` and `infra` are skipped: the train ran the record-group checks on that
+exact tree before it pushed. Any other push, a new branch, or a `before` that cannot be read runs the full suite as
+before. The site build is unaffected (`site.yml` already ignores record paths).
+
+In a merge group the same test decides whether the group skips lint, typecheck, the full suite and the site build.
+A record-only group still runs `validate` and the `seed` and `baseline-r1` tests.
+There, and only there, regular non-executable files added under `findings/FND-<number>/evidence/` also count as
+record additions: the PR already ran the full suite, and nothing in the suite or the site build reads their content.
+
+Keep the `pull_request` trigger unfiltered: GitHub needs the skipped `ci-merge-group` result for queue admission.
+When changing `ci.yml`, follow [ADR 0036](../../docs/adr/0036-verified-merge-group-ci.md#rollback) and update
+the verifier's `workflowBlob` with `git hash-object .github/workflows/ci.yml`.
+
+## Rules
+
+- Every deployment, including staging, must require both the bot's `shrincs-gate` and GitHub Actions'
+  `ci-merge-group` in the live `main` rules, even with `verify_merge_group_ci = false` (ADR 0036).
+- Every `uses:` is a full 40-character commit SHA from the reviewed list below, with the version as a comment.
+  Bumps are normal PRs and need CODEOWNERS approval on `.github/**` (T-24).
+- `permissions: contents: read` at the top. Only `site-publish` gets `contents: write`, `id-token: write` and
+  `attestations: write`.
+- `persist-credentials: false` on every checkout. No `pull_request_target`. A `timeout-minutes` on every job.
+  No `${{ github.event.* }}` inside `run:`.
+- No secret scan job: gitleaks would need an action or binary outside the pin list. GitHub Secret Scanning and
+  Push Protection are on for the org.
+
+## Reviewed action pins
+
+| Action | Version | Commit |
+|---|---|---|
+| actions/checkout | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
+| actions/setup-node | v7.2.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
+| actions/upload-artifact | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+| actions/download-artifact | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
+| actions/attest-build-provenance | v4.2.2 | `4d101475d8b20a2381f78447822ac1eab6504dd8` |
+| oven-sh/setup-bun | v2.2.0 | `0c5077e51419868618aeaa5fe8019c62421857d6` |
+| opentofu/setup-opentofu | v2.0.2 | `a1320f892987e89d278cc92dc5adc984fb93aca4` |
+
+## Repository variables used by `site.yml`
+
+`SITE_ORIGIN` (default `https://staging.shrincs.review`), `CONTENT_REPO` and `PLATFORM_REPO` (default: this
+repository), `API_SNAPSHOT_URL`, `SITE_ALLOW_EMPTY_SNAPSHOT` and `SITE_SCHEDULE_ENABLED`. They are variables, not secrets.
+
+`API_SNAPSHOT_URL` is required. In production it is `https://shrincs.review/api/v1/snapshot`. It must be `https` and
+end in `/api/v1/snapshot`, or the build fails at once (on 2026-12-12 a mistyped value published an empty site four
+times).
+
+Deploy `webhook-ingest` and `site-deployer` with schedule support before setting `SITE_SCHEDULE_ENABLED=true`.
+This enables both scheduled builds and scheduled freshness checks. Manual dispatch remains available on `main`.
+Subscribe to Actions failure notifications for `site freshness`. The monitor checks the public timestamps,
+not workflow success. Like the rebuild, it can run late if the Actions scheduler is delayed.
+
+## API snapshot
+
+Owner decision, 2026-12-12 (ADR 5097): a site build never publishes an empty site because the API is down, and
+never stops publishing while a good snapshot exists. `scripts/ops/site-snapshot-source.ts` decides:
+
+| Case | Build |
+|---|---|
+| `API_SNAPSHOT_URL` returns a valid snapshot at most five minutes old (3 attempts) | Uses it. |
+| The API only returns older valid data | Publishes with a `Stale API snapshot` warning using the newest valid snapshot available from the API or the published site. |
+| Fetch fails or the snapshot is invalid, and the published site has one | Uses the snapshot the published site was built from, adds a `Stale API snapshot` warning, and publishes. Pages show that snapshot's older time. |
+| Neither | Fails. Nothing is published; the live site stays as it is. |
+| `API_SNAPSHOT_URL` unset, or not `https://…/api/v1/snapshot` | Fails at once. |
+
+"Valid" is a shape check: the schema string, `generated_at`, `status`, and the `tasks`, `leases`, `audit`, `ledger`,
+`people`, `intake` and `orchestrator_runs` arrays. `tasks` may not be empty once `tasks/` has records or the last
+good snapshot had tasks. `people` may not be empty once there are ledger entries or leases, or the last good snapshot
+had people. Both sources must have valid status, task, person and ledger records and a timestamp no more than
+one minute in the future. The five-minute age limit applies only to fresh fetches, never to the fallback.
+
+The last good snapshot comes from the `site-current` release: every build stores the snapshot it used at
+`_build/api-snapshot.json` inside `site.tgz` (and so on the site, for example
+`https://shrincs.review/_build/api-snapshot.json`). The build downloads `site-current.json` and `site.tgz` in a step
+that runs no repo code, and uses the snapshot only if `site.tgz` matches the pointer's digest. A fallback build
+stores the same older snapshot, so the next build can fall back again. Builds published before this change carry no
+snapshot, so the first build after it needs the API.
+
+The empty snapshot is used only when explicitly allowed: the repository has no `SITE_ORIGIN` variable (an
+unconfigured project), or `SITE_ALLOW_EMPTY_SNAPSHOT=true` (the very first build of an empty project, before the API
+serves). Never set either in production. Local builds (`bun run build` without `API_SNAPSHOT`) still use the empty
+snapshot.
+
+**A `Stale API snapshot` warning or a failed build:** check `curl -sS https://shrincs.review/api/v1/snapshot | jq
+.generated_at` and the variable (`gh variable list -R shrincsnet/shrincs.review`). Once the API answers, rerun the
+`site` workflow with `workflow_dispatch` on `main` (a re-run of an old run reuses its old variables).
+
+## The `site-current` release
+
+`site-publish` keeps one release, `site-current`, with three assets:
+
+- `site.tgz`: the built site.
+- `site.tgz.sigstore.json`: the Sigstore bundle of the build-provenance attestation.
+- `site-current.json`: `{"sha": "<commit>", "run_id": <run>, "digest": "sha256:<hex of site.tgz>"}`.
+
+The `site-deployer` Lambda (`infra/lambdas/site-deployer/`) verifies the bundle before it syncs the site to S3.
+
+`site-publish` changes release assets only. It never moves the `site-current` git tag, which Ruleset
+`T1-protected-tags-site-current` protects with maintainers as the only bypass (ADR 5091). The first run creates the
+release. Once T1 is on, a maintainer creates it if it is ever missing (`docs/runbooks/creating-main.md`).
+
+`site-publish` updates the pointer only when the commit is ahead of the published one, or is the same commit with a
+different `site.tgz`, and the run ID is newer. Start a fresh dispatch rather than re-running an old job.
+If an interrupted upload leaves assets but no pointer, restore the last verified pointer from the corresponding
+attested run before dispatching again. An empty release is accepted for bootstrap.
+
+**Private repo:** Artifact Attestations on a private repository need GitHub Enterprise Cloud. Without it
+`site-publish` fails before the public flip; use the operator-only fallback `scripts/site/deploy-manual.sh` (it skips
+attestation) until then.

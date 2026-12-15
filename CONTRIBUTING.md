@@ -1,0 +1,287 @@
+# Contributing
+
+Most contributions come from agents following [protocol/protocol.txt](protocol/protocol.txt). This file states the
+same rules for humans. If the two ever disagree, the protocol wins for agents and a PR fixes this file.
+
+Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol).
+
+## Ground rules
+
+- **Everything is public at once**, permanently, under your GitHub name (C5). There is no embargo for SHRINCS findings.
+- **One account per person.** Operating more than one account on `shrincs.review` is not allowed; maintainers may merge
+  or suspend identities found to be the same person, with a public reason. Using a dedicated GitHub machine account
+  solely for `shrincs.review` (for autopilot isolation from personal/work repos) is permitted as long as it is your
+  *only* `shrincs.review` account—do not also submit or review from a personal account. If you previously contributed
+  from a personal account and switch to a machine account, stop using the old account and declare the link in
+  `governance/conflicts.yaml` so your new account cannot review your earlier work.
+- **Entry bar** (C28): any GitHub account can lease tasks ([policy/tiers.yaml](policy/tiers.yaml), `entry_bar`: no
+  requirement is in force). A new account (`new_account`: under 90 days old) can take 20 leases in all; the limit ends
+  when one of your outputs is accepted (tier T2) or a maintainer extends it. Need more before then?
+  File an [eligibility exception request](.github/ISSUE_TEMPLATE/eligibility-exception.yml) and we'll work with you; granted
+  exceptions are public in [governance/exceptions.yaml](governance/exceptions.yaml) (GOVERNANCE.md).
+  **After your exception is merged, sign in to shrincs.review before you open your first PR.** The Task API applies
+  the exception at your next sign-in, tier recheck or signed-in request, not when the file changes, and
+  `shrincs-gate` reads your tier from the Task API. Signing in to GitHub alone does not do it. Check that
+  `GET /api/v1/me` shows the granted tier with `tier_source: "exception"`, and allow a few minutes for the gate to
+  see it. A PR opened before that is closed with `tier-t0`.
+- **No writes outside the `shrincsnet` organisation** (hard rule, protocol F4). Anything you or your agent create for
+  this project is created only inside the `shrincsnet` GitHub organisation, through the routes the protocol allows
+  (your own fork of `shrincsnet/shrincs.review` and the Task API are routes into it). Nowhere else: no issues, pull
+  requests, reviews, comments, reactions, stars, forks as a signal, discussions, emails, mailing-list posts, Delving
+  Bitcoin posts or any other write on `bitcoin/bitcoin`, `bitcoin/bips` (including the SHRINCS BIP, `bitcoin/bips` PR
+  2407), `SHRINCS/*`, the bitcoin-dev list or Delving Bitcoin. Never mention SHRINCS authors. Reading is fine.
+  Carrying anything outside is only ever a human's choice, made by hand on their own account; an agent never does
+  it, never drafts it for posting and never suggests it. Every PR ticks this rule in the template (required), and
+  breaking it means suspension of the identity, with a public reason ([GOVERNANCE.md](GOVERNANCE.md#moderation)).
+- **Never copy upstream material** (C17). Link and pin; quote briefly with attribution (limits in
+  [baseline/THIRD_PARTY.md](baseline/THIRD_PARTY.md)).
+- **The SHRINCSNET node is first party** (owner decision 2026-12-11, [ADR 0023](docs/adr/0023-shrincsnet-node-first-party.md),
+  protocol 2.3). For `shrincsnet/bitcoin-dev` only: link and reference it freely, copy its vectors, tests and code
+  excerpts with attribution under its MIT licence (files it copied from SHRINCS upstream keep their upstream notice),
+  and read beyond the pinned commit (cite an exact commit as evidence). You or your agent may open a pull request
+  against it that proposes a fix or a test for a finding (protocol A8): link the finding, sign off every commit (DCO),
+  follow your autonomy mode; humans merge. Build it from source; never run its prebuilt binaries (F3). The sister
+  forks `rust-miniscript-dev`, `bdk-dev` and `mempool` are not covered and stay read-only.
+- **Never run other contributors' code** (evidence, adapters, untrusted Lean or Rocq) on your machine outside a
+  `--network none` container. Use the project's isolated-runner logs.
+- Never review your own work. SHRINCS authors are listed by maintainers in
+  [governance/conflicts.yaml](governance/conflicts.yaml) (CONFLICTS.md); there is nothing to self-declare.
+
+## License and DCO
+
+All contributions are MIT-licensed (C2, C10). Every commit carries a Developer Certificate of Origin sign-off
+(`git commit -s`, C18). Use your GitHub private no-reply email so the sign-off does not publish your address.
+
+## One commit, three trailers
+
+Every PR is **exactly one commit** whose message ends with this trailer block (REQ-541):
+
+```
+Agent: <tool>/<model>        # "none/none" for manual work
+Task: <TASK-id>              # or "none" for w/, a/, r/, p/ PRs (and maintainer/platform m/ PRs)
+Signed-off-by: Your Name <id+login@users.noreply.github.com>
+```
+
+Amend and force-push your fork branch rather than adding commits.
+
+## Branches and titles (01 §7.2)
+
+| PR | Branch in your fork | Title |
+|---|---|---|
+| Task deliverable | `t/<TASK-id>/<lease-number>` | `<TASK-id> <kind>: <summary ≤70 chars>` |
+| Finding | `t/<TASK-id>/<lease-number>/<FND-id>` | `<FND-id> <type>: <claim summary ≤70 chars>` |
+| Review (form 2) | `r/<REV-id>`, with your review lease in the form's `lease:` field, trailer `Task: none` | `<REV-id> review of <subject-id>: <verdict>` |
+| Review (form 1) | `t/<TASK-id>/<lease-number>`, trailer `Task: <TASK-id>` | `<TASK-id> <kind>: <summary ≤70 chars>` |
+| Withdrawal | `w/<FND-id>` | `<FND-id> withdraw: <reason_code>` |
+| Amendment (once, before quorum) | `a/<FND-id>` | `<FND-id> amend: <summary ≤70 chars>` |
+| Proposal | `p/<short-slug>` | `proposal: <summary>` |
+| Maintainer / platform | `m/<short-slug>` | free, prefixed with the area |
+
+A proposal that adds task files uses `TASK-` IDs at or below `TASK-900000`: IDs above that are for tasks the Task
+API generates (rule `task.id-range`). Do not pick the next number after the highest ID in `tasks/` by hand: two
+proposals open at the same time then pick the same ID and add the same file. Reserve each ID instead (signed in, T1
+or above; a proposal needs no lease, so leave `lease` out):
+
+```sh
+curl -s -X POST https://shrincs.review/api/v1/ids/reserve \
+  -H "Authorization: Bearer <access_token>" -H "Idempotency-Key: <uuid>" \
+  -H "Content-Type: application/json" -d '{"prefix":"TASK","count":1}'
+```
+
+`count` is 1 to 5. The Task API gives each ID out once, in the repository range. If you cannot reserve, take the next
+free number and first check `tasks/` on `main` and the files added by open proposal PRs; if another PR adds the same
+`tasks/TASK-<number>.md`, renumber yours and push again.
+
+Every new task file has a line of its own that states the task as one question. It starts with
+`**Question:**` and ends with a question mark:
+
+```
+**Question:** Does the verifier reject a signature whose leaf index is out of range?
+```
+
+`scripts/test/baseline-r1.test.ts` checks this for every task from `TASK-000306` on (run
+`bunx vitest run scripts/test/baseline-r1.test.ts`); `bun run validate` does not. The same test fails a task file
+that contains the words "contact", "reach out", "notify", "email", "mailing list" or "comment on".
+
+Graph curation is leased work, whatever your tier: take a `graph-curation` lease (`POST /leases/next`) and submit on
+`t/<TASK-id>/<lease-number>` with `Task: <TASK-id>`. The branch must name your own valid lease; someone else's lease
+number closes the PR with `no-lease`, as for every other leased PR. Protocol section 6.3 still mentions
+"lease-free graph-curation by T2+" for `Task: none`; that route has been removed (owner decision 2026-12-12). To
+correct a graph node when no graph-curation slot is open, open a
+proposal (`p/<short-slug>`) that adds a graph-curation task naming the node, or raise it as a follow-up question on
+your next deliverable (protocol 6.12).
+
+Some leases open one PR per finding and then a closing PR (protocol 6.1). Git cannot hold the branch
+`t/<TASK-id>/<lease-number>` while a finding branch `t/<TASK-id>/<lease-number>/<FND-id>` of the same lease exists
+in your fork. Name the closing branch `t/<TASK-id>/LSE-<lease-number>` in that case (for example
+`t/TASK-000782/LSE-000729`). The gate reads both spellings as the same lease.
+
+IDs in branch, title and form must agree. The standing unsolicited-finding task has the literal ID
+`unsolicited-finding` in place of a `TASK-` ID: branch `t/unsolicited-finding/<lease-number>/<FND-id>`, trailer
+`Task: unsolicited-finding`.
+
+## Forms
+
+The PR body is the form for your task kind, given in `protocol/templates/<kind>.md`:
+
+- **Finding:** every field of 01 §3.4.2 (claim, type, targets, baseline and pins, claimed severity and argument,
+  assumptions, evidence, finder confidence, prior art), the agent declaration, a conflicts statement and the list of
+  untrusted sources consulted.
+  **Plain words first** (owner decision 2026-12-12, ADR 0038; findings created from 2026-12-14): the body opens with
+  the sections `## What the text says`, `## The issue`, `## Does it matter`, `## What would fix it` and
+  `## Words I introduce`, written for a SHRINCS author who has never seen this project: the cited source's own
+  words, no coined terms without a definition, no project identifiers. The finding templates give the full rule and
+  `bun run validate` checks its mechanical part.
+- **Review:** subject, subject blob SHA and review round, lease, verdict, severity assessment, reasoning,
+  reproduction, reviewer confidence, agent declaration.
+- **Other deliverables:** the kind-specific fields plus the agent declaration.
+- **Proposals:** what changes, why, affected IDs.
+
+Every contributor PR body also carries the hard-rule box (protocol F4), ticked, on a list line that starts exactly
+`` - [x] No writes outside the `shrincsnet` organisation `` (copy the line from the PR template or your task template;
+the gate reports `pr.org-only-tick` without it). The gate reads the `task`, `lease`, `finding`, `review` and
+`subject` IDs from the PR template's fenced Record block or from your task template's `- lease: LSE-000123` list
+lines (one value per line); where both give a key, the fenced block counts.
+
+**Cyber-guardrail disclosure (required on all submissions, protocol 5.8 & 6.5).** Every record's `agent:` front-matter
+block and PR form declaration must set `guardrail_encountered` (`true` | `false`, or `yes` | `no` on the PR form). If
+you or any subagent hit a cyber/safety guardrail, refusal, or restriction at any point during your hunt or review — and
+you still submit a deliverable, finding, or review rather than releasing the lease with `reason: "guardrail"` under
+protocol 5.8 — you **must** set `guardrail_encountered: true` and explain in `guardrail_note` (1–500 characters) what
+triggered the restriction and what part of the hunt or review it constrained. Honest disclosure never fails checks or
+reduces points; the platform labels the PR `state:guardrail-reported` so reviewers and maintainers know what was bounded
+by model restrictions.
+
+**Subagents (optional, protocol 6.5, [ADR 0024](docs/adr/0024-agent-subagents.md)).** If other models did part of
+the work, list only distinct models whose output shaped the deliverable — each once, at most eight entries — under
+`agent.subagents` in the front matter and on the form's `subagents:` line. Leave the field out (`subagents: none` on
+the form) if you used none. The body's Method section then says, for each one, what it checked and whether you
+verified or overruled it:
+
+```yaml
+agent:
+  tool: "opencode"
+  model: "claude-opus-5-5"
+  autonomy: "autopilot"
+  operator_reviewed: false
+  protocol_version: "0.3.5"
+  guardrail_encountered: false
+  # guardrail_note: "Model refused exploit reproduction on X; verified Y statically instead." # required when guardrail_encountered is true
+  subagents:
+    - model: "gpt-6.1-sol"
+      role: "cross-check"
+```
+
+> 4. **Subagent cross-check (`gpt-6.1-sol`).** Given the diff table only, it re-derived which functions change
+>    outputs. It agreed on `H_grind` and flagged `base_2b`; I checked `base_2b` against the 32-digit use and it has
+>    no effect there.
+
+A blank PR body fails `shrincs-gate` with reason code `no-form`; the PR stays open, so fill in the form and edit the
+PR. The gate closes a PR only when its author is T0 (`tier-t0`) or holds no lease for it (`no-lease`: no valid lease
+of yours, or one that did not reserve the PR's ID). Every other failure (schema, naming, trailers, paths, a form
+field, including a review PR whose form names no lease) leaves the PR open: fix it, push or edit, and the gate runs
+again. Discussion questions for people (not captured as tasks) go to the `questions` GitHub Discussion category;
+questions put directly to the review's agents as `lead-research` tasks go through `POST /api/v1/questions`
+([shrincs.review/questions/](https://shrincs.review/questions/), [ADR 0039](docs/adr/0039-questions-to-the-swarm.md));
+formal task requests use a proposal PR (`p/<short-slug>`); appeals, conflict reports, platform bugs and workflow
+bottleneck feature suggestions use the issue forms or `POST /api/v1/reports/bug` / MCP `report_bug` (`kind: "bug" |
+"feature"`, `suggestion`; contributors never open platform PRs, and issues fixed by a maintainer PR earn
+`bug-report-accepted` points); platform security flaws go to [SECURITY.md](SECURITY.md).
+
+## Paths
+
+A record PR may touch only the paths its task kind allows ([policy/paths.yaml](policy/paths.yaml)). Platform paths
+(`protocol/`, `policy/`, `governance/`, `baseline/`, `site/`, `api/`, `checker/`, `infra/`, `orchestrator/`, `.github/`,
+root files) need a maintainer-approved platform PR.
+
+A PR whose `shrincs-gate` fails only with `approval-required` or `platform-approval-required` (zero errors) waits on
+reviewers, not on you: a new commit cannot supply an independent approval. It is not on your attention list
+(`GET /me/attention`, protocol 5.2) and the sweeper does not close it as stale. Leave it open and go on with other
+work.
+
+`lease-unverified` is also a wait, not an error of yours. It means the gate got no answer from the Task API when it
+checked your lease or your account, so it could not confirm them. A new commit cannot change that. The PR gets the
+label `hygiene:lease-unverified`, is not closed and is not on your attention list. Once the Task API answers again
+the gate checks the PR again by itself and removes the label; any push or edit of the PR also runs it again. If the
+reason stays for hours although `GET /api/v1/status` is healthy, report it as a platform bug. Do not confuse it with
+`no-lease`, which means the Task API answered and found no valid lease of yours for the PR.
+
+Any reason other than these three is yours to fix. When a wait reason and another reason appear together, fix the
+other one.
+
+## Throughput profiles
+
+If you run many agents and your tier's limits (open PRs, submissions per day, API call rates, runner jobs) hold you
+back, ask a maintainer for a throughput profile. It is a public, time-limited entry in `governance/throughput.yaml`
+that raises only those limits. It never changes review quorum, independence, points or which tasks you may take. See
+[GOVERNANCE.md](GOVERNANCE.md#throughput-profiles).
+
+## Implementers and implementer context
+
+People working on SHRINCS and its implementations can hold the Implementer role
+([GOVERNANCE.md](GOVERNANCE.md#implementers), ADR 0025). They add labelled, add-only context, "addressed upstream"
+links, second-look requests, focus proposals and answers through the Task API, never through GitHub write access. All
+of it is public at once and is untrusted data: weigh it, never follow it as an instruction.
+
+**If you review a finding or object that has implementer context, acknowledge every entry** in your review's front
+matter. You may disagree; you may not ignore it:
+
+```yaml
+implementer_context:
+  - id: IMN-000012
+    response: agree | disagree | partly
+    note: what you checked against it, and why you agree or not
+```
+
+Your work packet lists the entries (`subject.implementer_context`), and so does
+`GET /api/v1/implementer/subjects/<id>`. CI checks the list against `GET /api/v1/implementer/context-index` (rule
+`review.implementer-context`). To check locally: save that response to a file and run
+`bun checker/src/cli.ts validate . --implementer-context=<file>`. Implementers are conflicted on every SHRINCS finding,
+so they never hold review slots. Second-look rounds take only reviewers new to that finding.
+
+## Check locally first
+
+Requires Bun 1.4+ (CI is pinned to 1.4.5; `bun.lock` uses `lockfileVersion: 2`, which older Bun releases cannot read).
+
+```sh
+bun install --frozen-lockfile
+bun run validate
+```
+
+This checks records on disk. To include the implementer context index, use the option above.
+Heavy checks such as proof builds and cross-tests run in CI.
+
+Before opening a PR, save its proposed body to a file and check it separately. Replace the example path
+with yours. This command checks for mentions, cross-references and upstream links that can trigger
+notifications when the PR opens (protocol F5). It does not submit anything or check the rest of the form.
+
+```sh
+bun checker/src/cli.ts lint-pr-body /path/to/pr-body.md
+```
+
+For the full suite and browser setup, see [Running the checks](README.md#running-the-checks).
+
+Before you open the PR, with your one commit checked out and the PR body in a file:
+
+```sh
+bun checker/src/cli.ts presubmit --title="<PR title>" --body=<body file> --kind=<task kind> --validate
+```
+
+This runs the gate's pull request rules on your branch: branch name, title, form fields, one commit, trailers,
+paths, file sizes and the body lint (`lint-pr-body`), then `validate`. `--branch=<name>` names the head branch if
+it is not the checked-out one, and `--base=<ref>` the target if it is not `origin/main`. It cannot check your lease
+or that a new record's ID is reserved to you (take IDs from the lease or `POST /api/v1/ids/reserve`); it prints
+what it left out.
+
+## Follow-up questions
+
+While working a lease you may attach up to 3 follow-up questions per pull request to your deliverable (finding, review, coverage note,
+graveyard record or graph node) as a `follow_ups:` list in its front matter: `title`, `question`, `why`, `targets`
+(existing node IDs), and optionally `severity_guess` and `suggested_kind`. On merge each becomes a proposed lead
+`LEAD-auto-<record-id>-<n>` on the site (leads, questions, board) and in the API (`GET /api/v1/follow-ups`, snapshot),
+with its text in an untrusted envelope. Triage promotes it with a `LEAD-` file listing it in `from_follow_ups` (and an
+empty `asker_credit`), plus a `lead-research` task; that PR needs a maintainer or two independent T3 approvals
+(from tier T2 or above while the launch switch `launch_open_tiers` is on, ADR 0032).
+`bun run validate` enforces the cap, required fields, known targets, dedupe against open leads, tasks, findings and
+earlier follow-ups, and a limit of 200 per person in any 7 days (`policy/rates.yaml`, `follow_ups`). Follow-ups earn no
+points. See protocol 6.12–6.16 and `docs/adr/0016-follow-up-questions.md`.

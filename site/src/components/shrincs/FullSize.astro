@@ -1,0 +1,30 @@
+---
+// The reference table of a figure, folded away under the drawing: what is drawn against what SHRINCS has, with the
+// source of every row. One device for every figure of the primer, so a frame holds the drawing and the reader opens
+// the numbers when they want them. Closed by default; plain <details>, so it works without JavaScript.
+// rows: { drawn, real, src: [[text, href, code?], ...] }. `head` names the two columns ("Drawn", "In SHRINCS").
+interface Row { drawn: string; real: string; src: [string, string, boolean?][] }
+interface Props {
+  /** The line the reader clicks, e.g. "At full size: the numbers in SHRINCS". */
+  summary: string;
+  head?: [string, string];
+  rows: Row[];
+  class?: string;
+}
+const { summary, head = ["Drawn", "In SHRINCS"], rows, class: cls } = Astro.props;
+---
+<details class:list={["fx-more", cls]}>
+  <summary>{summary}</summary>
+  <div class="chp">
+    <div class="chp-head" aria-hidden="true"><span>{head[0]}</span><span><span>{head[1]}</span><span>Source</span></span></div>
+    <dl class="chp-rows">
+      {rows.map((row) => (
+        <div class="chp-row">
+          <dt>{row.drawn}</dt>
+          <dd><span class="chp-t">{row.real}</span><span class="chp-src">{row.src.map(([text, href, code], i) => <>{i > 0 && <span class="chp-sep">, </span>}<a href={href}>{code ? <code>{text}</code> : text}</a></>)}</span></dd>
+        </div>
+      ))}
+    </dl>
+    <slot />
+  </div>
+</details>

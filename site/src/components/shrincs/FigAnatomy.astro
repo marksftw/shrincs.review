@@ -1,0 +1,173 @@
+---
+// "What a signature scheme does": three procedures (generate a key pair, sign, verify) joined by four pieces of data
+// (secret key, public key, message, signature), then what each piece is in Bitcoin and in SHRINCS.
+// Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text;
+// X8 = "Bitcoin: A Peer-to-Peer Electronic Cash System", 2008; B340 = BIP 340, "Schnorr Signatures for secp256k1"):
+//   the specification describes key generation, signing and verification ......... "Abstract", 26
+//   it defines no witness discount; no transaction format or script rule appears in it . "Why these specific parameters?", 230
+//   a coin passes on by a signature that anyone can check ......................... X8, section 2 "Transactions"
+//   a script commits to one public key per signer ................................. "Why combine stateful and stateless signatures?", 308
+//   a verifier need only validate that a signature is authentic against its public key . "Why does the stateful path use flexible XMSS?", 337
+//   the scheme is for authorising Bitcoin transactions (paraphrase of line 20) .... "Abstract", 20
+//   a signature authorises one specific transaction ............................... "Why not a hybrid scheme?", 255
+//   verify returns true only for a valid signature on that message under that public key (and context) . `shrincs_verify`, 3247-3248
+//   signatures consume block space ................................................ "Motivation", 37
+//   82-byte secret key and 48-byte public key ..................................... `shrincs_keygen`, 3033; "Overview", 73
+//   the serialized key does not contain the state counter ......................... "FXMSS", 2193
+//   a message of at most 2^61 - 384 bytes ......................................... `shrincs_sign`, 3148; "Maximum Message Length", 3005
+//   548 to 4,619 bytes (stateful), 5,777 bytes (stateless) ........................ "Overview", 87-88
+//   forgery, informally: a valid signature from someone without the secret key, even after seeing signatures on
+//   other messages ................................................................ B340, "Motivation" (paraphrase)
+// Not drawn, on purpose: which transaction bytes are signed and where the signature sits (the specification does not
+// say). Drawn in HTML and CSS. The flow is one drawing when the figure is wide and three cards when it is narrow
+// (container query in styles/shrincs-figs.css); only one of the two is ever displayed.
+import Figure from "../Figure.astro";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-anatomy" } = Astro.props;
+
+// The four pieces of data. `kind` picks the swatch: secret (known only to the signer), key (what the signer reveals),
+// plain (public).
+const data = {
+  sk: { name: "Secret key", sub: "kept by the signer", kind: "secret" },
+  pk: { name: "Public key", sub: "given to everyone", kind: "plain" },
+  msg: { name: "Message", sub: "what is being approved", kind: "plain" },
+  sig: { name: "Signature", sub: "travels with the message", kind: "key" },
+} as const;
+type Key = keyof typeof data;
+const procedures: { name: string; sub: string; takes: Key[]; gives: Key[] }[] = [
+  { name: "Generate a key pair", sub: "once", takes: [], gives: ["sk", "pk"] },
+  { name: "Sign", sub: "only with the secret key", takes: ["sk", "msg"], gives: ["sig"] },
+  { name: "Verify", sub: "anyone", takes: ["pk", "msg", "sig"], gives: [] },
+];
+const VALID = "made with the matching secret key, for exactly this message";
+const INVALID = "anything else";
+
+// What each piece is. Sizes are the specification's; the checks below keep them equal to its formulas.
+const PK_BYTES = 3 * 16; // pk_seed + sl_root + sf_root
+const SK_BYTES = 4 * 16 + 2 + 16; // sk_seed + sk_prf + pk_seed + sl_root + sf_structure + sf_root
+const SF_MIN = 1 + 16 + 1 + (2 + 512 + 16);
+const SF_MAX = 1 + 16 + 8 + (2 + 512 + 16 * 255);
+const SL = 1 + (16 + 2240 + 3520);
+if (PK_BYTES !== 48 || SK_BYTES !== 82 || SF_MIN !== 548 || SF_MAX !== 4619 || SL !== 5777) throw new Error("FigAnatomy: a size does not match the specification's formula");
+const num = (v: number) => v.toLocaleString("en-US");
+
+const alt = "A signature scheme drawn as three procedures joined by four pieces of data. "
+  + "Generate a key pair, done once, gives a secret key, kept by the signer, and a public key, given to everyone. "
+  + "Sign, which works only with the secret key, takes the secret key and a message, the thing being approved, and gives a signature, which travels with the message. "
+  + "Verify, which anyone can run, takes the public key, the message and the signature. "
+  + `It answers valid for a signature ${VALID}, and invalid for ${INVALID}. The secret key goes to Sign only; it never reaches Verify.`;
+---
+<Figure id={id} n={n} title="What a signature scheme does" class="fc fan">
+  <div class="fc-draw">
+    <div class="fan-draw" role="img" aria-label={alt}>
+      {/* Wide: one flow. The public key runs over the top, past Sign, into Verify; the message enters from below. */}
+      <div class="fan-wide">
+        <div class="fan-box fan-gen"><b>Generate a key pair</b><span>{procedures[0]!.sub}</span></div>
+        <div class="fan-lane fan-pk">
+          <span class="fc-wire"></span>
+          <span class="fan-tok"><span class="fc-sq"></span><span class="fan-tok-t"><b>{data.pk.name}</b><span>{data.pk.sub}</span></span></span>
+          <span class="fc-wire fc-wire--to"></span>
+        </div>
+        <div class="fan-lane fan-sk">
+          <span class="fc-wire"></span>
+          <span class="fan-tok"><span class="fc-sq fc-sq--secret"></span><span class="fan-tok-t"><b>{data.sk.name}</b><span>{data.sk.sub}</span></span></span>
+          <span class="fc-wire fc-wire--to"></span>
+        </div>
+        <div class="fan-box fan-sign"><b>Sign</b><span>{procedures[1]!.sub}</span></div>
+        <div class="fan-lane fan-sig">
+          <span class="fc-wire"></span>
+          <span class="fan-tok"><span class="fc-sq fc-sq--key"></span><span class="fan-tok-t"><b>{data.sig.name}</b><span>{data.sig.sub}</span></span></span>
+          <span class="fc-wire fc-wire--to"></span>
+        </div>
+        <div class="fan-msg">
+          <span class="fc-stub fc-stub--up"></span>
+          <span class="fan-tok"><span class="fc-sq"></span><span class="fan-tok-t"><b>{data.msg.name}</b><span>{data.msg.sub}</span></span></span>
+          <span class="fc-wire fc-wire--to"></span>
+        </div>
+        <div class="fan-box fan-ver"><b>Verify</b><span>{procedures[2]!.sub}</span></div>
+        <span class="fan-arr"></span>
+        <div class="fan-res">
+          <span class="fan-out"><span class="fc-sq fc-sq--ok"></span><span class="fan-tok-t"><b>Valid</b><span>{VALID}</span></span></span>
+          <span class="fan-out"><span class="fc-sq"></span><span class="fan-tok-t"><b>Invalid</b><span>{INVALID}</span></span></span>
+        </div>
+      </div>
+
+      {/* Narrow: the same three procedures as cards, each listing what it takes and what it gives. */}
+      <ol class="fan-cards">
+        {procedures.map((p, i) => (
+          <li class="fan-card">
+            <p class="fan-card-h"><b>{p.name}</b><span>{p.sub}</span></p>
+            {p.takes.length > 0 && (
+              <p class="fan-io"><span class="fc-label">Takes</span>
+                <span class="fan-io-l">{p.takes.map((k) => <span class="fan-chip"><span class:list={["fc-sq", data[k].kind !== "plain" && `fc-sq--${data[k].kind}`]}></span>{data[k].name}</span>)}</span>
+              </p>
+            )}
+            <p class="fan-io"><span class="fc-label">Gives</span>
+              <span class="fan-io-l">
+                {p.gives.map((k) => <span class="fan-chip fan-chip--new"><span class:list={["fc-sq", data[k].kind !== "plain" && `fc-sq--${data[k].kind}`]}></span><span><b>{data[k].name}</b>: {data[k].sub}</span></span>)}
+                {i === procedures.length - 1 && (
+                  <>
+                    <span class="fan-chip fan-chip--new"><span class="fc-sq fc-sq--ok"></span><span><b>Valid</b>: {VALID}</span></span>
+                    <span class="fan-chip fan-chip--new"><span class="fc-sq"></span><span><b>Invalid</b>: {INVALID}</span></span>
+                  </>
+                )}
+              </span>
+            </p>
+          </li>
+        ))}
+      </ol>
+    </div>
+
+    <table class="fan-table" role="table">
+      <caption class="sr-only">The four pieces of data: what each is in Bitcoin and in SHRINCS</caption>
+      <thead role="rowgroup">
+        <tr role="row"><th role="columnheader" scope="col"><span class="sr-only">Piece of data</span></th><th role="columnheader" scope="col">In Bitcoin</th><th role="columnheader" scope="col">In SHRINCS</th></tr>
+      </thead>
+      <tbody role="rowgroup">
+        <tr role="row">
+          <th role="rowheader" scope="row"><span class="fc-sq fc-sq--secret" aria-hidden="true"></span>{data.sk.name}</th>
+          <td role="cell" data-th="In Bitcoin"><span>held by whoever may spend the coins</span></td>
+          <td role="cell" data-th="In SHRINCS"><span><span class="fc-num">{SK_BYTES} bytes</span>, plus a counter kept beside it</span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row"><span class="fc-sq" aria-hidden="true"></span>{data.pk.name}</th>
+          <td role="cell" data-th="In Bitcoin"><span>committed to by the script that locks the coins</span></td>
+          <td role="cell" data-th="In SHRINCS"><span><span class="fc-num">{PK_BYTES} bytes</span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row"><span class="fc-sq" aria-hidden="true"></span>{data.msg.name}</th>
+          <td role="cell" data-th="In Bitcoin"><span>the transaction being authorised</span></td>
+          <td role="cell" data-th="In SHRINCS"><span>up to <span class="fc-num">2<sup>61</sup> − 384 bytes</span></span></td>
+        </tr>
+        <tr role="row">
+          <th role="rowheader" scope="row"><span class="fc-sq fc-sq--key" aria-hidden="true"></span>{data.sig.name}</th>
+          <td role="cell" data-th="In Bitcoin"><span>supplied when the coins are spent; takes block space</span></td>
+          <td role="cell" data-th="In SHRINCS"><span><span class="fc-num">{num(SF_MIN)} to {num(SF_MAX)} bytes</span>, or <span class="fc-num">{num(SL)}</span></span></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="fc-src">Sizes: <a href={spec("overview")}>Overview</a>, <a href={spec("shrincs_keygen")}><code>shrincs_keygen</code></a>, <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>. The counter is not part of the key: <a href={spec("fxmss")}>FXMSS</a>.</p>
+  </div>
+  <Fragment slot="readout">
+    <p>Forgery</p>
+    <p>A valid signature made by someone without the secret key. A signature scheme is doing its job if nobody can produce one, even after seeing signatures on other messages.</p>
+  </Fragment>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fc-sw--secret" aria-hidden="true"></span>Secret: known only to the signer</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>What the signer reveals</span>
+    <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Public</span>
+    <span><span class="fig-sw fig-sw--ok" aria-hidden="true"></span>The check passed</span>
+  </Fragment>
+  <Fragment slot="caption">
+    A signature scheme is three procedures, make a key pair, sign and verify, and the specification of SHRINCS defines these three and nothing else: no
+    transaction format and no script rules. Source: the Bitcoin paper (2008), section 2, under <a href="#publications">Publications</a>; the specification's
+    <a href={spec("abstract")}>Abstract</a> and <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>.
+  </Fragment>
+</Figure>

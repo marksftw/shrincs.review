@@ -1,0 +1,5 @@
+# REQ-314 quotation limits (words).
+version: quotes-1
+classes:
+  permissive: { per_quote: 300, per_node: 800, licenses: ["CC0-1.0 OR MIT", "BSD-3-Clause"], template: A }
+  restricted: { per_quote: 50, per_node: 150, licenses: ["CC-BY-4.0", "none"], template_cc_by: B, template_unlicensed: A }
