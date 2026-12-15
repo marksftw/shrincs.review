@@ -1,0 +1,246 @@
+# Hosted CI (03 §2.3 E, 01 REQ-1310). Read-only GITHUB_TOKEN, no secrets, no cloud credentials.
+# Every `uses:` is pinned to a reviewed full commit SHA (T-24). scripts/test/workflows.test.ts enforces the
+# pin table, the permission rules and the trigger list below.
+#
+# Ruleset M requires the App's `shrincs-gate` and GitHub Actions' `ci-merge-group` through the ADR 0036
+# canary. Only after owner-approved cutover does the App alone enforce merge-group CI. Restore and confirm
+# the native requirement before rollback or workflow changes. Even comment edits change the reviewed
+# workflowBlob pin in infra/lambdas/hygiene/merge-group-ci.ts; update it and repeat validation.
+#
+# Secret scanning: gitleaks is not run here because it needs either a third-party action outside the reviewed
+# pin list or an unpinned binary download. GitHub-native Secret Scanning + Push Protection cover this (03 §2.3 D).
+name: ci
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches:
+      - main
+      - "build/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Keep the PR trigger unfiltered: the ruleset needs a reported (skipped) ci-merge-group on PRs.
+  record-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      records: ${{ steps.scope.outputs.records }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &record-scope
+        name: Detect record additions in the complete merge
+        id: scope
+        shell: bash
+        env:
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          # A group's first parent may already contain platform changes from earlier entries.
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              git rev-parse --verify HEAD^2 >/dev/null || exit 0
+              base=HEAD^1 ;;
+            merge_group)
+              [[ $GROUP_BASE =~ ^[0-9a-f]{40}$ && $GROUP_HEAD =~ ^[0-9a-f]{40}$ ]] || exit 0
+              [[ $(git rev-parse HEAD) == "$GROUP_HEAD" ]] || exit 0
+              git merge-base --is-ancestor "$GROUP_BASE" HEAD || exit 0
+              base=$GROUP_BASE ;;
+            *) exit 0 ;;
+          esac
+          git diff --raw -z --no-renames "$base" HEAD -- > "$RUNNER_TEMP/changes" || exit 0
+          [[ -s "$RUNNER_TEMP/changes" ]] || exit 0
+          export LC_ALL=C
+          graph=false
+          while IFS= read -r -d '' change; do
+            IFS= read -r -d '' path || exit 0
+            [[ $change =~ ^:000000\ 100644\ 0+\ [0-9a-f]+\ A$ ]] || exit 0
+            if [[ $path =~ ^graph/code/COD-[a-z0-9-]+\.md$ ]]; then
+              graph=true
+            elif [[ $GITHUB_EVENT_NAME == merge_group && $path =~ ^findings/FND-[0-9]{6,}/evidence/[A-Za-z0-9._/-]+$ ]]; then
+              # Evidence added beside a finding. Nothing in the suite or the site build reads its content (the site
+              # links to the path), and the PR ran the full suite. Without this, one such entry held the head of the
+              # queue for 4.5 minutes on 2026-12-13 while every other group took 47 s. PRs keep the full suite.
+              :
+            elif [[ ! $path =~ ^(graveyard/GRV-[0-9]{6,}|reviews/REV-[0-9]{6,}|findings/coverage/COV-(LSE-)?[0-9]{6,}|findings/FND-[0-9]{6,}/finding|findings/FND-[0-9]{6,}/reviews/REV-[0-9]{6,})\.md$ ]]; then
+              exit 0
+            fi
+          done < "$RUNNER_TEMP/changes"
+          echo "graph=$graph" >> "$GITHUB_OUTPUT"
+          echo "records=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.records == 'true'
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.scope.outputs.records == 'true'
+        with:
+          bun-version: "1.4.5"
+      - name: install
+        if: steps.scope.outputs.records == 'true'
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: implementer context index
+        if: steps.scope.outputs.records == 'true'
+        # Public, unauthenticated read; on failure review.implementer-context checks shape only (ADR 0025).
+        run: &context-index |
+          if curl -fsS --max-time 20 -o "$RUNNER_TEMP/implementer-context.json" https://shrincs.review/api/v1/implementer/context-index; then
+            echo "IC_ARG=--implementer-context=$RUNNER_TEMP/implementer-context.json" >> "$GITHUB_ENV"
+          else
+            echo "::warning::implementer context index unavailable; review.implementer-context checks shape only"
+          fi
+      - name: validate
+        if: steps.scope.outputs.records == 'true'
+        run: bun run validate ${IC_ARG:-}
+      - name: graph consistency
+        if: steps.scope.outputs.graph == 'true'
+        run: bunx vitest run scripts/test/seed.test.ts -t 'graph seed'
+
+  # A skipped record-pr (push or merge group) or missing output must not suppress full checks.
+  check:
+    needs: record-pr
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.record-pr.outputs.records != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: install
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: lint
+        run: bun run lint
+      - name: typecheck
+        run: bun run typecheck
+      - name: implementer context index
+        run: *context-index
+      - name: validate
+        run: bun run validate ${IC_ARG:-}
+      - name: unit
+        run: bun run test
+      - name: build
+        run: bun run build
+      - name: e2e
+        run: bun run e2e
+
+  # Independent runners keep Vitest off the site build's critical path.
+  queue-build:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - &queue-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Bound history; missing group base falls back to full checks.
+          fetch-depth: 64
+      - *record-scope
+      - &queue-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - &queue-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - &queue-install
+        run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run lint
+        if: steps.scope.outputs.records != 'true'
+      - run: bun run typecheck
+        if: steps.scope.outputs.records != 'true'
+      - name: implementer context index (merge group)
+        run: *context-index
+      - run: bun run validate ${IC_ARG:-}
+      # The site build reads every record and took 107 to 157 s of this job's 195 s on 2026-12-13. A group that only
+      # adds records cannot change how the site is built; site.yml builds the site again after the merge and does
+      # not publish a build that fails.
+      - run: bun run build
+        if: steps.scope.outputs.records != 'true'
+
+  queue-test:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - *queue-checkout
+      - *record-scope
+      - *queue-node
+      - *queue-bun
+      - *queue-install
+      - run: bun run test
+        if: steps.scope.outputs.records != 'true'
+      - run: bunx vitest run scripts/test/seed.test.ts scripts/test/baseline-r1.test.ts
+        if: steps.scope.outputs.records == 'true'
+
+  # A skipped required check can admit a group. Even on failure or cancellation,
+  # report a verdict for merge groups; keep the intentional skip on PRs.
+  ci-merge-group:
+    if: github.event_name == 'merge_group' && always()
+    needs: [queue-build, queue-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require both queue jobs to succeed
+        env:
+          BUILD_RESULT: ${{ needs.queue-build.result }}
+          TEST_RESULT: ${{ needs.queue-test.result }}
+        run: |
+          echo "queue-build=$BUILD_RESULT queue-test=$TEST_RESULT"
+          [[ "$BUILD_RESULT" == success && "$TEST_RESULT" == success ]]
+
+  # Static OpenTofu checks with NO cloud credentials (03 §4.1). plan/apply happen only on the admin box, by hand.
+  # `init -backend=false` downloads providers from the public registry; the lock files pin their hashes.
+  infra:
+    needs: record-pr
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && needs.record-pr.outputs.records != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: "1.13.11"
+          tofu_wrapper: false
+      - name: tofu fmt
+        run: tofu fmt -check -recursive -diff infra
+      - name: bootstrap init + validate
+        run: |
+          tofu -chdir=infra/bootstrap init -backend=false -input=false
+          tofu -chdir=infra/bootstrap validate
+      - name: envs/prod init + validate
+        run: |
+          tofu -chdir=infra/envs/prod init -backend=false -input=false
+          tofu -chdir=infra/envs/prod validate
