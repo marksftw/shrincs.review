@@ -1,0 +1,10 @@
+# Eligibility exceptions (ADR 0019). Fixture: one active exception.
+exceptions:
+  - id: 9000005
+    login: "erin-fixture"
+    tier: T1
+    reason: "Fixture: documentation contributor without enough public history yet."
+    issue: 42
+    granted_by: "alice-fixture"
+    granted_at: "2026-12-01"
+    expires: "2027-03-01"

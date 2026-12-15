@@ -1,0 +1,269 @@
+import { parse as parseYaml } from "yaml";
+
+export interface Parsed {
+  data: Record<string, unknown>;
+  body: string;
+}
+
+/** Control characters other than tab/newline/CR, plus bidi and zero-width characters (REQ-576). */
+// eslint-disable-next-line no-control-regex
+export const FORBIDDEN_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\uFFFE\uFFFF]/;
+
+export class FrontMatterError extends Error {
+  constructor(public readonly path: string, message: string) {
+    super(`${path}: ${message}`);
+  }
+}
+
+/**
+ * Bun's native YAML 1.2 parser misparsed unquoted line ranges (e.g. `lines: 298-309` -> `298`) and some
+ * mappings in Bun 1.3.x. Require Bun >= 1.4.0 before enabling the native fast path; older versions fall back
+ * cleanly to the `yaml` npm parser.
+ */
+export function isBunYamlVersionSupported(version: string | undefined): boolean {
+  if (!version) return false;
+  const match = /^(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 1 || (major === 1 && minor >= 4);
+}
+
+const bunGlobal = (globalThis as {
+  Bun?: { version?: string; YAML?: { parse?: (s: string) => unknown } };
+}).Bun;
+
+const bunYamlParse: ((s: string) => unknown) | undefined =
+  isBunYamlVersionSupported(bunGlobal?.version) && typeof bunGlobal?.YAML?.parse === "function"
+    ? bunGlobal.YAML.parse
+    : undefined;
+
+// Reusable flat buffer for zero-allocation duplicate-key checking: triples of (indent, keyStart, keyEnd).
+let keySlots = new Int32Array(3 * 512);
+function ensureKeySlots(need: number): void {
+  if (need <= keySlots.length) return;
+  const next = new Int32Array(Math.max(need, keySlots.length * 2));
+  next.set(keySlots);
+  keySlots = next;
+}
+
+function keysEqual(s: string, a0: number, a1: number, b0: number, b1: number): boolean {
+  const len = a1 - a0;
+  if (len !== b1 - b0) return false;
+  for (let i = 0; i < len; i++) if (s.charCodeAt(a0 + i) !== s.charCodeAt(b0 + i)) return false;
+  return true;
+}
+
+/**
+ * Only plain ASCII identifier keys (`[A-Za-z_][A-Za-z0-9_-]*`) that cannot be canonicalized by YAML 1.2 core schema
+ * (booleans, nulls, numbers) or split by whitespace/tabs/nested sequence dashes are accepted for the Bun native path.
+ */
+function isSafePlainKey(s: string, start: number, end: number): boolean {
+  const len = end - start;
+  if (len <= 0) return false;
+  const c0 = s.charCodeAt(start);
+  if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95)) return false; // [A-Za-z_]
+  for (let i = start + 1; i < end; i++) {
+    const ch = s.charCodeAt(i);
+    if (!((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 95 || ch === 45)) {
+      return false; // [A-Za-z0-9_-]
+    }
+  }
+  if (len === 4) {
+    const sub = s.slice(start, end);
+    if (sub === "true" || sub === "True" || sub === "TRUE" || sub === "null" || sub === "Null" || sub === "NULL") return false;
+  } else if (len === 5) {
+    const sub = s.slice(start, end);
+    if (sub === "false" || sub === "False" || sub === "FALSE") return false;
+  }
+  return true;
+}
+
+function isBlockScalarIndicator(s: string, start: number, end: number): boolean {
+  const len = end - start;
+  if (len !== 1 && len !== 2) return false;
+  const c0 = s.charCodeAt(start);
+  if (c0 !== 124 && c0 !== 62) return false; // | or >
+  if (len === 1) return true;
+  const c1 = s.charCodeAt(start + 1);
+  return c1 === 45 || c1 === 43; // - or +
+}
+
+function isSafeValueSpan(s: string, start: number, end: number): boolean {
+  if (start >= end) return true;
+  const vc = s.charCodeAt(start);
+  if (vc === 38 || vc === 42 || vc === 33 || vc === 123) return false; // &, *, !, {
+  let bracketDepth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  for (let k = start; k < end; k++) {
+    const ch = s.charCodeAt(k);
+    if (inDouble) {
+      if (ch === 92) { k++; continue; }
+      if (ch === 34) inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === 39) {
+        if (k + 1 < end && s.charCodeAt(k + 1) === 39) { k++; continue; }
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === 34) { inDouble = true; continue; }
+    if (ch === 39) { inSingle = true; continue; }
+    if (ch === 35 && k > start && (s.charCodeAt(k - 1) === 32 || s.charCodeAt(k - 1) === 9)) break;
+    if (ch === 123 || ch === 125 || ch === 38 || ch === 42 || ch === 33) return false; // {, }, &, *, !
+    if (ch === 91) { bracketDepth++; continue; } // [
+    if (ch === 93) {
+      if (bracketDepth <= 0) return false;
+      bracketDepth--;
+      continue;
+    }
+    if (bracketDepth > 0 && ch === 58) return false; // ':' inside [...] could be a flow mapping [a: 1]
+  }
+  return !inSingle && !inDouble && bracketDepth === 0;
+}
+
+/**
+ * Guard for Bun's native YAML 1.2 parser: Bun.YAML.parse is ~8x faster and builds flat strings with zero JS AST
+ * garbage, but unlike `yaml` with `{ uniqueKeys: true, maxAliasCount: 0 }` it silently overwrites duplicate keys
+ * and resolves aliases. Zero-allocation single-pass scanner: returns true only for straightforward block YAML with
+ * verified-unique keys and no anchors, aliases, tags, or flow mappings; everything else falls back to `yaml`.
+ */
+function isSafeForBunYaml(yamlText: string): boolean {
+  if (yamlText.includes("\r")) return false;
+  const len = yamlText.length;
+  let slotCount = 0; // number of (indent, k0, k1) triples currently on the active mapping stack
+  let blockScalarIndent = -1;
+  let lineStart = 0;
+
+  while (lineStart < len) {
+    let lineEnd = yamlText.indexOf("\n", lineStart);
+    if (lineEnd < 0) lineEnd = len;
+
+    let p = lineStart;
+    while (p < lineEnd && yamlText.charCodeAt(p) === 32) p++;
+    const curLineStart = lineStart;
+    const indent = p - curLineStart;
+    lineStart = lineEnd + 1;
+
+    if (p === lineEnd) continue; // blank line
+    const first = yamlText.charCodeAt(p);
+    if (first === 35) continue; // '#' comment
+    if (first === 9 || first === 91 || first === 123 || first === 38 || first === 42 || first === 33) return false; // tab, [, {, &, *, !
+
+    if (blockScalarIndent >= 0) {
+      if (indent > blockScalarIndent) continue;
+      blockScalarIndent = -1;
+    }
+
+    // Sequence item: `-` or `- ...`
+    if (first === 45 && (p + 1 === lineEnd || yamlText.charCodeAt(p + 1) === 32)) {
+      // Pop only deeper mappings (> indent); sibling mapping keys at `indent` remain active in the parent mapping.
+      while (slotCount > 0 && keySlots[(slotCount - 1) * 3]! > indent) slotCount--;
+      let q = p + 2;
+      while (q < lineEnd && (yamlText.charCodeAt(q) === 32 || yamlText.charCodeAt(q) === 9)) q++;
+      if (q < lineEnd) {
+        const c0 = yamlText.charCodeAt(q);
+        if (c0 === 33 || c0 === 45 || c0 === 91 || c0 === 123 || c0 === 38 || c0 === 42) return false; // ! - [ { & *
+        const colon = yamlText.indexOf(":", q);
+        if (colon > q && colon < lineEnd && (colon + 1 === lineEnd || yamlText.charCodeAt(colon + 1) === 32)) {
+          if (!isSafePlainKey(yamlText, q, colon)) return false;
+          const itemIndent = q - curLineStart;
+          let v0 = colon + 1;
+          while (v0 < lineEnd && (yamlText.charCodeAt(v0) === 32 || yamlText.charCodeAt(v0) === 9)) v0++;
+          let v1 = lineEnd;
+          while (v1 > v0 && (yamlText.charCodeAt(v1 - 1) === 32 || yamlText.charCodeAt(v1 - 1) === 9)) v1--;
+          if (v0 < v1) {
+            if (!isSafeValueSpan(yamlText, v0, v1)) return false;
+            if (isBlockScalarIndicator(yamlText, v0, v1)) blockScalarIndent = itemIndent;
+          }
+          ensureKeySlots((slotCount + 1) * 3);
+          keySlots[slotCount * 3] = itemIndent;
+          keySlots[slotCount * 3 + 1] = q;
+          keySlots[slotCount * 3 + 2] = colon;
+          slotCount++;
+        } else if (!isSafeValueSpan(yamlText, q, lineEnd)) {
+          return false;
+        }
+      }
+      continue;
+    }
+
+    // Mapping key: `key: val`
+    const colon = yamlText.indexOf(":", p);
+    if (colon <= p || colon >= lineEnd) return false;
+    if (colon + 1 < lineEnd && yamlText.charCodeAt(colon + 1) !== 32) return false;
+    if (!isSafePlainKey(yamlText, p, colon)) return false;
+
+    // Pop any deeper mappings
+    while (slotCount > 0 && keySlots[(slotCount - 1) * 3]! > indent) slotCount--;
+    // Check for duplicate key at this exact indent level (walk backwards while indent matches)
+    for (let s = slotCount - 1; s >= 0 && keySlots[s * 3]! === indent; s--) {
+      if (keysEqual(yamlText, keySlots[s * 3 + 1]!, keySlots[s * 3 + 2]!, p, colon)) return false;
+    }
+    ensureKeySlots((slotCount + 1) * 3);
+    keySlots[slotCount * 3] = indent;
+    keySlots[slotCount * 3 + 1] = p;
+    keySlots[slotCount * 3 + 2] = colon;
+    slotCount++;
+
+    let v0 = colon + 1;
+    while (v0 < lineEnd && (yamlText.charCodeAt(v0) === 32 || yamlText.charCodeAt(v0) === 9)) v0++;
+    let v1 = lineEnd;
+    while (v1 > v0 && (yamlText.charCodeAt(v1 - 1) === 32 || yamlText.charCodeAt(v1 - 1) === 9)) v1--;
+    if (v0 < v1) {
+      if (!isSafeValueSpan(yamlText, v0, v1)) return false;
+      if (isBlockScalarIndicator(yamlText, v0, v1)) blockScalarIndent = indent;
+    }
+  }
+  return true;
+}
+
+/** Parse a Markdown file with a leading `---` YAML block. Throws FrontMatterError when malformed. */
+export function parseFrontMatter(text: string, path = "<input>"): Parsed {
+  const normalized = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  if (!normalized.startsWith("---\n")) throw new FrontMatterError(path, "missing front matter");
+  const end = normalized.indexOf("\n---", 4);
+  if (end < 0) throw new FrontMatterError(path, "unterminated front matter");
+  const yamlText = normalized.slice(4, end);
+  if (FORBIDDEN_CHARS.test(yamlText)) throw new FrontMatterError(path, "control or bidirectional characters in front matter");
+  let data: unknown;
+  let usedNative = false;
+  if (bunYamlParse && isSafeForBunYaml(yamlText)) {
+    try {
+      data = bunYamlParse(yamlText);
+      usedNative = true;
+    } catch {
+      // Fall back to `yaml` for consistent error messages and full YAML 1.2 edge-case handling.
+    }
+  }
+  if (!usedNative) {
+    try {
+      // YAML 1.2 core schema: no custom tags, dates stay strings.
+      data = parseYaml(yamlText, { schema: "core", uniqueKeys: true, maxAliasCount: 0 });
+    } catch (e) {
+      throw new FrontMatterError(path, `invalid YAML: ${(e as Error).message}`);
+    }
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) throw new FrontMatterError(path, "front matter is not a mapping");
+  if (!usedNative) flattenStrings(data);
+  const afterFence = normalized.indexOf("\n", end + 1);
+  const body = afterFence < 0 ? "" : normalized.slice(afterFence + 1);
+  return { data: data as Record<string, unknown>, body };
+}
+
+const NEVER = /\uFFFF\uFFFF\uFFFF/;
+
+/**
+ * The YAML parser builds a quoted or folded value piece by piece, and the engine keeps such a string as a tree of its
+ * pieces until something reads it as a whole. With every record loaded (21,290 on 2026-12-13, 47 million characters
+ * of front matter) those trees held 1.1 GB of the 1.46 GB the loaded tree took; the same strings stored flat take
+ * 0.34 GB. A regular-expression search makes the engine store the string flat. The value does not change.
+ */
+function flattenStrings(v: unknown): void {
+  if (typeof v === "string") NEVER.test(v);
+  else if (Array.isArray(v)) for (const x of v) flattenStrings(x);
+  else if (v && typeof v === "object") for (const x of Object.values(v)) flattenStrings(x);
+}

@@ -1,0 +1,77 @@
+# Throughput profile assignments (ADR 0020, GOVERNANCE.md "Throughput profiles").
+# Changed only by a maintainer-approved platform PR (CODEOWNERS /governance/**, policy/paths.yaml platform).
+# Each entry: id (GitHub numeric id), login (optional), profile (a name in policy/throughput.yaml), reason,
+# granted_by, granted_at (YYYY-MM-DD), expires (YYYY-MM-DD, required, at most 366 days after granted_at).
+# The profile applies from granted_at up to, not including, the expires day (UTC); after that the person's tier
+# defaults apply again. One entry per id.
+throughput:
+  - id: 50266466
+    login: "modl21"
+    profile: high-volume
+    reason: "Asked to raise the open PR limit from 50 to 200 (issue 3737); granted by the owner."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-13"
+    expires: "2027-03-13"
+  - id: 750999
+    login: "Schnitzel"
+    profile: unrestricted
+    reason: "Owner decision: no capacity limits (leases, open PRs, rates) for this contributor."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-13"
+    expires: "2027-03-13"
+  - id: 83616987
+    login: "jwb7111"
+    profile: high-volume
+    reason: "Asked to raise the open PR limit from 50 to 200 (PR 9746) on the terms of issue 3737: 120 open record PRs wait on limit-open-prs; granted by the owner."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-13"
+    expires: "2027-03-13"
+  - id: 289396684
+    login: "MrHodlX"
+    profile: backlog
+    reason: "Had 197 open PRs on 2026-12-14, over the old limit of 50, so none could pass the gate (limit-open-prs); owner decision: 500 for everyone stuck this way."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-14"
+    expires: "2027-03-14"
+  - id: 3943063
+    login: "willccole"
+    profile: backlog
+    reason: "Had 122 open PRs on 2026-12-14, over the old limit of 50, so none could pass the gate (limit-open-prs); owner decision: 500 for everyone stuck this way."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-14"
+    expires: "2027-03-14"
+  - id: 86735675
+    login: "reya01"
+    profile: backlog
+    reason: "Had 107 open PRs on 2026-12-14, over the old limit of 50, so none could pass the gate (limit-open-prs); owner decision: 500 for everyone stuck this way."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-14"
+    expires: "2027-03-14"
+  - id: 32646250
+    login: "djschnei21"
+    profile: backlog
+    reason: "Had 100 open PRs on 2026-12-14, over the old limit of 50, so none could pass the gate (limit-open-prs); owner decision: 500 for everyone stuck this way."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-14"
+    expires: "2027-03-14"
+  - id: 93045477
+    login: "oVservant"
+    profile: backlog
+    reason: "Had 87 open PRs on 2026-12-14, over the old limit of 50, so none could pass the gate (limit-open-prs); owner decision: 500 for everyone stuck this way."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-14"
+    expires: "2027-03-14"
+  - id: 209363718
+    login: "banshutech-dev"
+    profile: backlog
+    reason: "Had 86 open PRs on 2026-12-14, over the old limit of 50, so none could pass the gate (limit-open-prs); owner decision: 500 for everyone stuck this way."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-14"
+    expires: "2027-03-14"
+  - id: 265734969
+    login: "Sikloon-btc"
+    profile: leases-20
+    reason: "Asked to raise the concurrent active-lease cap from 12 to 20 (issue 36178); granted by the owner."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-15"
+    expires: "2027-03-15"
