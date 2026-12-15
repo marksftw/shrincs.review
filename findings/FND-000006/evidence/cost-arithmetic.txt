@@ -1,0 +1,26 @@
+Arithmetic for FND-000006 (reading only; nothing executed).
+
+Inputs, all from pinned texts at R0:
+  W_sl = 2792  worst-case SHA-256 compressions, stateless SHRINCS verify   (SHRINCS.md L111-113, L294)
+  W_sf = 509   worst-case compressions, stateful SHRINCS verify             (SHRINCS.md L111-113, L293)
+  L_sl = 5777  stateless signature bytes (+1 hash_type byte = 5778)          (SHRINCS.md L86)
+  B340 = 127   compression-equivalents per BIP 340 verify (spec benchmark)  (SHRINCS.md L120-121)
+  0xc0: each sigop costs 50 units; budget = 50 + witness bytes            (0xc2 draft L170-172)
+
+Today's bound in 0xc0:  127 / 50 = 2.54 compression-equivalents per budget unit (per witness byte).
+
+Repeated checks of one signature in 0xc2. Stack [sig, pubkey]; script repeats
+"OP_2DUP OP_CHECKSIGVERIFY" (2 bytes each) R times. Budget = 50 + L + 2R (approx.),
+spent R * c, where c is the scheme's sigops cost. Work = W * (R + 1).
+
+  c <= 2   : the budget never runs out; R is bounded only by weight.
+             Work per witness byte ~ W_sl / 2 = 1396  (about 550 x today's 2.54).
+  c = 50   : R ~ 122, work per witness unit ~ 56.8
+  c = 500  : R ~ 11.8, ~ 6.1
+  c = 1100 : R ~ 5.3, ~ 3.0  (the +1 is the post-verification overshoot the draft already allows)
+  c = 5777 : R ~ 1,  ~ 0.97
+
+Cost needed for work per budget unit <= 2.54:
+  stateless  c >= ceil(2792 / 2.54) = 1100
+  stateful   c >= ceil(509 / 2.54)  = 201
+(A per-byte cost of one unit per signature byte, c = len(signature), also satisfies both.)
