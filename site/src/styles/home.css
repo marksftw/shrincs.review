@@ -1,0 +1,263 @@
+/* The home page (pages/index.astro), from the approved mockup (shrincs-ux-mock home.html, 2026-12-15).
+   The hero and the section frame are layered components, as before; the parts below the hero are the mockup's own page
+   rules and, as there, sit outside the layers, scoped to this page's classes, so they win over the shared rules
+   without raising specificity. Tokens only. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* --run-h: the status run's height on wide screens (one 24px line, its padding and its rule); the hero's figure
+     gives it back. */
+  .home { --home-gap: 56px; --home-top: 32px; --run-h: 40px; }
+
+  /* Hero: text and join box on the left, Fig. 1 on the right; one column below 1080px (figure last). */
+  .home-hero { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 32px var(--home-gap); padding: var(--home-top) 0 40px; border-bottom: 1px solid var(--color-line); }
+  .home-hero-text { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+  .home-hero-fig { min-width: 0; }
+  .home .home-h1 { margin: 0; font-size: clamp(30px, 3.06vw, 44px); line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+  .home .home-what { margin: 0; font-size: 19px; line-height: 1.55; color: var(--color-ink); }
+  .home-src { font-size: 15px; color: var(--color-muted); }
+  .home-src a { color: inherit; text-decoration-color: var(--color-graphic); }
+  .home-src a:hover { color: var(--color-ink); text-decoration-color: currentColor; }
+  /* "What is SHRINCS? →" is the hero's next step: amber, like .more-link a. */
+  .home-what-link { font-weight: 600; white-space: nowrap; color: var(--color-accent-text); text-decoration-color: currentColor; }
+  .home-what-link:is(:hover, :focus-visible) { color: var(--color-ink); }
+
+  @media (min-width: 1080px) {
+    .home-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    /* The complete figure stays inside the first viewport: header, status run, the hero's top padding and 32px of
+       air below.
+       The frame gives the difference back by shrinking the drawing (never below a readable size), not the text. */
+    .home-hero-fig .fig { max-height: max(640px, calc(100vh - var(--hdr-h, 57px) - var(--run-h) - var(--home-top) - 32px)); }
+    .home-hero-fig .fig-body { min-height: 330px; }
+  }
+  /* A little more air above the hero when the viewport is tall enough to keep everything in view, a little less when
+     it is short (1366x768, 1280x800), so the prize under the join box still ends above the fold. */
+  @media (min-width: 1080px) and (min-height: 820px) { .home { --home-top: 40px; } }
+  @media (min-width: 1080px) and (max-height: 819px) { .home { --home-top: 20px; } }
+
+  /* Sections under the hero: a caps-mono label (.label.label-strong, alone or in a .section-head), a 1px rule
+     between sections, 48px of air. */
+  .home-sec { padding: 48px 0; border-bottom: 1px solid var(--color-line); }
+  .home-sec--last { padding-bottom: 48px; border-bottom: 0; }
+  .home .section-head { gap: 8px 24px; margin-bottom: 20px; }
+  /* Two columns side by side on wide screens, one under the other below 1080px (the hero's own breakpoint). */
+  .home-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px var(--home-gap, 56px); align-items: start; }
+  @media (min-width: 1080px) { .home-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .home-col { min-width: 0; }
+  .home-col h2.label { margin-bottom: 16px; }
+
+  /* Phone: a little tighter than a wide screen, so the status run, the join line with its copy button and the prize
+     all fit the first screen (390x844). */
+  @media (max-width: 640px) {
+    .home { --home-top: 12px; }
+    .home-hero { gap: 28px; padding-bottom: 32px; }
+    .home-hero-text { gap: 10px; }
+    .home .home-h1 { font-size: 27px; }
+    /* 16px, like the join box's and the prize's lines: with it the prize's "View weekly prizes" button ends above the
+       fold of a 390x844 phone instead of straddling it. */
+    .home .home-what { font-size: 16px; line-height: 1.45; }
+    .home-src { font-size: 14.5px; }
+    /* Tap targets: the What-is link is a full 44px; links inside sentences keep the text flow. */
+    .home-what-link { display: inline-block; padding: 10px 0; margin: -4px 0 -8px; }
+    .home-src a { padding-block: 3px; }
+    .home-sec { padding: 36px 0; }
+    .home-sec--last { padding-bottom: 32px; }
+    .home .section-head { margin-bottom: 16px; }
+  }
+}
+
+/* ---- The status run: one thin line of facts under the header (owner, 2026-12-15). Quiet mono, like the section
+   heads' notes: the numbers in ink, the words muted, a dot between, the time last; each number and its words are a
+   link (the kit's thin underline, amber on hover). No boxes, no icons. One line of text with its links inline, so the
+   links keep the line's height, as links in a sentence do.
+   No line starts or ends with a dot, at any width and with numbers of any length: each part (.run-part) is its dot
+   and its words and never wraps inside, the line can wrap only between parts (<wbr>), and the line is pulled left by
+   one dot's width (--run-sep) while the run clips what sticks out on the left, so the dot that leads a line, the
+   first one included, is never seen. The clip leaves room for a focus ring. Wide screens (880px and up): one line,
+   40px with its padding and rule. Below 880px the <br> breaks it into two lines, the work done on the first, what is
+   happening now and the time on the second (57px). Narrower than the two lines (320px), a part moves down whole. */
+.run { border-bottom: 1px solid var(--color-line); clip-path: inset(-8px -8px -8px -6px); }
+.home .run-line { --run-sep: 2.4em; margin: 0 0 0 calc(-1 * var(--run-sep)); padding: 8px 0 7px; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 24px; color: var(--color-muted); }
+.run-part { white-space: nowrap; }
+.run-sep { display: inline-block; width: var(--run-sep); text-align: center; }
+.run-item { padding-block: 3px; color: var(--color-muted); text-decoration: none; }
+/* line-height 1: the semibold face's taller metrics never make the line taller than its 24px. */
+.run-n { font-weight: 600; line-height: 1; color: var(--color-ink); font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-thickness: 1px;
+  text-decoration-color: var(--color-line-strong); text-underline-offset: 3px; }
+.run-item:is(:hover, :focus-visible) { color: var(--color-ink); }
+.run-item:is(:hover, :focus-visible) .run-n { color: var(--color-accent-text); text-decoration-color: currentColor; }
+/* "now" only when the number is live (public/js/status-run.js). */
+.run-now { display: none; }
+.run[data-run-state="live"] .run-now { display: inline; }
+@media (min-width: 880px) { .run-br { display: none; } }
+@media (max-width: 879px) { .home .run-line { padding: 4px 0; } }
+/* Phone: 12px, the one text under the site's 13px floor on this page, on purpose: at 13px the run no longer fits two
+   lines at 360px (the common small Android width) and becomes three or four. */
+@media (max-width: 640px) {
+  .home .run-line { --run-sep: 1.8em; font-size: 12px; }
+}
+
+/* ---- Join box: the short line under the buttons (what you need) ---- */
+.jl .jl-need { margin: 0; max-width: none; font-size: 16px; line-height: 1.5; color: var(--color-muted); }
+/* Phone: the two hero buttons are one column of equal, full-width buttons, and the box is a little tighter. */
+@media (max-width: 640px) { .home .jl-actions > .btn { flex: 1 1 100%; } .home .jl-box { gap: 8px; } }
+/* Desktop: a little more air between the H1, the summary, the join box and the prize; less on a short screen. */
+@media (min-width: 1080px) { .home .home-hero-text { gap: 30px; } }
+@media (min-width: 1080px) and (max-height: 859px) { .home .home-hero-text { gap: 22px; } }
+@media (min-width: 1080px) and (max-height: 819px) { .home .home-hero-text { gap: 18px; } }
+
+/* ---- The weekly prize, under the join box: the lower left corner of the first screen (owner, 2026-12-15) ---- */
+.hp { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.hp .hp-text { margin: 0; max-width: none; font-size: 17px; line-height: 1.5; color: var(--color-ink); }
+.hp-text strong { font-weight: 600; }
+.hp-sep { padding: 0 0.5em; color: var(--color-muted); }
+.hp-left { color: var(--color-muted); }
+.hp-rules { display: inline-block; padding-block: 10px; margin-block: -10px; }
+.hp .hp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 24px; margin: 0; max-width: none; }
+.hp-quiet { display: inline-flex; align-items: center; min-height: 44px; font-size: 15px; color: var(--color-muted); }
+.hp-quiet:hover { color: var(--color-ink); }
+/* Phone: the amount on the first line, the time left and Rules on the second (the first dot becomes the break). */
+@media (max-width: 640px) {
+  .hp { gap: 2px; }
+  .hp .hp-text { font-size: 16px; }
+  .hp-sep--first { display: block; height: 0; overflow: hidden; }
+}
+
+/* ---- Results so far: one short statement, then the two definitions. The first sentence at weight 600, the numbers
+   in ink with a thin underline (amber only on hover), no amber at rest. ---- */
+.res { max-width: 60rem; }
+.res .res-lead { margin: 0; max-width: none; font-size: 22px; line-height: 1.45; font-weight: 400; color: var(--color-ink); text-wrap: pretty; }
+.res .res-lead > strong { font-weight: 600; }
+.res .res-more { margin: 8px 0 0; max-width: none; font-size: 18px; line-height: 1.55; color: var(--color-ink); text-wrap: pretty; }
+.res a { font-weight: 600; text-underline-offset: 4px; white-space: nowrap; }
+.res .note { margin: 16px 0 0; max-width: none; }
+@media (max-width: 640px) { .res .res-lead { font-size: 19px; } .res .res-more { font-size: 17px; } }
+
+/* ---- How the swarm works: one finding's journey, five stations ---- */
+.jr-intro { margin: 0; max-width: 60ch; font-size: 19px; line-height: 1.55; color: var(--color-ink); }
+.jr { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); gap: 0 32px; margin: 32px 0 0; padding: 0; list-style: none; }
+/* Each station spans the list's four rows (date, title, sentence, link), so the five titles start on one line and the
+   five links share one line at the bottom, whatever the length of the sentence above them. */
+.jr-st { position: relative; display: grid; grid-row: span 4; grid-template-rows: subgrid; align-content: start; min-width: 0; padding-top: 38px; }
+.jr-node { position: absolute; top: 0; left: 0; width: 18px; height: 18px; border: 2px solid var(--color-ink); background: var(--color-ink); transition: background-color 0.3s ease, border-color 0.3s ease; }
+/* The rail runs from this station's square to the next one's, across the column gap. */
+.jr-rail { position: absolute; top: 8px; left: 26px; width: calc(100% - 2px); height: 2px; overflow: hidden; background: var(--color-line-strong); }
+.jr-st:last-child .jr-rail { display: none; }
+.jr-fill { display: block; width: 100%; height: 100%; background: var(--color-ink); transform-origin: left center; transition: transform 0.42s linear; }
+/* The journey ends on the result: the last square, and the rail into it, are green (the "ok" colour). */
+.jr-st:nth-last-child(2) .jr-fill { background: var(--color-good); }
+.jr-st:last-child .jr-node { background: var(--color-good); border-color: var(--color-good); }
+/* Played once on wide screens (public/js/home-journey.js): a station is unlit, and its words muted, until reached.
+   Without the script everything is lit. */
+.jr--anim .jr-st:not(.is-lit) .jr-node { background: var(--color-paper); border-color: var(--color-graphic); }
+.jr--anim .jr-st:not(.is-passed) .jr-fill { transform: scaleX(0); }
+.jr :is(.jr-title, .jr-text) { transition: color 0.3s ease; }
+.jr--anim .jr-st:not(.is-lit) :is(.jr-title, .jr-text) { color: var(--color-muted); }
+.jr .jr-meta { margin: 0; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+.jr .jr-title { margin: 6px 0 8px; font-size: 18px; line-height: 1.35; color: var(--color-ink); }
+.jr .jr-text { margin: 0; max-width: none; font-size: 16px; line-height: 1.55; color: var(--color-ink); }
+.jr .jr-ref { margin: 14px 0 0; max-width: none; font-family: var(--font-mono); font-size: 15px; line-height: 1.5; }
+.jr-ref .jr-plain { color: var(--color-muted); }
+.jr-replay[hidden] { display: none; }
+@media (min-width: 900px) { .home .jr-head { align-items: center; min-height: 44px; } }
+.jr .nw { white-space: nowrap; }
+@media (max-width: 899px) {
+  /* A phone: a plain vertical list, every station lit, no motion. */
+  .jr { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 0; margin-top: 24px; }
+  .jr-st { display: block; grid-row: auto; padding: 0 0 28px 36px; }
+  .jr-st:last-child { padding-bottom: 0; }
+  .jr-node { top: 3px; }
+  .jr-rail { top: 27px; left: 8px; width: 2px; height: calc(100% - 30px); }
+  .jr .jr-title { margin-top: 2px; }
+  .jr .jr-ref { margin-top: 4px; }
+  .jr-ref a { display: inline-flex; align-items: center; min-height: 44px; }
+  .jr-ref .jr-plain { display: inline-block; padding: 8px 0 0; }
+}
+@media (prefers-reduced-motion: reduce) { .jr-node, .jr-fill, .jr :is(.jr-title, .jr-text) { transition: none; } }
+/* The join action again, at the end of the journey, in the hero join box's order: the lead, the line, the one button,
+   the reassurance. */
+.home .again { max-width: none; margin: 40px 0 0; padding-top: 28px; border-top: 1px solid var(--color-line); }
+.again > .note { max-width: none; }
+.again .again-lead { margin: 0 0 10px; font-size: 19px; font-weight: 600; line-height: 1.4; }
+
+/* ---- Explore the results: two large tiles; the one link in each covers the whole tile ---- */
+.tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.tile { position: relative; display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 24px 24px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
+@media (min-width: 900px) {
+  /* Side by side, the two tiles share four rows (title, sentence, list or picture, link): the Graph picture is as tall
+     as the Atlas list, and the two links sit on one line. */
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); gap: 0 24px; }
+  .tile { display: grid; grid-row: span 4; grid-template-rows: subgrid; gap: 16px; }
+}
+.tile:hover { border-color: var(--color-ink); }
+.tile .tile-title { margin: 0; font-size: 26px; line-height: 1.2; }
+.tile .tile-text { margin: 0; max-width: 52ch; font-size: 17px; line-height: 1.55; color: var(--color-muted); }
+.tile-body { min-width: 0; }
+.tile .tile-key { margin: 0 0 6px; max-width: none; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
+.tile-areas { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--color-line); }
+.tile-areas > li { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 17px 0; border-bottom: 1px solid var(--color-line); font-size: 18px; line-height: 1.4; }
+.tile-n { font-family: var(--font-mono); font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* The picture is the Graph page's own still (/atlas/graph/swarm.png, 1600x1000, the swarm in its middle 1000x1000).
+   It fills the box from edge to edge of the tile, drawn at 160% of the box's width and centred: a band through the
+   middle of the swarm on a wide screen, the whole swarm in a square on a phone. In the dark theme it is blended with
+   lighten, so its own background takes the panel colour and there is no second rectangle inside the tile. */
+.tile-pic { position: relative; min-height: 272px; margin: 0 -24px; overflow: hidden; }
+.tile-img { position: absolute; left: 50%; top: 50%; width: 160%; max-width: none; height: auto; transform: translate(-50%, -50%); }
+:root:not([data-theme="light"]) .tile-img { mix-blend-mode: lighten; }
+@media (max-width: 899px) { .tile-pic { min-height: 0; aspect-ratio: 1 / 1; } }
+.tile .tile-go { margin: 0; max-width: none; }
+.tile-go a { display: inline-flex; align-items: center; min-height: 44px; font-size: 17px; font-weight: 600; }
+.tile-go a::after { content: ""; position: absolute; inset: 0; }
+@media (max-width: 640px) {
+  .tile { padding: 18px 16px 8px; }
+  .tile .tile-title { font-size: 23px; }
+  .tile-areas > li { padding: 14px 0; font-size: 17px; }
+  .tile-pic { margin: 0 -16px; }
+}
+
+/* ---- What SHRINCS is: two sentences and Fig. 2 ---- */
+.what { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px 56px; align-items: start; }
+@media (min-width: 1080px) { .what { grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); } }
+.what-text .what-p { margin: 0 0 14px; max-width: 46ch; font-size: 19px; line-height: 1.55; }
+.what-text .more-link { margin-top: 18px; }
+@media (max-width: 640px) { .what-text .what-p { font-size: 17px; } }
+
+/* ---- Fig. 2: the two drawings of the primer's "Stateful and stateless" (components/shrincs/TwoPathsArt.astro) ---- */
+.home .fbp :where(p, ul, ol) { max-width: none; }
+.home .fbp-cols { display: grid; grid-template-columns: minmax(0, 1fr); }
+.home .fbp-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 14px 16px 18px; }
+.home .fbp-what { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+.home .fbp-art { display: flex; justify-content: center; }
+.home .fb-svg { display: block; width: 100%; max-width: 380px; height: auto; overflow: visible; }
+.home .fb-svg .fg-text { font-size: 13px; }
+.home .fb-ghost { fill: none; stroke: var(--color-graphic); stroke-width: 1.25; stroke-dasharray: 3 2.5; }
+.home .fb-strong { font-weight: 600; }
+.home .fg-node.fb-node--spent-auth { fill: var(--color-spent); stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 4 3; }
+@media (min-width: 700px) {
+  .home .fbp-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home .fbp-col + .fbp-col { border-left: 1px solid var(--color-line); }
+}
+/* A phone shows the stateful tree alone, at full width; the caption still names both ways. */
+@media (max-width: 699px) {
+  .home .fbp-col--stateless { display: none; }
+  .home .fbp-col { padding: 14px 8px 16px; }
+  .home .fb-svg .fg-text { font-size: 14px; }
+}
+
+/* ---- Ask the swarm: two lines in the open (.copyline--open), one row each at full width ---- */
+.ask-intro { margin: 0 0 20px; max-width: 60ch; font-size: 19px; line-height: 1.55; }
+@media (max-width: 640px) { .ask-intro { font-size: 17px; } }
+.ask .copyline { margin: 0; }
+@media (min-width: 1080px) { .ask .copyline .copyline-text { min-height: 3em; } }
+
+/* ---- The two short lists: the findings take two thirds, the current notices the last third ---- */
+@media (min-width: 1080px) { .lists .home-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); } }
+.lists .row-meta { gap: 2px 0; }
+.lists .row-meta > span + span::before { content: "\00B7"; padding: 0 0.55em; }
+/* A title that is itself the link reads as text: ink, with a quiet underline. */
+.lists a.row-title { color: var(--color-ink); text-decoration-color: var(--color-line-strong); }
+.lists a.row-title:is(:hover, :focus-visible) { color: var(--color-accent-text); text-decoration-color: currentColor; }
+
+/* The page sets its own vertical rhythm: the hero starts right under the header and the last section carries the
+   space above the footer. Unlayered, so it wins over the utility classes on <main> (layouts/Base.astro). */
+main:has(.home) { padding-top: 0; padding-bottom: 0; }

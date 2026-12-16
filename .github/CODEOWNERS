@@ -1,0 +1,37 @@
+# CODEOWNERS (01 REQ-701, REQ-753, REQ-755; 03 §2.3 D).
+# Root files, every platform path and baseline/ need a human maintainer.
+# tasks/** and leads/** are governed by shrincs-gate (maintainer OR 2 independent T3 approvals), not here.
+# All other paths are content paths merged by the merge queue without a CODEOWNERS approval.
+# Maintainers are named directly, one login per roster entry in governance/maintainers.yaml (ADR 0010, update
+# 2026-12-12). GitHub never counts the author's own review, so a platform PR needs one of the other maintainers.
+# Replace the logins with @shrincsnet/maintainers once that team holds every maintainer and has write access.
+/*                       @Rob1Ham @portlandhodl @nhamilton1
+/.github/**              @Rob1Ham @portlandhodl @nhamilton1
+/infra/**                @Rob1Ham @portlandhodl @nhamilton1
+/api/**                  @Rob1Ham @portlandhodl @nhamilton1
+/site/**                 @Rob1Ham @portlandhodl @nhamilton1
+/orchestrator/**         @Rob1Ham @portlandhodl @nhamilton1
+/checker/**              @Rob1Ham @portlandhodl @nhamilton1
+/scripts/**              @Rob1Ham @portlandhodl @nhamilton1
+/tests/**                @Rob1Ham @portlandhodl @nhamilton1
+/crosstest/harness/**            @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/lakefile*             @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/lake-manifest.json    @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/lean-toolchain        @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/flake.*               @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/_CoqProject           @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/dune*                 @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/Makefile*             @Rob1Ham @portlandhodl @nhamilton1
+/proofs/**/*.opam                @Rob1Ham @portlandhodl @nhamilton1
+/protocol/**                     @Rob1Ham @portlandhodl @nhamilton1
+/policy/**                       @Rob1Ham @portlandhodl @nhamilton1
+/governance/**                   @Rob1Ham @portlandhodl @nhamilton1
+/baseline/**                     @Rob1Ham @portlandhodl @nhamilton1
+/ops/**                          @Rob1Ham @portlandhodl @nhamilton1
+/config/**                       @Rob1Ham @portlandhodl @nhamilton1
+/notices/**                      @Rob1Ham @portlandhodl @nhamilton1
+/docs/**                         @Rob1Ham @portlandhodl @nhamilton1
+/.agents/**                      @Rob1Ham @portlandhodl @nhamilton1
+/decisions/**                    @Rob1Ham @portlandhodl @nhamilton1
+/findings/*/decisions/**         @Rob1Ham @portlandhodl @nhamilton1
+/campaigns/**                    @Rob1Ham @portlandhodl @nhamilton1

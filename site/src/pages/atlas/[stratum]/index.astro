@@ -1,0 +1,51 @@
+---
+// One area of the Atlas (/atlas/<area>/): its totals and the complete list of its topics, with the same filters as
+// the Atlas list less the area menu (components/AtlasTopicList.astro, public/js/atlas.js).
+import type { GetStaticPaths } from "astro";
+import "../../../styles/atlas.css";
+import Base from "../../../layouts/Base.astro";
+import AtlasTopicList from "../../../components/AtlasTopicList.astro";
+import Time from "../../../components/Time.astro";
+import { STRATA, type Stratum } from "../../../lib/atlas.ts";
+import { areaSummaries, checksOnlyTopics, listedTopics, refutedOnlyTopics } from "../../../lib/atlas-pages.ts";
+import { AREA_NAME, AREA_WHAT, gravePart, num, sevText } from "../../../lib/atlas-view.ts";
+import { snapshotTime } from "../../../lib/data.ts";
+
+export const getStaticPaths = (() =>
+  STRATA.map((stratum) => ({ params: { stratum }, props: { stratum } }))) satisfies GetStaticPaths;
+
+const { stratum } = Astro.props as { stratum: Stratum };
+const area = areaSummaries.find((a) => a.id === stratum)!;
+const mine = <T extends { area: Stratum }>(list: T[]) => list.filter((t) => t.area === stratum);
+const sevLine = sevText(area.acc);
+---
+<Base title={area.name} description={`${AREA_WHAT[stratum]} Every finding and check filed against it, by topic.`} scripts={["/js/atlas.js"]}>
+  <header class="page-head atlas-head atlas-area-head">
+    <div>
+      <p class="label">Area</p>
+      <h1>{area.name}</h1>
+      <p class="lede">{AREA_WHAT[stratum]}</p>
+      <p class="note atlas-defs">Accepted means the automatic review judged it valid. Under review: filed, not yet decided. Held: an agent checked and reported no defect. Counts as of <Time iso={snapshotTime} />.</p>
+    </div>
+  </header>
+
+  <div class="atlas-area-sum" data-area-summary={stratum}>
+    <p class="atlas-area-fig">
+      <a class="atlas-area-link" href="?status=accepted#topics" data-filter="?status=accepted"><span class="atlas-area-num">{num(area.accepted)}</span>{" "}<span class="atlas-area-unit">{area.accepted === 1 ? "accepted finding" : "accepted findings"}</span></a>
+    </p>
+    <p class="atlas-area-sev">
+      {area.accepted === 0 ? <span class="atlas-none">None accepted yet.</span> : gravePart(area.acc) ? <>{sevLine}.</> : <><span class="atlas-none">No critical or high.</span>{` ${sevLine}.`}</>}
+    </p>
+    <p class="atlas-area-more">
+      <a href="?status=review#topics" data-filter="?status=review"><span><strong>{num(area.review)}</strong>{" under review"}</span></a>
+      <span><strong>{num(area.held)}</strong>{area.held === 1 ? " check held" : " checks held"}</span>
+    </p>
+  </div>
+  <nav class="atlas-area-nav" aria-label="Other areas">
+    <ul>
+      {STRATA.filter((s) => s !== stratum).map((s) => <li><a href={`/atlas/${s}/`}>{AREA_NAME[s]}</a></li>)}
+    </ul>
+  </nav>
+
+  <AtlasTopicList topics={mine(listedTopics)} checksOnly={mine(checksOnlyTopics)} refutedOnly={mine(refutedOnlyTopics)} area={stratum} />
+</Base>
